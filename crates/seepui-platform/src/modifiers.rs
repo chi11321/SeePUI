@@ -53,15 +53,16 @@ pub fn current_modifiers() -> LiveModifiers {
 #[cfg(target_os = "windows")]
 pub fn current_modifiers() -> LiveModifiers {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+        GetAsyncKeyState, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
+        VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
     };
 
     let pressed = |vk: u16| unsafe { (GetAsyncKeyState(i32::from(vk)) as u16 & 0x8000) != 0 };
     LiveModifiers {
         cmd: pressed(VK_LWIN.0) || pressed(VK_RWIN.0),
-        ctrl: pressed(VK_CONTROL.0),
-        alt: pressed(VK_MENU.0),
-        shift: pressed(VK_SHIFT.0),
+        ctrl: pressed(VK_CONTROL.0) || pressed(VK_LCONTROL.0) || pressed(VK_RCONTROL.0),
+        alt: pressed(VK_MENU.0) || pressed(VK_LMENU.0) || pressed(VK_RMENU.0),
+        shift: pressed(VK_SHIFT.0) || pressed(VK_LSHIFT.0) || pressed(VK_RSHIFT.0),
     }
 }
 
@@ -94,6 +95,118 @@ pub fn current_modifiers() -> LiveModifiers {
 #[cfg(not(any(target_os = "macos", target_os = "windows", unix)))]
 pub fn current_modifiers() -> LiveModifiers {
     LiveModifiers::default()
+}
+
+/// Returns the canonical shortcut token of a currently pressed non-modifier keyboard key when
+/// the foreground window belongs to the current process (Windows fallback).
+///
+/// On Windows, `winit`'s `ToUnicodeEx` translation produces `Key::Unidentified` for `Ctrl+Alt+<key>`
+/// combinations on non-AltGr layouts (such as US English / Chinese Pinyin), causing `cpui` to omit
+/// them from `ui.input().shortcuts`. Scanning physical Win32 virtual keys while a SeePUI window is
+/// foreground restores full `Ctrl+Alt+A` (and similar multi-modifier) shortcut recording & matching.
+#[cfg(target_os = "windows")]
+pub fn current_pressed_shortcut_key() -> Option<&'static str> {
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F2, VK_F3,
+        VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_F10, VK_F11, VK_F12, VK_HOME, VK_LEFT,
+        VK_NEXT, VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7,
+        VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_PRIOR, VK_RETURN, VK_RIGHT,
+        VK_SPACE, VK_TAB, VK_UP,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_invalid() {
+        return None;
+    }
+    let mut fg_pid: u32 = 0;
+    unsafe {
+        GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+    }
+    if fg_pid != unsafe { GetCurrentProcessId() } {
+        return None;
+    }
+
+    let pressed = |vk: u16| unsafe { (GetAsyncKeyState(i32::from(vk)) as u16 & 0x8000) != 0 };
+    if pressed(VK_ESCAPE.0) {
+        return None;
+    }
+
+    const LETTERS: [(u16, &str); 26] = [
+        (0x41, "A"), (0x42, "B"), (0x43, "C"), (0x44, "D"), (0x45, "E"), (0x46, "F"),
+        (0x47, "G"), (0x48, "H"), (0x49, "I"), (0x4A, "J"), (0x4B, "K"), (0x4C, "L"),
+        (0x4D, "M"), (0x4E, "N"), (0x4F, "O"), (0x50, "P"), (0x51, "Q"), (0x52, "R"),
+        (0x53, "S"), (0x54, "T"), (0x55, "U"), (0x56, "V"), (0x57, "W"), (0x58, "X"),
+        (0x59, "Y"), (0x5A, "Z"),
+    ];
+    for (vk, name) in LETTERS {
+        if pressed(vk) {
+            return Some(name);
+        }
+    }
+
+    const DIGITS: [(u16, &str); 10] = [
+        (0x30, "0"), (0x31, "1"), (0x32, "2"), (0x33, "3"), (0x34, "4"),
+        (0x35, "5"), (0x36, "6"), (0x37, "7"), (0x38, "8"), (0x39, "9"),
+    ];
+    for (vk, name) in DIGITS {
+        if pressed(vk) {
+            return Some(name);
+        }
+    }
+
+    let special: [(u16, &str); 35] = [
+        (VK_F1.0, "F1"),
+        (VK_F2.0, "F2"),
+        (VK_F3.0, "F3"),
+        (VK_F4.0, "F4"),
+        (VK_F5.0, "F5"),
+        (VK_F6.0, "F6"),
+        (VK_F7.0, "F7"),
+        (VK_F8.0, "F8"),
+        (VK_F9.0, "F9"),
+        (VK_F10.0, "F10"),
+        (VK_F11.0, "F11"),
+        (VK_F12.0, "F12"),
+        (VK_SPACE.0, "Space"),
+        (VK_RETURN.0, "Enter"),
+        (VK_TAB.0, "Tab"),
+        (VK_BACK.0, "Backspace"),
+        (VK_DELETE.0, "Delete"),
+        (VK_UP.0, "Up"),
+        (VK_DOWN.0, "Down"),
+        (VK_LEFT.0, "Left"),
+        (VK_RIGHT.0, "Right"),
+        (VK_HOME.0, "Home"),
+        (VK_END.0, "End"),
+        (VK_PRIOR.0, "PageUp"),
+        (VK_NEXT.0, "PageDown"),
+        (VK_OEM_MINUS.0, "-"),
+        (VK_OEM_PLUS.0, "="),
+        (VK_OEM_4.0, "["),
+        (VK_OEM_6.0, "]"),
+        (VK_OEM_5.0, "\\"),
+        (VK_OEM_1.0, ";"),
+        (VK_OEM_7.0, "'"),
+        (VK_OEM_3.0, "`"),
+        (VK_OEM_COMMA.0, ","),
+        (VK_OEM_PERIOD.0, "."),
+    ];
+    for (vk, name) in special {
+        if pressed(vk) {
+            return Some(name);
+        }
+    }
+    if pressed(VK_OEM_2.0) {
+        return Some("/");
+    }
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn current_pressed_shortcut_key() -> Option<&'static str> {
+    None
 }
 
 /// Opens the OS Screen Recording privacy settings pane when applicable (macOS).

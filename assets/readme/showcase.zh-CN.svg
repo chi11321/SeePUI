@@ -1,0 +1,257 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1600" height="900" viewBox="0 0 1600 900"
+     role="img" aria-labelledby="cover-title cover-desc">
+  <title id="cover-title">SeePUI — 基于 Rust 与 CPUI 构建的轻量级跨平台桌面截图工具</title>
+  <desc id="cover-desc">1600×900 简约中文封面图：左侧展示 SeePUI 品牌图标、标题、读音说明与核心简介，右侧展示暗色截屏选区、标注、离线 OCR 与悬浮工具栏。</desc>
+
+  <defs>
+    <linearGradient id="bg-main" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#131318"/>
+      <stop offset="55%" stop-color="#0d0d12"/>
+      <stop offset="100%" stop-color="#08080b"/>
+    </linearGradient>
+    <radialGradient id="glow-right" cx="74%" cy="46%" r="46%">
+      <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.16"/>
+      <stop offset="55%" stop-color="#3b82f6" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#3b82f6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-left" cx="18%" cy="38%" r="36%">
+      <stop offset="0%" stop-color="#60a5fa" stop-opacity="0.07"/>
+      <stop offset="100%" stop-color="#60a5fa" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="icon-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#27272f"/>
+      <stop offset="100%" stop-color="#111116"/>
+    </linearGradient>
+    <linearGradient id="sel-glow" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#3b82f6" stop-opacity="0.03"/>
+    </linearGradient>
+    <pattern id="dot-grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <circle cx="16" cy="16" r="1" fill="#ffffff" fill-opacity="0.045"/>
+    </pattern>
+  </defs>
+
+  <!-- Full-bleed dark slate cover background (clean as both SVG and PNG) -->
+  <rect width="1600" height="900" fill="url(#bg-main)"/>
+  <rect width="1600" height="900" fill="url(#dot-grid)"/>
+  <rect width="1600" height="900" fill="url(#glow-right)"/>
+  <rect width="1600" height="900" fill="url(#glow-left)"/>
+
+  <!-- Subtle corner viewfinder framing marks -->
+  <g fill="none" stroke="#3b82f6" stroke-opacity="0.32" stroke-width="2.5" stroke-linecap="round">
+    <path d="M 44 82 L 44 50 Q 44 44 50 44 L 82 44"/>
+    <path d="M 1518 44 L 1550 44 Q 1556 44 1556 50 L 1556 82"/>
+    <path d="M 1556 818 L 1556 850 Q 1556 856 1550 856 L 1518 856"/>
+    <path d="M 82 856 L 50 856 Q 44 856 44 850 L 44 818"/>
+  </g>
+
+  <!-- ================= LEFT: Minimal Brand & Tagline ================= -->
+  <g id="brand-block" transform="translate(104 236)">
+    <!-- Minimal eyebrow -->
+    <g>
+      <circle cx="6" cy="9" r="4.5" fill="#3b82f6"/>
+      <text x="22" y="15"
+            font-family="ui-monospace, SFMono-Regular, Menlo, 'PingFang SC', monospace"
+            font-size="18" letter-spacing="3.2" fill="#60a5fa" font-weight="600">
+        RUST + CPUI
+      </text>
+    </g>
+
+    <!-- App icon + SeePUI wordmark + pronunciation pill -->
+    <g transform="translate(0 54)">
+      <rect x="0" y="0" width="96" height="96" rx="24" fill="url(#icon-grad)" stroke="#3f3f46" stroke-width="1.6"/>
+      <g fill="none" stroke="#f4f4f5" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M 17 31 L 17 21 Q 17 17 21 17 L 31 17"/>
+        <path d="M 65 17 L 75 17 Q 79 17 79 21 L 79 31"/>
+        <path d="M 79 65 L 79 75 Q 79 79 75 79 L 65 79"/>
+        <path d="M 31 79 L 21 79 Q 17 79 17 75 L 17 65"/>
+      </g>
+      <g transform="translate(21.6 21.6) scale(0.82)">
+        <path d="M19.88 40L26.8 36V16L19.88 20Z" fill="#737373"/>
+        <path d="M19.88 40L40.66 52L47.59 48L26.8 36Z" fill="#404040"/>
+        <path d="M12.95 8L40.66 24L47.59 20L19.88 4Z" fill="#404040"/>
+        <path d="M40.66 32L47.59 28V20L40.66 24Z" fill="#737373"/>
+        <path d="M40.66 60L47.59 56V48L40.66 52Z" fill="#737373"/>
+        <path d="M12.95 8L40.66 24V32L19.88 20V40L40.66 52V60L12.95 44Z" fill="#fafafa"/>
+        <path d="M37.2 36L44.12 40L51.05 36L44.12 32Z" fill="#404040"/>
+        <path d="M44.12 48L51.05 44V36L44.12 40Z" fill="#737373"/>
+        <path d="M37.2 36L44.12 40V48L37.2 44Z" fill="#fafafa"/>
+      </g>
+
+      <text x="122" y="79"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"
+            font-size="96" font-weight="700" fill="#fafafa" letter-spacing="-2.5">
+        SeePUI
+      </text>
+
+      <!-- Subtle pronunciation pill -->
+      <rect x="456" y="42" width="128" height="32" rx="16" fill="#181820" stroke="#3f3f46" stroke-width="1.2"/>
+      <text x="520" y="63" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif"
+            font-size="15" font-weight="500" fill="#a1a1aa">
+        读音同 CPUI
+      </text>
+    </g>
+
+    <!-- Concise tagline -->
+    <text x="0" y="226"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"
+          font-size="34" font-weight="600" fill="#f4f4f5" letter-spacing="0.4">
+      轻量级跨平台桌面截图工具
+    </text>
+
+    <text x="0" y="276"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"
+          font-size="22" font-weight="400" fill="#a1a1aa">
+      智能截图  ·  双向长截图  ·  标注  ·  离线 OCR  ·  贴图置顶
+    </text>
+
+    <!-- Minimal metadata chips -->
+    <g transform="translate(0 332)" font-family="ui-monospace, SFMono-Regular, Menlo, 'PingFang SC', monospace" font-size="16">
+      <rect x="0" y="0" width="292" height="38" rx="10" fill="#15151b" stroke="#27272e" stroke-width="1.2"/>
+      <text x="146" y="25" text-anchor="middle" fill="#d4d4d8">macOS · Linux · Windows</text>
+
+      <rect x="308" y="0" width="148" height="38" rx="10" fill="#15151b" stroke="#27272e" stroke-width="1.2"/>
+      <text x="382" y="25" text-anchor="middle" fill="#a1a1aa">Apache-2.0</text>
+    </g>
+  </g>
+
+  <!-- ================= RIGHT: Clean Hero Capture Visual ================= -->
+  <g id="capture-stage" transform="translate(808 164)">
+    <!-- Soft outer glow border -->
+    <rect x="0" y="0" width="688" height="536" rx="22" fill="#09090d" stroke="#27272f" stroke-width="1.6"/>
+
+    <!-- Dimmed desktop application window underneath scrim -->
+    <rect x="26" y="26" width="636" height="484" rx="14" fill="#111117" stroke="#1e1e26" stroke-width="1.2"/>
+    <circle cx="52" cy="48" r="5.5" fill="#3f3f46"/>
+    <circle cx="72" cy="48" r="5.5" fill="#3f3f46"/>
+    <circle cx="92" cy="48" r="5.5" fill="#3f3f46"/>
+    <rect x="26" y="68" width="636" height="1" fill="#1e1e26"/>
+
+    <!-- Dimmed sidebar skeleton outside selection -->
+    <rect x="46" y="96" width="54" height="10" rx="5" fill="#27272a" fill-opacity="0.55"/>
+    <rect x="46" y="122" width="40" height="8" rx="4" fill="#27272a" fill-opacity="0.35"/>
+    <rect x="46" y="142" width="46" height="8" rx="4" fill="#27272a" fill-opacity="0.35"/>
+    <rect x="46" y="162" width="34" height="8" rx="4" fill="#27272a" fill-opacity="0.28"/>
+
+    <!-- Floating selection size + smart snap badge -->
+    <rect x="116" y="88" width="236" height="32" rx="8" fill="#18181f" stroke="#3f3f46" stroke-width="1.2"/>
+    <text x="234" y="109" text-anchor="middle"
+          font-family="ui-monospace, SFMono-Regular, Menlo, 'PingFang SC', monospace"
+          font-size="14" font-weight="600" fill="#e4e4e7">
+      1280 × 720 · 智能吸附
+    </text>
+
+    <!-- Illuminated Capture Selection -->
+    <g transform="translate(116 130)">
+      <rect x="0" y="0" width="504" height="278" fill="#171720"/>
+      <rect x="0" y="0" width="504" height="278" fill="url(#sel-glow)"/>
+
+      <!-- Simulated UI content card -->
+      <rect x="26" y="28" width="214" height="122" rx="12" fill="#20202b" stroke="#3f3f46" stroke-width="1.2"/>
+      <circle cx="54" cy="58" r="11" fill="#3b82f6" fill-opacity="0.32" stroke="#60a5fa" stroke-width="1.2"/>
+      <rect x="76" y="52" width="110" height="11" rx="5.5" fill="#d4d4d8" fill-opacity="0.72"/>
+      <rect x="44" y="86" width="166" height="9" rx="4.5" fill="#71717a" fill-opacity="0.55"/>
+      <rect x="44" y="106" width="138" height="9" rx="4.5" fill="#71717a" fill-opacity="0.45"/>
+      <rect x="44" y="126" width="96" height="9" rx="4.5" fill="#71717a" fill-opacity="0.35"/>
+
+      <!-- Offline OCR dashed recognition box -->
+      <rect x="268" y="28" width="208" height="58" rx="9" fill="#3b82f6" fill-opacity="0.2" stroke="#60a5fa" stroke-width="1.6" stroke-dasharray="6 4"/>
+      <text x="372" y="63" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif"
+            font-size="16" font-weight="600" fill="#bfdbfe">
+        离线 OCR · 划词复制
+      </text>
+
+      <!-- Highlighted target card with red annotation box + arrow + step badge ① -->
+      <rect x="268" y="114" width="208" height="126" rx="11" fill="#1d1d27" stroke="#ef4444" stroke-width="3"/>
+      <rect x="288" y="142" width="128" height="10" rx="5" fill="#a1a1aa" fill-opacity="0.55"/>
+      <rect x="288" y="164" width="164" height="8" rx="4" fill="#71717a" fill-opacity="0.4"/>
+      <rect x="288" y="182" width="144" height="8" rx="4" fill="#71717a" fill-opacity="0.35"/>
+      <rect x="288" y="202" width="76" height="18" rx="6" fill="#3b82f6" fill-opacity="0.25"/>
+
+      <!-- Red arrow pointing to annotated block -->
+      <path d="M 164 206 L 254 176" fill="none" stroke="#ef4444" stroke-width="3.2" stroke-linecap="round"/>
+      <path d="M 238 169 L 256 175 L 245 190" fill="none" stroke="#ef4444" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+      <!-- Step number badge ① -->
+      <circle cx="268" cy="114" r="15" fill="#ef4444"/>
+      <text x="268" y="120" text-anchor="middle"
+            font-family="-apple-system, BlinkMacSystemFont, sans-serif"
+            font-size="16" font-weight="700" fill="#ffffff">1</text>
+
+      <!-- Subtle privacy mosaic block -->
+      <g transform="translate(28 190)">
+        <rect x="0" y="0" width="18" height="18" fill="#3f3f46"/>
+        <rect x="18" y="0" width="18" height="18" fill="#52525b"/>
+        <rect x="36" y="0" width="18" height="18" fill="#27272a"/>
+        <rect x="54" y="0" width="18" height="18" fill="#3f3f46"/>
+        <rect x="72" y="0" width="18" height="18" fill="#52525b"/>
+        <rect x="0" y="18" width="18" height="18" fill="#27272a"/>
+        <rect x="18" y="18" width="18" height="18" fill="#3f3f46"/>
+        <rect x="36" y="18" width="18" height="18" fill="#52525b"/>
+        <rect x="54" y="18" width="18" height="18" fill="#27272a"/>
+        <rect x="72" y="18" width="18" height="18" fill="#3f3f46"/>
+      </g>
+
+      <!-- Selection border & 8 white resize handles -->
+      <rect x="0" y="0" width="504" height="278" fill="none" stroke="#3b82f6" stroke-width="2.5"/>
+      <g fill="#ffffff" stroke="#3b82f6" stroke-width="1.8">
+        <rect x="-5" y="-5" width="10" height="10" rx="2"/>
+        <rect x="247" y="-5" width="10" height="10" rx="2"/>
+        <rect x="499" y="-5" width="10" height="10" rx="2"/>
+        <rect x="-5" y="134" width="10" height="10" rx="2"/>
+        <rect x="499" y="134" width="10" height="10" rx="2"/>
+        <rect x="-5" y="273" width="10" height="10" rx="2"/>
+        <rect x="247" y="273" width="10" height="10" rx="2"/>
+        <rect x="499" y="273" width="10" height="10" rx="2"/>
+      </g>
+    </g>
+
+    <!-- Docked Floating Toolbar below selection -->
+    <g transform="translate(158 430)">
+      <rect x="0" y="0" width="420" height="50" rx="13" fill="#18181f" stroke="#3f3f46" stroke-width="1.3"/>
+      <!-- Rect -->
+      <rect x="20" y="16" width="18" height="18" rx="3" fill="none" stroke="#d4d4d8" stroke-width="2"/>
+      <!-- Ellipse -->
+      <circle cx="66" cy="25" r="9" fill="none" stroke="#d4d4d8" stroke-width="2"/>
+      <!-- Arrow (active) -->
+      <rect x="89" y="8" width="34" height="34" rx="9" fill="#272730" stroke="#3b82f6" stroke-opacity="0.65"/>
+      <path d="M 99 31 L 113 17 M 105 17 L 113 17 L 113 25" fill="none" stroke="#60a5fa" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <!-- Mosaic -->
+      <g transform="translate(138 17)" fill="#d4d4d8">
+        <rect x="0" y="0" width="7" height="7" rx="1"/>
+        <rect x="9" y="9" width="7" height="7" rx="1"/>
+        <rect x="9" y="0" width="7" height="7" rx="1" fill-opacity="0.4"/>
+        <rect x="0" y="9" width="7" height="7" rx="1" fill-opacity="0.4"/>
+      </g>
+      <!-- Text -->
+      <text x="176" y="32" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="19" font-weight="700" fill="#d4d4d8">T</text>
+      <!-- Scroll -->
+      <path d="M 214 14 V 36 M 209 19 L 214 14 L 219 19 M 209 31 L 214 36 L 219 31" fill="none" stroke="#d4d4d8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <!-- OCR -->
+      <text x="237" y="30" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="700" fill="#d4d4d8">OCR</text>
+      <!-- Divider -->
+      <line x1="280" y1="12" x2="280" y2="38" stroke="#3f3f46" stroke-width="1.4"/>
+      <!-- Lucide-style diagonal Pin -->
+      <g fill="none" stroke="#d4d4d8" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" transform="translate(294 14) scale(0.92)">
+        <path d="M 12 17 V 22"/>
+        <path d="M 5 17 H 19 V 15.2 A 2 2 0 0 0 17.9 13.4 L 16 12 V 6 L 17.5 4.5 A 1 1 0 0 0 16.8 2.8 H 7.2 A 1 1 0 0 0 6.5 4.5 L 8 6 V 12 L 6.1 13.4 A 2 2 0 0 0 5 15.2 Z"/>
+      </g>
+      <!-- Save -->
+      <path d="M 334 15 V 29 M 329 24 L 334 29 L 339 24 M 327 34 H 341" fill="none" stroke="#d4d4d8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <!-- Cancel -->
+      <path d="M 358 19 L 370 31 M 370 19 L 358 31" fill="none" stroke="#a1a1aa" stroke-width="2" stroke-linecap="round"/>
+      <!-- Confirm -->
+      <rect x="380" y="10" width="30" height="30" rx="8" fill="#22c55e"/>
+      <path d="M 388 25 L 393 30 L 402 20" fill="none" stroke="#052e16" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+  </g>
+
+  <!-- ================= QUIET FOOTER ================= -->
+  <g transform="translate(104 838)" font-family="ui-monospace, SFMono-Regular, Menlo, 'PingFang SC', monospace" font-size="16" fill="#71717a">
+    <text x="0" y="0">github.com/chi11321/SeePUI</text>
+    <text x="1392" y="0" text-anchor="end">基于 Rust &amp; CPUI 构建  ·  图标来自 Lucide (ISC)</text>
+  </g>
+</svg>

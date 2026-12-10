@@ -19,8 +19,8 @@ use std::time::{Duration, SystemTime};
 use crate::backend::{CaptureError, Result};
 
 const SEGMENT_ROWS: u32 = 512;
-const HOT_MEMORY_BYTES: usize = 32 * 1024 * 1024;
-const CACHE_BYTES: usize = 48 * 1024 * 1024;
+const HOT_MEMORY_BYTES: usize = 12 * 1024 * 1024;
+const CACHE_BYTES: usize = 18 * 1024 * 1024;
 const CACHE_ROWS: u32 = 256;
 const MAX_READ_BYTES: usize = 64 * 1024 * 1024;
 
@@ -167,7 +167,7 @@ fn cleanup_stale_in(dir: &Path, max_age: Duration) {
         let is_ours = path
             .file_name()
             .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with("seepui-scroll-") && n.ends_with(".rgba"));
+            .is_some_and(|n| n.starts_with("seepui-scroll-") && (n.ends_with(".rgba") || n.ends_with(".bin")));
         if !is_ours || !entry.file_type().is_ok_and(|k| k.is_file()) {
             continue;
         }
@@ -246,6 +246,12 @@ impl PagedRows {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.rows == 0
+    }
+
+    pub(crate) fn clear_cache(&mut self) {
+        self.cache.clear();
+        self.cache.shrink_to_fit();
+        self.cache_bytes = 0;
     }
 
     pub(crate) fn clear_and_shrink(&mut self) {
@@ -657,6 +663,82 @@ impl PagedRows {
                 segment_index += 1;
             }
         }
+        Ok(())
+    }
+
+    /// Copies `rows` starting at `start` without inserting disk chunks into the LRU read cache.
+    /// Ideal for single-pass sequential streaming (e.g. PNG encoding) so cache RAM stays flat.
+    pub(crate) fn copy_to_uncached(&self, start: i32, rows: u32, output: &mut [u8]) -> Result<()> {
+        let stride = self.width as usize * 4;
+        if output.len() != rows as usize * stride {
+            return Err(stitch_err("paged output size mismatch"));
+        }
+        let offset = i64::from(start) - self.top;
+        if offset < 0 || offset + i64::from(rows) > i64::from(self.rows) {
+            return Err(stitch_err("paged range is outside the canvas"));
+        }
+        if rows == 0 {
+            return Ok(());
+        }
+        let mut segment_index = self.segment_index(start)?;
+        let mut done = 0u32;
+        while done < rows {
+            let segment = &self.segments[segment_index];
+            let local = (i64::from(start) + i64::from(done) - segment.start).max(0) as u32;
+            let take = (rows - done).min(segment.rows - local);
+            let dst = done as usize * stride..(done + take) as usize * stride;
+            match &segment.data {
+                SegmentData::Memory(buf) => {
+                    let src_start = local as usize * stride;
+                    output[dst].copy_from_slice(&buf[src_start..src_start + take as usize * stride]);
+                }
+                SegmentData::Disk(seg) => {
+                    let raw = seg.read_rows_raw(local, take)?;
+                    output[dst].copy_from_slice(&raw);
+                }
+            }
+            done += take;
+            if local + take == segment.rows {
+                segment_index += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Copies all stored rows into `output` while dropping each segment's RAM buffer immediately
+    /// after copying it out, reducing simultaneous peak memory during terminal assembly.
+    pub(crate) fn drain_into(&mut self, output: &mut [u8]) -> Result<()> {
+        self.clear_cache();
+        let stride = self.width as usize * 4;
+        if output.len() != self.rows as usize * stride {
+            return Err(stitch_err("paged drain output size mismatch"));
+        }
+        let mut offset = 0usize;
+        for segment in std::mem::take(&mut self.segments) {
+            let bytes = segment.rows as usize * stride;
+            match segment.data {
+                SegmentData::Memory(buf) => {
+                    self.memory_bytes = self.memory_bytes.saturating_sub(buf.len());
+                    output[offset..offset + bytes].copy_from_slice(&buf[..bytes]);
+                    drop(buf);
+                }
+                SegmentData::Disk(seg) => {
+                    let mut done = 0u32;
+                    while done < segment.rows {
+                        let take = (segment.rows - done).min(256);
+                        let raw = seg.read_rows_raw(done, take)?;
+                        let dst_start = offset + done as usize * stride;
+                        output[dst_start..dst_start + raw.len()].copy_from_slice(&raw);
+                        done += take;
+                    }
+                    drop(seg);
+                }
+            }
+            offset += bytes;
+        }
+        self.top = 0;
+        self.rows = 0;
+        self.memory_bytes = 0;
         Ok(())
     }
 

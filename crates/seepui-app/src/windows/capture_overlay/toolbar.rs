@@ -7,6 +7,7 @@ use seepui_editor::{
 };
 
 use crate::app::{CAPTURE_TOOLBAR_TITLE, SeePuiApp};
+use crate::state::capture_overlay_title;
 use crate::icons::LucideIcon;
 use crate::shortcut_ui::format_shortcut_hint;
 use crate::state::{CaptureStage, ToolbarDragState};
@@ -907,6 +908,12 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                     f64::from(win_h),
                 );
             }
+            let owner_title = (!session.is_scroll_active())
+                .then(|| capture_overlay_title(session.active_monitor_id));
+            seepui_platform::sync_capture_toolbar_owner(
+                CAPTURE_TOOLBAR_TITLE,
+                owner_title.as_deref(),
+            );
         }
     }
 
@@ -1838,6 +1845,12 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                 ) {
                     ui.set_window_size(target_size.0, target_size.1);
                 }
+                let owner_title = (!session.is_scroll_active())
+                    .then(|| capture_overlay_title(session.active_monitor_id));
+                seepui_platform::sync_capture_toolbar_owner(
+                    CAPTURE_TOOLBAR_TITLE,
+                    owner_title.as_deref(),
+                );
 
                 session.toolbar_last_size = target_size;
                 session.toolbar_had_secondary = has_secondary;

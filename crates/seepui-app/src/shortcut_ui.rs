@@ -1,5 +1,40 @@
+use std::sync::Mutex;
+use std::time::Duration;
+
 use cpui::{CursorIcon, Key, KeyCode, Shortcut, Style, Ui, t};
 use seepui_platform::LiveModifiers;
+
+/// Tracks the last physical shortcut key consumed via the Windows `GetAsyncKeyState` fallback so
+/// holding down a `Ctrl+Alt+<key>` combo never double-triggers across frames or fires immediately
+/// after finishing shortcut recording.
+static LAST_CONSUMED_FALLBACK_KEY: Mutex<Option<&'static str>> = Mutex::new(None);
+
+fn seed_windows_fallback_key() {
+    let cur = seepui_platform::current_pressed_shortcut_key();
+    if let Ok(mut guard) = LAST_CONSUMED_FALLBACK_KEY.lock() {
+        *guard = cur;
+    }
+}
+
+fn peek_windows_fallback_key() -> Option<&'static str> {
+    let cur = seepui_platform::current_pressed_shortcut_key();
+    let Ok(mut guard) = LAST_CONSUMED_FALLBACK_KEY.lock() else {
+        return cur;
+    };
+    if *guard != cur {
+        *guard = None;
+    }
+    if *guard == cur {
+        return None;
+    }
+    cur
+}
+
+fn consume_windows_fallback_key(key: &'static str) {
+    if let Ok(mut guard) = LAST_CONSUMED_FALLBACK_KEY.lock() {
+        *guard = Some(key);
+    }
+}
 
 /// Splits a persisted shortcut string (e.g. `"CmdOrCtrl+Shift+A"`) into visual keycap labels.
 pub fn keycaps_for(spec: &str) -> Vec<String> {
@@ -79,6 +114,17 @@ pub fn shortcut_triggered(ui: &Ui<'_>, spec: &str) -> bool {
         }
     }
 
+    // 4. Windows fallback for `Ctrl+Alt+<key>` combos where `winit`'s `ToUnicodeEx` reports
+    //    `Key::Unidentified` on non-AltGr layouts (US/Chinese) and `cpui` omits `input.shortcuts`.
+    if expected.mods.ctrl && expected.mods.alt && live == expected.mods {
+        if let Some(key_name) = peek_windows_fallback_key() {
+            if key_name.eq_ignore_ascii_case(&expected.key) {
+                consume_windows_fallback_key(key_name);
+                return true;
+            }
+        }
+    }
+
     false
 }
 
@@ -103,11 +149,15 @@ fn render_shortcut_recorder_impl(
     let live = merge_live_mods(seepui_platform::current_modifiers(), ui);
 
     if *recording {
+        // Poll lightly while recording so live modifier badges (`Alt+…`, `Ctrl+Alt+…`, `Win+…`)
+        // update immediately on Windows/Linux where `cpui` only redraws on Shift/Command changes.
+        ui.request_repaint_after(Duration::from_millis(32));
         if ui.key_pressed(Key::Escape) {
             *recording = false;
         } else if let Some(formatted) = capture_shortcut_from_input(ui, live, allow_single_key) {
             *spec = formatted;
             *recording = false;
+            seed_windows_fallback_key();
         }
     }
 
@@ -173,6 +223,7 @@ fn render_shortcut_recorder_impl(
         *recording = false;
     } else if resp.clicked() {
         *recording = true;
+        seed_windows_fallback_key();
     } else if *recording && ui.input().pressed && !resp.hovered() {
         *recording = false;
     }
@@ -303,6 +354,44 @@ fn capture_shortcut_from_input(
         }
     }
 
+    // 4. Windows physical-key fallback for combos such as `Ctrl+Alt+A` where `winit` emits
+    //    `Key::Unidentified` on non-AltGr layouts and `cpui` drops the key from `input.shortcuts`.
+    if let Some(key_name) = peek_windows_fallback_key() {
+        if let Some(formatted) = format_fallback_shortcut(live, key_name, allow_single_key) {
+            consume_windows_fallback_key(key_name);
+            return Some(formatted);
+        }
+    }
+
+    None
+}
+
+fn is_function_key_name(key_name: &str) -> bool {
+    matches!(
+        key_name,
+        "F1" | "F2" | "F3" | "F4" | "F5" | "F6" | "F7" | "F8" | "F9" | "F10" | "F11" | "F12"
+    )
+}
+
+fn format_fallback_shortcut(
+    live: LiveModifiers,
+    key_name: &str,
+    allow_single_key: bool,
+) -> Option<String> {
+    let has_primary_mod = live.cmd || live.ctrl || live.alt;
+    let is_fn = is_function_key_name(key_name);
+    if has_primary_mod || is_fn {
+        return Some(join_mods_and_key(live, key_name.to_owned()));
+    }
+    if allow_single_key
+        && key_name.len() == 1
+        && key_name.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return Some(join_mods_and_key(
+            LiveModifiers::default(),
+            key_name.to_owned(),
+        ));
+    }
     None
 }
 
@@ -332,7 +421,7 @@ fn display_keycap(token: &str) -> String {
     {
         match lower.as_str() {
             "cmdorctrl" | "ctrl" | "control" => "Ctrl".into(),
-            "cmd" | "command" | "super" | "meta" => "Win".into(),
+            "cmd" | "command" | "super" | "meta" | "win" => "Win".into(),
             "alt" | "option" => "Alt".into(),
             "shift" => "Shift".into(),
             "escape" | "esc" => "Esc".into(),
@@ -427,7 +516,7 @@ fn parse_spec(spec: &str) -> Option<ParsedSpec> {
                     mods.ctrl = true;
                 }
             }
-            "cmd" | "command" | "super" | "meta" => mods.cmd = true,
+            "cmd" | "command" | "super" | "meta" | "win" => mods.cmd = true,
             "ctrl" | "control" => mods.ctrl = true,
             "alt" | "option" => mods.alt = true,
             "shift" => mods.shift = true,
@@ -493,5 +582,46 @@ mod tests {
         assert_eq!(format_shortcut_hint(""), "");
         assert!(parse_spec("").is_none());
         assert!(parse_spec("   ").is_none());
+    }
+
+    #[test]
+    fn formats_and_parses_ctrl_alt_combos_from_windows_fallback() {
+        let ctrl_alt = LiveModifiers {
+            cmd: false,
+            ctrl: true,
+            alt: true,
+            shift: false,
+        };
+        assert_eq!(
+            format_fallback_shortcut(ctrl_alt, "A", false).as_deref(),
+            Some("Ctrl+Alt+A")
+        );
+        let parsed = parse_spec("Ctrl+Alt+A").unwrap();
+        assert_eq!(parsed.mods, ctrl_alt);
+        assert_eq!(parsed.key, "a");
+
+        let ctrl_alt_shift = LiveModifiers {
+            shift: true,
+            ..ctrl_alt
+        };
+        assert_eq!(
+            format_fallback_shortcut(ctrl_alt_shift, "S", false).as_deref(),
+            Some("Ctrl+Alt+Shift+S")
+        );
+
+        // Global shortcut recorder rejects unmodified single letters, but accepts F-keys.
+        assert_eq!(
+            format_fallback_shortcut(LiveModifiers::default(), "A", false),
+            None
+        );
+        assert_eq!(
+            format_fallback_shortcut(LiveModifiers::default(), "F4", false).as_deref(),
+            Some("F4")
+        );
+        // Tool shortcut recorder accepts single alphanumeric keys.
+        assert_eq!(
+            format_fallback_shortcut(LiveModifiers::default(), "A", true).as_deref(),
+            Some("A")
+        );
     }
 }

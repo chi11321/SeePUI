@@ -350,6 +350,139 @@ impl RgbaImage {
         Self::decode_png(&bytes)
     }
 
+    /// Streams a PNG file row-by-row and box-downsamples it directly into a bounded thumbnail
+    /// fitting within `max_width x max_height`, avoiding decoding giant scrolling screenshots
+    /// (e.g. 2000x20000 = 160 MB RGBA) into memory just to display a History preview.
+    pub fn load_png_thumbnail(
+        path: impl AsRef<Path>,
+        max_width: u32,
+        max_height: u32,
+    ) -> Result<Self> {
+        let path = path.as_ref();
+        let max_w = max_width.max(1);
+        let max_h = max_height.max(1);
+
+        let file = std::fs::File::open(path)?;
+        let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
+        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+        let mut reader = decoder
+            .read_info()
+            .map_err(|e| CoreError::ImageCodec(e.to_string()))?;
+
+        let (src_w, src_h, color_type, interlaced) = {
+            let info = reader.info();
+            (info.width, info.height, info.color_type, info.interlaced)
+        };
+        if src_w == 0 || src_h == 0 {
+            return Err(CoreError::InvalidImage("PNG thumbnail has zero dimension".into()));
+        }
+        // Interlaced PNGs cannot use `next_row()`; fall back to full decode for them.
+        if interlaced {
+            return Self::load_png(path)?.resize_fit(max_w, max_h);
+        }
+
+        let (target_w, target_h) = if src_w <= max_w && src_h <= max_h {
+            (src_w, src_h)
+        } else {
+            let scale = (max_w as f32 / src_w as f32).min(max_h as f32 / src_h as f32);
+            (
+                ((src_w as f32 * scale).round() as u32).clamp(1, max_w),
+                ((src_h as f32 * scale).round() as u32).clamp(1, max_h),
+            )
+        };
+
+        let x_buckets: Vec<usize> = (0..src_w as usize)
+            .map(|sx| ((sx as u64 * target_w as u64) / src_w as u64).min(target_w as u64 - 1) as usize)
+            .collect();
+
+        // Accumulate one destination row band at a time (`[r, g, b, a, count]` per target pixel)
+        // so memory usage is O(src_width + target_width * target_height) regardless of image height.
+        let mut out = vec![0u8; target_w as usize * target_h as usize * 4];
+        let mut accum = vec![[0u64; 5]; target_w as usize];
+        let mut cur_dy: usize = 0;
+
+        let flush_row = |dy: usize, accum: &mut [[u64; 5]], out: &mut [u8]| {
+            let row_off = dy * target_w as usize * 4;
+            for (dx, slot) in accum.iter_mut().enumerate() {
+                let count = slot[4];
+                if count > 0 {
+                    let off = row_off + dx * 4;
+                    out[off] = ((slot[0] + count / 2) / count).min(255) as u8;
+                    out[off + 1] = ((slot[1] + count / 2) / count).min(255) as u8;
+                    out[off + 2] = ((slot[2] + count / 2) / count).min(255) as u8;
+                    out[off + 3] = ((slot[3] + count / 2) / count).min(255) as u8;
+                }
+                *slot = [0; 5];
+            }
+        };
+
+        for sy in 0..src_h as usize {
+            let Some(row) = reader
+                .next_row()
+                .map_err(|e| CoreError::ImageCodec(e.to_string()))?
+            else {
+                break;
+            };
+            let dy = ((sy as u64 * target_h as u64) / src_h as u64).min(target_h as u64 - 1) as usize;
+            if dy != cur_dy {
+                flush_row(cur_dy, &mut accum, &mut out);
+                cur_dy = dy;
+            }
+            let data = row.data();
+            match color_type {
+                png::ColorType::Rgba => {
+                    for (sx, px) in data.chunks_exact(4).take(src_w as usize).enumerate() {
+                        let slot = &mut accum[x_buckets[sx]];
+                        slot[0] += u64::from(px[0]);
+                        slot[1] += u64::from(px[1]);
+                        slot[2] += u64::from(px[2]);
+                        slot[3] += u64::from(px[3]);
+                        slot[4] += 1;
+                    }
+                }
+                png::ColorType::Rgb => {
+                    for (sx, px) in data.chunks_exact(3).take(src_w as usize).enumerate() {
+                        let slot = &mut accum[x_buckets[sx]];
+                        slot[0] += u64::from(px[0]);
+                        slot[1] += u64::from(px[1]);
+                        slot[2] += u64::from(px[2]);
+                        slot[3] += 255;
+                        slot[4] += 1;
+                    }
+                }
+                png::ColorType::GrayscaleAlpha => {
+                    for (sx, px) in data.chunks_exact(2).take(src_w as usize).enumerate() {
+                        let slot = &mut accum[x_buckets[sx]];
+                        let g = u64::from(px[0]);
+                        slot[0] += g;
+                        slot[1] += g;
+                        slot[2] += g;
+                        slot[3] += u64::from(px[1]);
+                        slot[4] += 1;
+                    }
+                }
+                png::ColorType::Grayscale => {
+                    for (sx, &g) in data.iter().take(src_w as usize).enumerate() {
+                        let slot = &mut accum[x_buckets[sx]];
+                        let g = u64::from(g);
+                        slot[0] += g;
+                        slot[1] += g;
+                        slot[2] += g;
+                        slot[3] += 255;
+                        slot[4] += 1;
+                    }
+                }
+                png::ColorType::Indexed => {
+                    // EXPAND transforms indexed into RGB/RGBA, so this is unreachable in practice.
+                    return Self::load_png(path)?.resize_fit(max_w, max_h);
+                }
+            }
+        }
+        flush_row(cur_dy, &mut accum, &mut out);
+
+        Self::from_raw(target_w, target_h, out)
+    }
+
     /// Downscales the image preserving aspect ratio so it fits within `max_width x max_height`,
     /// borrowing `self.pixels` directly with zero full-buffer clone.
     /// Returns a clone unchanged if already smaller than or equal to the bounds.
@@ -433,5 +566,25 @@ mod tests {
         let ptr_before = img.as_bytes().as_ptr();
         let moved = img.crop_or_into(Rect::new(0.0, 0.0, 10.0, 10.0)).unwrap();
         assert_eq!(moved.as_bytes().as_ptr(), ptr_before);
+    }
+
+    #[test]
+    fn load_png_thumbnail_streams_tall_image_with_accurate_color() {
+        let mut img = RgbaImage::filled(120, 600, RgbaColor::rgb(20, 120, 220));
+        for y in 300..600 {
+            for x in 0..120 {
+                img.set_pixel(x, y, RgbaColor::rgb(240, 80, 40));
+            }
+        }
+        let path = std::env::temp_dir().join(format!(
+            "seepui-thumb-test-{}.png",
+            std::process::id()
+        ));
+        img.save_png(&path).unwrap();
+        let thumb = RgbaImage::load_png_thumbnail(&path, 320, 200).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!((thumb.width(), thumb.height()), (40, 200));
+        assert_eq!(thumb.get_pixel(20, 10), Some(RgbaColor::rgb(20, 120, 220)));
+        assert_eq!(thumb.get_pixel(20, 190), Some(RgbaColor::rgb(240, 80, 40)));
     }
 }

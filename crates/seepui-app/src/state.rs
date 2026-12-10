@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 use cpui::{Bitmap, Window};
 use seepui_capture::{ScrollStitcher, SmartSelector};
-use seepui_core::{AppConfig, HistoryStore, Point, Rect, RgbaColor, RgbaImage};
+use seepui_core::{AppConfig, HdrImage, HistoryStore, Point, Rect, RgbaColor, RgbaImage};
 use seepui_editor::{Annotation, AnnotationId, EditorDocument, ToolKind};
 use seepui_ocr::{OcrBackendKind, OcrDownloadProgress, OcrDownloadTarget, OcrResult, OcrSelection};
 
@@ -50,6 +50,20 @@ pub fn pin_window_title(id: u64) -> String {
 
 pub fn about_window() -> Window {
     Window::named("about")
+}
+
+/// Progress of the manual "Check for updates" action shown in Settings → General.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum UpdateStatus {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available {
+        version: String,
+        url: String,
+    },
+    Failed(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -383,6 +397,85 @@ pub enum ScrollWorkerMessage {
     AutoScrollStopped,
 }
 
+static NEXT_SPILL_BACKUP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Disk-backed temporary backup of the frozen full-screen capture image spilled while live
+/// scrolling is active (freeing 25-100 MB of SDR+HDR RAM during scroll capture). Restored only if
+/// the user cancels live scroll; automatically deleted on `Drop`.
+pub struct SpilledDocumentBackup {
+    sdr_path: PathBuf,
+    hdr_path: Option<(PathBuf, u32, u32, f32)>,
+    width: u32,
+    height: u32,
+}
+
+impl SpilledDocumentBackup {
+    /// Writes `image` (plus any attached 16-bit HDR payload) to temporary raw files in `temp_dir`.
+    pub fn spill(image: &RgbaImage) -> Option<Self> {
+        let width = image.width();
+        let height = image.height();
+        if width <= 1 || height <= 1 {
+            return None;
+        }
+        let seq = NEXT_SPILL_BACKUP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let sdr_path = std::env::temp_dir().join(format!("seepui-scroll-base-{pid}-{seq}.rgba"));
+        std::fs::write(&sdr_path, image.as_bytes()).ok()?;
+
+        let hdr_path = if let Some(hdr) = image.hdr() {
+            let hp = std::env::temp_dir().join(format!("seepui-scroll-hdr-{pid}-{seq}.bin"));
+            let samples = hdr.as_u16_slice();
+            let mut raw = Vec::with_capacity(samples.len() * 2);
+            for &v in samples {
+                raw.extend_from_slice(&v.to_le_bytes());
+            }
+            if std::fs::write(&hp, &raw).is_ok() {
+                Some((hp, hdr.width(), hdr.height(), hdr.headroom()))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        Some(Self {
+            sdr_path,
+            hdr_path,
+            width,
+            height,
+        })
+    }
+
+    /// Reads the spilled image back into memory (deleting the temp files on `Drop`).
+    pub fn restore(self) -> Option<RgbaImage> {
+        let pixels = std::fs::read(&self.sdr_path).ok()?;
+        let mut img = RgbaImage::from_raw(self.width, self.height, pixels).ok()?;
+        if let Some((ref hp, hw, hh, headroom)) = self.hdr_path {
+            if let Ok(raw) = std::fs::read(hp) {
+                if raw.len() % 2 == 0 {
+                    let samples: Vec<u16> = raw
+                        .chunks_exact(2)
+                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                        .collect();
+                    if let Ok(hdr) = HdrImage::from_pq_rgba16(hw, hh, samples, headroom) {
+                        img.set_hdr(Some(hdr));
+                    }
+                }
+            }
+        }
+        Some(img)
+    }
+}
+
+impl Drop for SpilledDocumentBackup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.sdr_path);
+        if let Some((ref hp, _, _, _)) = self.hdr_path {
+            let _ = std::fs::remove_file(hp);
+        }
+    }
+}
+
 /// Active live scrolling-capture session (`snapit`-style click-through border + real-time stitching).
 pub struct LiveScrollSession {
     pub monitor_bounds: Rect,
@@ -409,17 +502,39 @@ pub struct LiveScrollSession {
     pub reset_flag: Arc<AtomicBool>,
     pub show_preview_flag: Arc<AtomicBool>,
     pub update_rx: Receiver<ScrollWorkerMessage>,
+    /// Disk-spilled original full-screen screenshot restored only if live scroll is cancelled.
+    pub spilled_base: Option<SpilledDocumentBackup>,
 }
 
 impl LiveScrollSession {
-    /// Extracts a copy of the full-resolution stitched [`RgbaImage`] (e.g. for Save dialog where
-    /// the user might cancel).
+    /// Extracts a copy of the full-resolution stitched [`RgbaImage`] (e.g. for non-PNG Save dialog
+    /// where the user might cancel).
     pub fn snapshot_full_image(&self) -> Option<RgbaImage> {
         self.stitcher.lock().ok().and_then(|mut s| s.to_image())
     }
 
-    /// Moves the full-resolution stitched [`RgbaImage`] out with zero pixel copy on terminal finish
-    /// (Copy / Pin / Finish & Edit), immediately releasing the stitcher's buffer.
+    /// Streams the current stitched image directly to PNG bytes without allocating a full
+    /// contiguous uncompressed RGBA buffer (keeps stitcher intact for Save dialog cancel).
+    pub fn snapshot_encoded_png(&self) -> Option<((u32, u32), Vec<u8>)> {
+        self.stitcher
+            .lock()
+            .ok()
+            .and_then(|mut s| s.encode_png_streaming().ok().flatten())
+    }
+
+    /// Streams the final stitched image directly to PNG bytes on terminal Copy/Save and immediately
+    /// releases all paged segments and temporary files (never allocates a full RGBA buffer).
+    pub fn take_encoded_png(&self) -> Option<((u32, u32), Vec<u8>)> {
+        self.stop_flag.store(true, Ordering::Relaxed);
+        self.auto_scroll_flag.store(false, Ordering::Relaxed);
+        self.stitcher
+            .lock()
+            .ok()
+            .and_then(|mut s| s.take_png_streaming().ok().flatten())
+    }
+
+    /// Moves the full-resolution stitched [`RgbaImage`] out on terminal finish (Pin / Finish & Edit /
+    /// non-PNG Save), incrementally draining and releasing the stitcher's buffer.
     pub fn take_full_image(&self) -> Option<RgbaImage> {
         self.stop_flag.store(true, Ordering::Relaxed);
         self.auto_scroll_flag.store(false, Ordering::Relaxed);
@@ -960,6 +1075,7 @@ pub struct AppState {
     pub history: HistoryStore,
     pub history_thumbs: HashMap<u64, Bitmap>,
     pub ocr_download: Option<OcrDownloadState>,
+    pub update_status: UpdateStatus,
     pub status_message: String,
 }
 
@@ -979,6 +1095,7 @@ impl AppState {
             history,
             history_thumbs: HashMap::new(),
             ocr_download: None,
+            update_status: UpdateStatus::Idle,
             status_message: String::new(),
         }
     }

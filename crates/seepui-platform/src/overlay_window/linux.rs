@@ -244,6 +244,21 @@ pub fn promote_capture_toolbar_window(title: &str) -> bool {
     true
 }
 
+pub fn sync_capture_toolbar_owner(toolbar_title: &str, owner_overlay_title: Option<&str>) -> bool {
+    if owner_overlay_title.is_none() {
+        return true;
+    }
+    let Some((conn, root)) = connect_x11() else {
+        return true;
+    };
+    let Some(win) = find_window_by_title(&conn, root, toolbar_title) else {
+        return false;
+    };
+    let _ = conn.configure_window(win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
+    let _ = conn.flush();
+    true
+}
+
 pub fn promote_scroll_frame_window(
     title: &str,
     logical_x: f64,

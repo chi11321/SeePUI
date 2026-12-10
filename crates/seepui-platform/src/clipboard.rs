@@ -33,6 +33,42 @@ impl ClipboardService {
         }
     }
 
+    /// Writes pre-encoded PNG bytes directly to the macOS pasteboard as `NSPasteboardTypePNG`
+    /// inside an explicit autorelease pool, bypassing `NSBitmapImageRep` -> uncompressed
+    /// `TIFFRepresentation` roundtrips that otherwise allocate 2x full uncompressed RGBA buffers
+    /// (e.g. +320 MB on a tall scrolling screenshot).
+    pub fn copy_png_bytes(&self, png: &[u8]) -> Result<(), ClipboardError> {
+        #[cfg(target_os = "macos")]
+        {
+            if png.is_empty() {
+                return Err(ClipboardError::Unavailable("empty PNG payload".into()));
+            }
+            use objc2::rc::autoreleasepool;
+            use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG};
+            use objc2_foundation::NSData;
+
+            let ok = autoreleasepool(|_| {
+                let pb = NSPasteboard::generalPasteboard();
+                pb.clearContents();
+                let data = NSData::with_bytes(png);
+                unsafe { pb.setData_forType(Some(&data), NSPasteboardTypePNG) }
+            });
+            if ok {
+                return Ok(());
+            }
+            return Err(ClipboardError::Unavailable(
+                "NSPasteboard failed to store PNG data".into(),
+            ));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = png;
+            Err(ClipboardError::Unavailable(
+                "direct PNG clipboard write is macOS-only".into(),
+            ))
+        }
+    }
+
     pub fn copy_image(&self, image: &RgbaImage) -> Result<(), ClipboardError> {
         #[cfg(feature = "os-clipboard")]
         {

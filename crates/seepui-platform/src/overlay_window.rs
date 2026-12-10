@@ -99,6 +99,16 @@ pub fn promote_capture_toolbar_window(title: &str) -> bool {
     imp::promote_capture_toolbar_window(title)
 }
 
+/// Synchronizes native toolbar-over-overlay Z-order ownership.
+///
+/// On Windows, both the fullscreen capture overlay and floating toolbar are `HWND_TOPMOST` windows;
+/// attaching `GWLP_HWNDPARENT` to the active capture overlay guarantees clicking or focusing the
+/// overlay while using annotation tools never buries the toolbar behind it. Pass `None` before
+/// hiding or closing overlays (e.g. entering live scroll capture) to detach ownership cleanly.
+pub fn sync_capture_toolbar_owner(toolbar_title: &str, owner_overlay_title: Option<&str>) -> bool {
+    imp::sync_capture_toolbar_owner(toolbar_title, owner_overlay_title)
+}
+
 /// Switches capture overlay + toolbar window levels into or out of IME-safe mode.
 ///
 /// On macOS, native Chinese Pinyin / IMK candidate windows render at `CGWindowLevel = 20`, so

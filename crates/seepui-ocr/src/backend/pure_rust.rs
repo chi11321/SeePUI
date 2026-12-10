@@ -12,6 +12,8 @@
 use std::path::{Path, PathBuf};
 #[cfg(feature = "pure-rust-ocr")]
 use std::sync::Mutex;
+#[cfg(feature = "pure-rust-ocr")]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(feature = "pure-rust-ocr")]
 use seepui_core::{Point, Quad, Rect};
@@ -46,6 +48,8 @@ pub struct PureRustOcr {
     pub default_model_dir: Option<PathBuf>,
     #[cfg(feature = "pure-rust-ocr")]
     cached: Mutex<Option<CachedEngine>>,
+    #[cfg(feature = "pure-rust-ocr")]
+    clear_after_current: AtomicBool,
 }
 
 impl std::fmt::Debug for PureRustOcr {
@@ -62,16 +66,25 @@ impl Default for PureRustOcr {
             default_model_dir: None,
             #[cfg(feature = "pure-rust-ocr")]
             cached: Mutex::new(None),
+            #[cfg(feature = "pure-rust-ocr")]
+            clear_after_current: AtomicBool::new(false),
         }
     }
 }
 
 impl PureRustOcr {
-    /// Releases any cached ONNX inference engine weights from memory.
+    /// Releases any cached ONNX inference engine weights from memory without blocking the UI
+    /// thread (if inference is currently running, marks the cache to drop right after completion).
     pub fn clear_cache(&self) {
         #[cfg(feature = "pure-rust-ocr")]
-        if let Ok(mut guard) = self.cached.lock() {
-            *guard = None;
+        match self.cached.try_lock() {
+            Ok(mut guard) => {
+                self.clear_after_current.store(false, Ordering::Release);
+                *guard = None;
+            }
+            Err(_) => {
+                self.clear_after_current.store(true, Ordering::Release);
+            }
         }
     }
 
@@ -223,13 +236,14 @@ impl OcrEngine for PureRustOcr {
         #[cfg(feature = "pure-rust-ocr")]
         {
             let png_bytes = image
-                .encode_png()
+                .encode_sdr_png()
                 .map_err(|e| OcrError::InferenceFailed(format!("PNG encode failed: {e}")))?;
 
             let mut guard = self
                 .cached
                 .lock()
                 .map_err(|_| OcrError::InferenceFailed("OCR engine lock poisoned".into()))?;
+            self.clear_after_current.store(false, Ordering::Release);
 
             let need_reload = guard.as_ref().is_none_or(|cached| cached.layout != layout);
 
@@ -258,10 +272,19 @@ impl OcrEngine for PureRustOcr {
                 });
             }
 
-            let engine = &guard.as_ref().expect("just initialized").engine;
-            let raw_results = engine.run_from_bytes(&png_bytes).map_err(|e| {
-                OcrError::InferenceFailed(format!("Pure-Rust ONNX inference failed: {e}"))
-            })?;
+            let run_result = guard
+                .as_ref()
+                .expect("just initialized")
+                .engine
+                .run_from_bytes(&png_bytes)
+                .map_err(|e| {
+                    OcrError::InferenceFailed(format!("Pure-Rust ONNX inference failed: {e}"))
+                });
+            if self.clear_after_current.swap(false, Ordering::AcqRel) {
+                *guard = None;
+            }
+            drop(guard);
+            let raw_results = run_result?;
 
             let w_max = image.width().max(1) as f32;
             let h_max = image.height().max(1) as f32;

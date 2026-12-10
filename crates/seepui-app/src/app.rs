@@ -28,9 +28,9 @@ use crate::icons::LucideIconCache;
 use crate::state::{
     AppState, AxProbeHandle, AxProbeRequest, AxProbeResult, CaptureSession, CaptureStage,
     LiveScrollSession, MonitorOverlay, OcrDownloadState, OcrDownloadWorkerMessage,
-    OcrWorkerMessage, PinWindowState, ScrollWorkerMessage, SettingsTab, about_window,
-    capture_overlay_title, capture_overlay_window, capture_toolbar_window, pin_window,
-    pin_window_title, scroll_frame_window, scroll_preview_window,
+    OcrWorkerMessage, PinWindowState, ScrollWorkerMessage, SettingsTab, SpilledDocumentBackup,
+    about_window, capture_overlay_title, capture_overlay_window, capture_toolbar_window,
+    pin_window, pin_window_title, scroll_frame_window, scroll_preview_window,
 };
 use crate::windows;
 
@@ -38,7 +38,7 @@ pub const CAPTURE_TOOLBAR_TITLE: &str = "SeePUI Toolbar";
 pub const SCROLL_FRAME_TITLE: &str = "SeePUI Scroll Frame";
 pub const SCROLL_PREVIEW_TITLE: &str = "SeePUI Scroll Preview";
 const SAVE_DIALOG_ID: &str = "seepui-save-capture";
-const OCR_MODEL_IDLE_EVICT_AFTER: Duration = Duration::from_secs(300);
+const OCR_MODEL_IDLE_EVICT_AFTER: Duration = Duration::from_secs(45);
 
 /// Result of an asynchronous background History thumbnail decode + downscale.
 struct HistoryThumbResult {
@@ -49,7 +49,7 @@ struct HistoryThumbResult {
 
 /// Result of an asynchronous History Copy or Pin background file load.
 enum HistoryActionResult {
-    CopyReady(ClipboardImage),
+    CopyReadyPng(Vec<u8>),
     PinReady(RgbaImage),
 }
 
@@ -64,6 +64,7 @@ pub struct SeePuiApp {
     last_ocr_used_at: Option<Instant>,
     pending_ocr_rx: Option<Receiver<OcrWorkerMessage>>,
     pending_ocr_download_rx: Option<Receiver<OcrDownloadWorkerMessage>>,
+    pending_update_rx: Option<Receiver<Result<crate::update::ReleaseInfo, String>>>,
     clipboard: ClipboardService,
     hotkey_service: Option<GlobalHotkeyService>,
     hotkey_rx: Option<Receiver<HotkeyAction>>,
@@ -111,8 +112,11 @@ pub struct SeePuiApp {
     /// Channel delivering asynchronous History Copy / Pin results back to the UI thread.
     history_action_tx: Sender<HistoryActionResult>,
     history_action_rx: Receiver<HistoryActionResult>,
-    /// Clipboard image decoded on a background thread, flushed to CPUI on the next UI pass.
-    pending_clipboard_image: Option<ClipboardImage>,
+    /// PNG bytes loaded on a background thread for History Copy, flushed on the next UI pass.
+    pending_clipboard_png: Option<Vec<u8>>,
+    /// Deferred post-window-close memory trim timestamp so `release_unused_memory()` runs AFTER
+    /// CPUI destroys closed windows' framebuffers / `IOSurface`s and AppKit drains autorelease pools.
+    pending_memory_trim_at: Option<Instant>,
 }
 
 impl SeePuiApp {
@@ -124,10 +128,11 @@ impl SeePuiApp {
             state: AppState::new(config),
             icons: LucideIconCache::default(),
             capturer: seepui_capture::platform::default_capturer(),
-            ocr_router: Arc::new(OcrRouter::default()),
+            ocr_router: Arc::new(OcrRouter::with_apple_vision_subprocess()),
             last_ocr_used_at: None,
             pending_ocr_rx: None,
             pending_ocr_download_rx: None,
+            pending_update_rx: None,
             clipboard: ClipboardService,
             hotkey_service: None,
             hotkey_rx: None,
@@ -157,8 +162,16 @@ impl SeePuiApp {
             history_thumb_failed: HashSet::new(),
             history_action_tx,
             history_action_rx,
-            pending_clipboard_image: None,
+            pending_clipboard_png: None,
+            pending_memory_trim_at: None,
         }
+    }
+
+    /// Schedules `seepui_platform::release_unused_memory()` ~260ms from now so heap/zone relief
+    /// runs AFTER CPUI processes queued window closes and drops Retina framebuffers/`IOSurface`s.
+    pub fn schedule_memory_trim(&mut self) {
+        self.pending_memory_trim_at = Some(Instant::now() + Duration::from_millis(260));
+        self.schedule_wake(Duration::from_millis(280));
     }
 
     /// Exposes the shared OCR router so Settings can inspect live local model readiness.
@@ -195,6 +208,7 @@ impl SeePuiApp {
     /// updates immediately once the window is removed from `AppControl::windows()`.
     pub fn notify_foreground_window_closed(&mut self) {
         self.schedule_wake(Duration::from_millis(20));
+        self.schedule_memory_trim();
     }
 
     /// Releases transient auxiliary state and caches associated with an active capture session.
@@ -348,6 +362,7 @@ impl SeePuiApp {
         self.history_thumb_failed.clear();
         if had_any {
             seepui_platform::release_unused_memory();
+            self.schedule_memory_trim();
         }
     }
 
@@ -367,9 +382,7 @@ impl SeePuiApp {
                     if gen_counter.load(Ordering::Relaxed) != job_gen {
                         continue;
                     }
-                    let thumb = RgbaImage::load_png(&path)
-                        .ok()
-                        .map(|img| img.resize_fit(320, 200).unwrap_or(img));
+                    let thumb = RgbaImage::load_png_thumbnail(&path, 320, 200).ok();
                     let _ = res_tx.send(HistoryThumbResult {
                         generation: job_gen,
                         id,
@@ -378,6 +391,7 @@ impl SeePuiApp {
                     if let Some(w) = waker.as_ref() {
                         w.wake();
                     }
+                    seepui_platform::release_unused_memory();
                 }
             });
         self.history_thumb_req_tx = Some(req_tx);
@@ -416,11 +430,9 @@ impl SeePuiApp {
             .name("seepui-history-copy".into())
             .spawn(move || {
                 if let Ok(bytes) = std::fs::read(&path) {
-                    if let Some(clip) = ClipboardImage::from_png(bytes) {
-                        let _ = tx.send(HistoryActionResult::CopyReady(clip));
-                        if let Some(w) = waker.as_ref() {
-                            w.wake();
-                        }
+                    let _ = tx.send(HistoryActionResult::CopyReadyPng(bytes));
+                    if let Some(w) = waker.as_ref() {
+                        w.wake();
                     }
                 }
             });
@@ -467,6 +479,53 @@ impl SeePuiApp {
     }
 
     /// Starts an asynchronous pure-Rust download for local OCR model weights/binaries.
+    /// Starts a background check of the latest GitHub Release (no-op while one is running).
+    pub fn start_update_check(&mut self) {
+        if self.pending_update_rx.is_some() {
+            return;
+        }
+        self.state.update_status = crate::state::UpdateStatus::Checking;
+        let (tx, rx) = channel();
+        self.pending_update_rx = Some(rx);
+        let waker = self.waker.clone();
+        let spawned = std::thread::Builder::new()
+            .name("seepui-update-check".into())
+            .spawn(move || {
+                let _ = tx.send(crate::update::fetch_latest_release());
+                if let Some(w) = waker.as_ref() {
+                    w.wake();
+                }
+            });
+        if spawned.is_err() {
+            self.pending_update_rx = None;
+            self.state.update_status =
+                crate::state::UpdateStatus::Failed("failed to start worker thread".into());
+        }
+    }
+
+    fn poll_update_check(&mut self) {
+        use crate::state::UpdateStatus;
+        let Some(rx) = self.pending_update_rx.as_ref() else {
+            return;
+        };
+        let result = match rx.try_recv() {
+            Ok(r) => r,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("update worker stopped".to_string()),
+        };
+        self.pending_update_rx = None;
+        self.state.update_status = match result {
+            Ok(info) if crate::update::is_newer(&info.version, env!("CARGO_PKG_VERSION")) => {
+                UpdateStatus::Available {
+                    version: info.version,
+                    url: info.url,
+                }
+            }
+            Ok(_) => UpdateStatus::UpToDate,
+            Err(e) => UpdateStatus::Failed(e),
+        };
+    }
+
     pub fn start_ocr_model_download(
         &mut self,
         target: OcrDownloadTarget,
@@ -542,6 +601,7 @@ impl SeePuiApp {
     /// live scroll auxiliary window BEFORE CPUI submits a closing blank frame, completely eliminating
     /// 1-frame close flashes on Enter/Esc/Confirm/Close/Pin/Save.
     pub fn hide_all_capture_windows_immediately(&self) {
+        seepui_platform::sync_capture_toolbar_owner(CAPTURE_TOOLBAR_TITLE, None);
         seepui_platform::hide_window_by_title(CAPTURE_TOOLBAR_TITLE);
         seepui_platform::hide_window_by_title(SCROLL_FRAME_TITLE);
         seepui_platform::hide_window_by_title(SCROLL_PREVIEW_TITLE);
@@ -597,8 +657,10 @@ impl SeePuiApp {
         self.hide_all_capture_windows_immediately();
         self.clear_pending_save();
         self.cleanup_capture_aux_state();
+        self.ocr_router.shutdown_apple_vision_worker();
         self.state.active_capture = None;
         seepui_platform::release_unused_memory();
+        self.schedule_memory_trim();
         if self.state.status_message == t!("status-capture-started").to_string() {
             self.state.status_message.clear();
         }
@@ -615,19 +677,37 @@ impl SeePuiApp {
         }
     }
 
-    /// Copies pre-encoded PNG bytes to the system clipboard via CPUI (with `ClipboardService` fallback),
-    /// avoiding redundant PNG re-encoding.
+    /// Copies pre-encoded PNG bytes to the system clipboard.
+    ///
+    /// On macOS, writes `NSPasteboardTypePNG` directly to `NSPasteboard` (avoiding CPUI's
+    /// `NSBitmapImageRep` -> uncompressed `TIFFRepresentation` roundtrip that allocates 2x full
+    /// uncompressed RGBA memory). On other platforms, delegates to CPUI / `ClipboardService`.
     fn copy_png_to_clipboard(
         &self,
         ui: &mut Ui<'_>,
         png: Vec<u8>,
         fallback_image: Option<&RgbaImage>,
     ) -> bool {
+        if self.clipboard.copy_png_bytes(&png).is_ok() {
+            return true;
+        }
         if let Some(clip) = ClipboardImage::from_png(png) {
             ui.copy_image(clip);
             return true;
         }
         fallback_image.is_some_and(|img| self.clipboard.copy_image(img).is_ok())
+    }
+
+    /// Copies a CPUI [`Bitmap`] (e.g. from a Pin window) to the clipboard without macOS TIFF blowup.
+    pub fn copy_bitmap_to_clipboard(&self, ui: &mut Ui<'_>, bitmap: &Bitmap) -> bool {
+        let Some(clip) = ClipboardImage::from_bitmap(bitmap) else {
+            return false;
+        };
+        if self.clipboard.copy_png_bytes(clip.png()).is_ok() {
+            return true;
+        }
+        ui.copy_image(clip);
+        true
     }
 
     /// Begins a smooth 120ms scrim fade-out before closing the capture overlay windows.
@@ -640,6 +720,7 @@ impl SeePuiApp {
             self.finish_capture_session(restore_settings);
             return;
         }
+        seepui_platform::sync_capture_toolbar_owner(CAPTURE_TOOLBAR_TITLE, None);
         seepui_platform::hide_window_by_title(CAPTURE_TOOLBAR_TITLE);
         seepui_platform::hide_window_by_title(SCROLL_FRAME_TITLE);
         seepui_platform::hide_window_by_title(SCROLL_PREVIEW_TITLE);
@@ -676,14 +757,18 @@ impl SeePuiApp {
         if let Some(cropped) = cropped {
             let (w, h) = (cropped.width(), cropped.height());
             if let Ok(png) = cropped.encode_png() {
+                // Drop uncompressed RGBA buffer before clipboard IPC to minimize peak RSS.
+                drop(cropped);
                 self.record_history_png(w, h, &png, HistoryAction::Copy, None);
-                if self.copy_png_to_clipboard(ui, png, Some(&cropped)) {
+                if self.copy_png_to_clipboard(ui, png, None) {
                     self.state.status_message = t!("status-copied-image").to_string();
                 }
-            } else if self.clipboard.copy_image(&cropped).is_ok() {
-                self.state.status_message = t!("status-copied-image").to_string();
+            } else {
+                if self.clipboard.copy_image(&cropped).is_ok() {
+                    self.state.status_message = t!("status-copied-image").to_string();
+                }
+                drop(cropped);
             }
-            drop(cropped);
         }
         self.begin_capture_fade_out(true);
     }
@@ -710,7 +795,21 @@ impl SeePuiApp {
             image.encode_png().ok()
         };
         drop(image);
+        self.start_save_encoded(ui, (w, h), format, encoded, history_png, action);
+    }
 
+    /// Saves already-encoded image bytes (direct save when `default_save_dir` is set, or opens the
+    /// native OS Save dialog), used by both normal captures and zero-RGBA streaming scroll PNG saves.
+    fn start_save_encoded(
+        &mut self,
+        ui: &mut Ui<'_>,
+        dims: (u32, u32),
+        format: ScreenshotFormat,
+        encoded: Vec<u8>,
+        history_png: Option<Vec<u8>>,
+        action: HistoryAction,
+    ) {
+        let (w, h) = dims;
         let default_dir = self
             .state
             .config
@@ -774,34 +873,74 @@ impl SeePuiApp {
     }
 
     /// Pauses live scrolling and saves the stitched long screenshot (restoring live scroll on cancel).
+    ///
+    /// For PNG output (the default), streams rows directly from `PagedRows` into `png::Encoder`
+    /// without ever allocating a full contiguous uncompressed RGBA buffer.
     pub fn finish_scroll_capture_and_save(&mut self, ui: &mut Ui<'_>) {
+        let format = self.state.config.image_format;
         let has_default_dir = self
             .state
             .config
             .default_save_dir
             .as_ref()
             .is_some_and(|p| !p.as_os_str().is_empty());
-        let image = if has_default_dir {
-            self.state
-                .active_capture
-                .as_mut()
-                .and_then(|s| s.live_scroll.take())
-                .and_then(|ls| ls.take_full_image())
+
+        if format == ScreenshotFormat::Png {
+            let encoded = if has_default_dir {
+                self.state
+                    .active_capture
+                    .as_mut()
+                    .and_then(|s| s.live_scroll.take())
+                    .and_then(|ls| ls.take_encoded_png())
+            } else {
+                self.state
+                    .active_capture
+                    .as_mut()
+                    .and_then(|s| s.live_scroll.as_mut())
+                    .and_then(|ls| {
+                        ls.auto_scroll_down = false;
+                        ls.auto_scroll_flag.store(false, Ordering::Relaxed);
+                        ls.pause_flag.store(true, Ordering::Relaxed);
+                        ls.snapshot_encoded_png()
+                    })
+            };
+            if let Some((dims, png)) = encoded {
+                self.start_save_encoded(
+                    ui,
+                    dims,
+                    ScreenshotFormat::Png,
+                    png,
+                    None,
+                    HistoryAction::Scroll,
+                );
+                return;
+            }
         } else {
-            self.state
-                .active_capture
-                .as_mut()
-                .and_then(|s| s.live_scroll.as_mut())
-                .and_then(|ls| {
-                    ls.auto_scroll_down = false;
-                    ls.auto_scroll_flag.store(false, Ordering::Relaxed);
-                    ls.pause_flag.store(true, Ordering::Relaxed);
-                    ls.snapshot_full_image()
-                })
-        };
-        if let Some(img) = image {
-            self.start_save_image(ui, img, HistoryAction::Scroll);
-        } else if let Some(ls) = self
+            let image = if has_default_dir {
+                self.state
+                    .active_capture
+                    .as_mut()
+                    .and_then(|s| s.live_scroll.take())
+                    .and_then(|ls| ls.take_full_image())
+            } else {
+                self.state
+                    .active_capture
+                    .as_mut()
+                    .and_then(|s| s.live_scroll.as_mut())
+                    .and_then(|ls| {
+                        ls.auto_scroll_down = false;
+                        ls.auto_scroll_flag.store(false, Ordering::Relaxed);
+                        ls.pause_flag.store(true, Ordering::Relaxed);
+                        ls.snapshot_full_image()
+                    })
+            };
+            if let Some(img) = image {
+                self.start_save_image(ui, img, HistoryAction::Scroll);
+                return;
+            }
+        }
+
+        if let Some(ls) = self
             .state
             .active_capture
             .as_mut()
@@ -899,6 +1038,16 @@ impl SeePuiApp {
                     session.toolbar_promoted = false;
                 }
                 seepui_platform::promote_capture_toolbar_window(CAPTURE_TOOLBAR_TITLE);
+                let owner_title = self
+                    .state
+                    .active_capture
+                    .as_ref()
+                    .filter(|s| !s.is_scroll_active())
+                    .map(|s| capture_overlay_title(s.active_monitor_id));
+                seepui_platform::sync_capture_toolbar_owner(
+                    CAPTURE_TOOLBAR_TITLE,
+                    owner_title.as_deref(),
+                );
                 self.wake_now();
                 false
             }
@@ -941,18 +1090,28 @@ impl SeePuiApp {
         let init_h = initial.height();
         let px_scale = (sel.width / region_logical.width.max(1.0)).clamp(1.0, 4.0);
         let mut init_stitcher = ScrollStitcher::new(ScrollStitchConfig::default().with_scale(px_scale));
-        let _ = init_stitcher.push_frame(&initial);
+        let _ = init_stitcher.push_frame_owned(initial);
         let preview_bitmap = init_stitcher
-            .build_preview_thumbnail(280)
+            .build_preview_thumbnail(220)
             .and_then(|t| Bitmap::from_rgba(t.width(), t.height(), t.into_arc_bytes()));
         let shared_stitcher = Arc::new(Mutex::new(init_stitcher));
+
+        // Spill the full-screen frozen screenshot (25-100 MB SDR+HDR) to a temp file while live
+        // scrolling runs, keeping only a 1x1 placeholder in `session.document`. Restored on Cancel.
+        session.mosaic_baked_image = None;
+        let spilled_base = SpilledDocumentBackup::spill(session.document.base_image());
+        if spilled_base.is_some() {
+            let _ = session
+                .document
+                .swap_base_image(RgbaImage::filled(1, 1, RgbaColor::TRANSPARENT));
+        }
 
         let stop_flag = Arc::new(AtomicBool::new(false));
         let pause_flag = Arc::new(AtomicBool::new(false));
         let auto_scroll_flag = Arc::new(AtomicBool::new(false));
         let reset_flag = Arc::new(AtomicBool::new(false));
         let show_preview_flag = Arc::new(AtomicBool::new(true));
-        let (tx, rx) = sync_channel::<ScrollWorkerMessage>(4);
+        let (tx, rx) = sync_channel::<ScrollWorkerMessage>(1);
 
         let worker_stitcher = Arc::clone(&shared_stitcher);
         let worker_stop = Arc::clone(&stop_flag);
@@ -1123,7 +1282,7 @@ impl SeePuiApp {
                     }
                 };
 
-                const PREVIEW_MIN_INTERVAL: Duration = Duration::from_millis(55);
+                const PREVIEW_MIN_INTERVAL: Duration = Duration::from_millis(100);
                 const IDLE_FLUSH_DELAY: Duration = Duration::from_millis(110);
                 const AUTO_STALL_LIMIT: u32 = 18;
 
@@ -1142,7 +1301,7 @@ impl SeePuiApp {
 
                 let send_preview = |st: &mut ScrollStitcher, grew_up: bool| -> bool {
                     let preview_thumb = if worker_show_preview.load(Ordering::Relaxed) {
-                        st.build_preview_thumbnail(280)
+                        st.build_preview_thumbnail(220)
                     } else {
                         None
                     };
@@ -1191,12 +1350,13 @@ impl SeePuiApp {
                     if worker_reset.swap(false, Ordering::AcqRel) {
                         if let Ok(fresh) = capture_once() {
                             if let Ok(mut st) = worker_stitcher.lock() {
-                                st.reset_with_frame(&fresh);
+                                st.reset_with_frame_owned(fresh);
                                 if send_preview(&mut st, false) {
                                     last_preview_sent = Instant::now();
                                     preview_dirty = false;
                                 }
                             }
+                            seepui_platform::release_unused_memory();
                         }
                         unchanged_streak = 0;
                         moved_since_flush = false;
@@ -1266,7 +1426,7 @@ impl SeePuiApp {
                         let idle_flush_due = moved_since_flush
                             && last_motion.elapsed() >= IDLE_FLUSH_DELAY;
                         let outcome = worker_stitcher.lock().ok().and_then(|mut st| {
-                            let res = st.push_frame(&frame).ok()?;
+                            let res = st.push_frame_owned(frame).ok()?;
                             let mut emitted = false;
                             let mut flushed_up = false;
                             match res {
@@ -1429,6 +1589,7 @@ impl SeePuiApp {
                 if let Some(h) = pulser_handle {
                     let _ = h.join();
                 }
+                seepui_platform::release_unused_memory();
             });
 
         session.live_scroll = Some(LiveScrollSession {
@@ -1452,16 +1613,21 @@ impl SeePuiApp {
             reset_flag,
             show_preview_flag,
             update_rx: rx,
+            spilled_base,
         });
         session.selected_annotation = None;
         session.ocr_mode = false;
         session.text_draft = None;
         session.toolbar_promoted = false;
 
+        // Detach toolbar ownership before hiding/closing overlays so Windows keeps the toolbar alive.
+        seepui_platform::sync_capture_toolbar_owner(CAPTURE_TOOLBAR_TITLE, None);
         // Immediately hide all frozen monitor overlays so entering live scroll has zero close flash.
         for &mon_id in &self.active_overlay_monitors {
             seepui_platform::hide_window_by_title(&capture_overlay_title(mon_id));
         }
+        seepui_platform::release_unused_memory();
+        self.schedule_memory_trim();
         self.wake_now();
     }
 
@@ -1516,7 +1682,7 @@ impl SeePuiApp {
                     .stitcher
                     .lock()
                     .ok()
-                    .and_then(|mut st| st.build_preview_thumbnail(280))
+                    .and_then(|mut st| st.build_preview_thumbnail(220))
                     .and_then(|t| Bitmap::from_rgba(t.width(), t.height(), t.into_arc_bytes()));
             } else {
                 ls.preview_bitmap = None;
@@ -1567,24 +1733,22 @@ impl SeePuiApp {
     }
 
     /// Copies the live stitched long screenshot straight to the clipboard and finishes the session.
+    ///
+    /// Streams rows directly from `PagedRows` into PNG bytes and writes `NSPasteboardTypePNG` on
+    /// macOS, eliminating both the full contiguous RGBA assembly buffer (~160 MB) and the macOS
+    /// `NSBitmapImageRep` -> `TIFFRepresentation` roundtrip (~320 MB).
     pub fn finish_scroll_capture_and_copy(&mut self, ui: &mut Ui<'_>) {
-        let stitched = self
+        let encoded = self
             .state
             .active_capture
             .as_mut()
             .and_then(|s| s.live_scroll.take())
-            .and_then(|ls| ls.take_full_image());
-        if let Some(image) = stitched {
-            let (w, h) = (image.width(), image.height());
-            if let Ok(png) = image.encode_png() {
-                self.record_history_png(w, h, &png, HistoryAction::Scroll, None);
-                if self.copy_png_to_clipboard(ui, png, Some(&image)) {
-                    self.state.status_message = t!("status-copied-image").to_string();
-                }
-            } else if self.clipboard.copy_image(&image).is_ok() {
+            .and_then(|ls| ls.take_encoded_png());
+        if let Some(((w, h), png)) = encoded {
+            self.record_history_png(w, h, &png, HistoryAction::Scroll, None);
+            if self.copy_png_to_clipboard(ui, png, None) {
                 self.state.status_message = t!("status-copied-image").to_string();
             }
-            drop(image);
         }
         self.finish_capture_session(true);
         ui.close_window();
@@ -1627,17 +1791,25 @@ impl SeePuiApp {
             compute_stitched_pin_geometry(&image, region_logical, mon_bounds, px_scale);
         self.open_pin_window_via_ui(ui, image, base_size, Some(screen_pos), is_scrollable);
         seepui_platform::release_unused_memory();
+        self.schedule_memory_trim();
         ui.close_window();
     }
 
     /// Cancels live scroll capture and returns cleanly to the frozen `Editing` overlay.
     pub fn cancel_scroll_capture(&mut self) {
         if let Some(session) = self.state.active_capture.as_mut() {
-            if let Some(ls) = session.live_scroll.take() {
+            if let Some(mut ls) = session.live_scroll.take() {
                 seepui_platform::hide_window_by_title(SCROLL_FRAME_TITLE);
                 seepui_platform::hide_window_by_title(SCROLL_PREVIEW_TITLE);
                 ls.stop_flag.store(true, Ordering::Relaxed);
+                let spilled = ls.spilled_base.take();
                 drop(ls);
+                if let Some(backup) = spilled {
+                    if let Some(restored) = backup.restore() {
+                        let _ = session.document.swap_base_image(restored);
+                        session.refresh_mosaic_layer();
+                    }
+                }
                 seepui_platform::release_unused_memory();
                 if let Some(mon) = session.monitor_mut(session.active_monitor_id) {
                     mon.overlay_promoted = false;
@@ -1953,11 +2125,6 @@ impl SeePuiApp {
         let capture_hdr = self.state.config.capture_hdr;
         let (raw_windows, captured_monitors): (Vec<WindowTarget>, Vec<_>) =
             std::thread::scope(|scope| {
-                let win_handle = scope.spawn(|| {
-                    seepui_capture::platform::default_capturer()
-                        .list_windows()
-                        .unwrap_or_default()
-                });
                 let mon_handles: Vec<_> = monitors
                     .iter()
                     .map(|mon| {
@@ -1968,7 +2135,15 @@ impl SeePuiApp {
                         })
                     })
                     .collect();
-                let wins = win_handle.join().unwrap_or_default();
+                // Enumerate windows on THIS (UI) thread while the monitor captures run in
+                // parallel. On Windows, `xcap::Window::all()` calls `GetWindowText*` on visible
+                // `WS_EX_TOOLWINDOW` windows before skipping our own process — including winit's
+                // UI-thread event-target window. For a window owned by this process that sends a
+                // synchronous `WM_GETTEXT` to the UI thread, which would deadlock if the UI thread
+                // were blocked joining a worker running this call.
+                let wins = seepui_capture::platform::default_capturer()
+                    .list_windows()
+                    .unwrap_or_default();
                 let imgs = mon_handles
                     .into_iter()
                     .map(|h| {
@@ -2144,6 +2319,7 @@ impl SeePuiApp {
         };
         if session.stage != CaptureStage::Editing
             || session.is_scroll_active()
+            || session.is_stitched_image
             || session.ocr_mode
         {
             return;
@@ -2151,7 +2327,7 @@ impl SeePuiApp {
         let Some(sel) = session.selection_rect else {
             return;
         };
-        if sel.width < 8.0 || sel.height < 8.0 {
+        if sel.width < 8.0 || sel.height < 8.0 || sel.width * sel.height > 8_000_000.0 {
             return;
         }
         if session.ocr_result.is_some() && session.ocr_result_rect == Some(sel) {
@@ -2463,9 +2639,11 @@ fn compute_stitched_pin_geometry(
 
 impl App for SeePuiApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
-        if let Some(clip) = self.pending_clipboard_image.take() {
-            ui.copy_image(clip);
-            self.state.status_message = t!("status-copied-image").to_string();
+        if let Some(png) = self.pending_clipboard_png.take() {
+            if self.copy_png_to_clipboard(ui, png, None) {
+                self.state.status_message = t!("status-copied-image").to_string();
+            }
+            self.schedule_memory_trim();
         }
         let current = ui.window();
         if current == Window::MAIN {
@@ -2510,7 +2688,16 @@ impl App for SeePuiApp {
             self.waker = Some(app.waker());
         }
 
-        // Release cached local ONNX OCR sessions after prolonged inactivity so idle RSS stays low.
+        // Deferred post-close memory trim: runs after CPUI has actually destroyed closed windows
+        // and dropped their Retina framebuffers / `IOSurface`s.
+        if let Some(trim_at) = self.pending_memory_trim_at {
+            if Instant::now() >= trim_at {
+                self.pending_memory_trim_at = None;
+                seepui_platform::release_unused_memory();
+            }
+        }
+
+        // Release cached local ONNX OCR sessions after idle timeout so Windows/Linux RSS stays low.
         if self.pending_ocr_rx.is_none()
             && self
                 .last_ocr_used_at
@@ -2519,6 +2706,7 @@ impl App for SeePuiApp {
             self.ocr_router.clear_cached_models();
             self.last_ocr_used_at = None;
             seepui_platform::release_unused_memory();
+            self.schedule_memory_trim();
         }
 
         // Drain asynchronously decoded History thumbnails without blocking the UI thread.
@@ -2548,8 +2736,8 @@ impl App for SeePuiApp {
             self.history_action_rx.try_iter().collect();
         for act in history_actions {
             match act {
-                HistoryActionResult::CopyReady(clip) => {
-                    self.pending_clipboard_image = Some(clip);
+                HistoryActionResult::CopyReadyPng(png) => {
+                    self.pending_clipboard_png = Some(png);
                 }
                 HistoryActionResult::PinReady(img) => {
                     self.open_pin_window_from_image(app, img);
@@ -2640,6 +2828,8 @@ impl App for SeePuiApp {
                 }
             }
         }
+
+        self.poll_update_check();
 
         // Drain background OCR model auto-download progress & completion events.
         let mut finished_download = false;
@@ -2733,6 +2923,9 @@ impl App for SeePuiApp {
             Some(Ok(msg)) => {
                 self.pending_ocr_rx = None;
                 self.last_ocr_used_at = Some(Instant::now());
+                // Ensure `update()` wakes after the idle window even while resident in the tray so
+                // Windows/Linux ONNX weights are actually evicted instead of waiting for user input.
+                self.schedule_wake(OCR_MODEL_IDLE_EVICT_AFTER + Duration::from_secs(1));
                 if let Some(session) = self.state.active_capture.as_mut() {
                     let pending_rect = session.ocr_pending_rect.take();
                     let was_silent = std::mem::replace(&mut session.ocr_silent_pending, false);
@@ -2906,6 +3099,7 @@ impl App for SeePuiApp {
 
         // Ensure ALL monitor overlays, floating toolbar, and scroll auxiliary windows close together when a session ends.
         if std::mem::take(&mut self.pending_close_capture) || self.state.active_capture.is_none() {
+            seepui_platform::sync_capture_toolbar_owner(CAPTURE_TOOLBAR_TITLE, None);
             if app.windows().contains(&capture_toolbar_window()) {
                 app.close_window(capture_toolbar_window());
             }
@@ -2983,6 +3177,8 @@ impl App for SeePuiApp {
                     ls.auto_scroll_down = false;
                 }
 
+                // Detach toolbar ownership before closing overlays so Windows never cascade-destroys toolbar.
+                seepui_platform::sync_capture_toolbar_owner(CAPTURE_TOOLBAR_TITLE, None);
                 // Close frozen monitor overlays immediately so the desktop underneath is live & scrollable.
                 for mon in &session.monitors {
                     let win = capture_overlay_window(mon.monitor_id);
@@ -3124,6 +3320,10 @@ impl App for SeePuiApp {
             {
                 let win = capture_overlay_window(mon_id);
                 if app.windows().contains(&win) {
+                    seepui_platform::sync_capture_toolbar_owner(
+                        CAPTURE_TOOLBAR_TITLE,
+                        Some(&capture_overlay_title(mon_id)),
+                    );
                     app.focus_window(win);
                 }
             }
@@ -3236,6 +3436,7 @@ impl App for SeePuiApp {
         } else if let Some(&pin_id) = self.state.pins.keys().find(|&&id| pin_window(id) == window) {
             self.state.pins.remove(&pin_id);
             seepui_platform::release_unused_memory();
+            self.schedule_memory_trim();
         }
         true
     }

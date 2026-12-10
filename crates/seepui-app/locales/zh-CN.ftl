@@ -189,3 +189,13 @@ settings-jpeg-quality = JPEG质量
 settings-capture-hdr = HDR截图
 settings-capture-hdr-desc = 在支持HDR的显示器上保存16位HDRPNG以保留高光动态范围
 history-loading = 加载中…
+
+# Updates
+settings-update-section = 更新
+settings-update-current = 当前版本 { $version }
+settings-update-check = 检查更新
+settings-update-checking = 正在检查…
+settings-update-up-to-date = 已是最新版本
+settings-update-available = 发现新版本 { $version }
+settings-update-download = 前往下载
+settings-update-failed = 检查更新失败：{ $error }

@@ -4595,7 +4595,7 @@ dependencies = [
 
 [[package]]
 name = "seepui-app"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "cpui",
  "cpui-render",
@@ -4606,11 +4606,13 @@ dependencies = [
  "seepui-editor",
  "seepui-ocr",
  "seepui-platform",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]
 name = "seepui-capture"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
@@ -4619,6 +4621,7 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "objc2-screen-capture-kit",
+ "png",
  "seepui-core",
  "thiserror 2.0.21",
  "windows",
@@ -4628,9 +4631,10 @@ dependencies = [
 
 [[package]]
 name = "seepui-core"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "image",
+ "png",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4639,7 +4643,7 @@ dependencies = [
 
 [[package]]
 name = "seepui-editor"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "seepui-core",
  "serde",
@@ -4647,7 +4651,7 @@ dependencies = [
 
 [[package]]
 name = "seepui-ocr"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
@@ -4661,7 +4665,7 @@ dependencies = [
 
 [[package]]
 name = "seepui-platform"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "arboard",
  "block2 0.6.2",

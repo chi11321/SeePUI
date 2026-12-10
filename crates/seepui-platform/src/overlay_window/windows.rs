@@ -21,9 +21,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GW_HWNDNEXT, GWL_EXSTYLE, GetCursorPos, GetTopWindow, GetWindow,
+    EnumWindows, GW_HWNDNEXT, GWL_EXSTYLE, GWLP_HWNDPARENT, GetCursorPos, GetTopWindow, GetWindow,
     GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST,
-    IsWindowVisible, LWA_ALPHA, SMTO_ABORTIFHUNG, SW_HIDE, SWP_NOACTIVATE, SWP_NOSIZE,
+    IsWindowVisible, LWA_ALPHA, SMTO_ABORTIFHUNG, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow,
     SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
     ShowWindow, WDA_EXCLUDEFROMCAPTURE, WHEEL_DELTA, WM_MOUSEWHEEL, WS_EX_LAYERED,
@@ -35,7 +35,21 @@ pub fn supports_native_window_drag() -> bool {
     true
 }
 
-pub fn release_unused_memory() {}
+/// Compacts the Win32 process heap and asks Windows to trim unused pages from the process
+/// Working Set immediately (so Task Manager memory drops promptly after screenshots, scrolling
+/// captures, clipboard DIB copies, or ONNX OCR model eviction).
+pub fn release_unused_memory() {
+    use windows::Win32::System::Memory::{GetProcessHeap, HEAP_NONE, HeapCompact};
+    use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+
+    unsafe {
+        if let Ok(heap) = GetProcessHeap() {
+            let _ = HeapCompact(heap, HEAP_NONE);
+        }
+        // `(usize::MAX, usize::MAX)` == `(-1, -1)` trims idle pages without capping future growth.
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
 
 pub fn set_process_name(_name: &str) {}
 
@@ -184,13 +198,54 @@ pub fn promote_capture_toolbar_window(title: &str) -> bool {
             0,
             0,
             0,
-            SWP_NOSIZE
-                | SWP_NOACTIVATE
-                | SWP_SHOWWINDOW
-                | windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE,
+            SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOMOVE,
         )
     };
     true
+}
+
+/// Keeps the floating capture toolbar strictly above its active fullscreen capture overlay on
+/// Windows by setting Win32 top-level ownership (`GWLP_HWNDPARENT`), and cleanly detaches ownership
+/// (`owner_overlay_title = None`) before overlays hide or close (e.g. when entering live scroll
+/// capture) so Windows never cascade-destroys the toolbar.
+pub fn sync_capture_toolbar_owner(toolbar_title: &str, owner_overlay_title: Option<&str>) -> bool {
+    let Some(toolbar_hwnd) = find_hwnd_by_title(toolbar_title) else {
+        return false;
+    };
+    let mut attached = true;
+    unsafe {
+        let cur_owner = GetWindowLongPtrW(toolbar_hwnd, GWLP_HWNDPARENT);
+        match owner_overlay_title {
+            Some(owner_title) => {
+                if let Some(owner_hwnd) = find_hwnd_by_title(owner_title) {
+                    if owner_hwnd != toolbar_hwnd {
+                        let desired = owner_hwnd.0 as isize;
+                        if cur_owner != desired {
+                            SetWindowLongPtrW(toolbar_hwnd, GWLP_HWNDPARENT, desired);
+                        }
+                    }
+                } else {
+                    attached = false;
+                }
+            }
+            None => {
+                if cur_owner != 0 {
+                    SetWindowLongPtrW(toolbar_hwnd, GWLP_HWNDPARENT, 0);
+                }
+            }
+        }
+        // Re-assert topmost Z-order without activating or changing visibility.
+        let _ = SetWindowPos(
+            toolbar_hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+    attached
 }
 
 pub fn promote_scroll_frame_window(

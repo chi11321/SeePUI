@@ -3,7 +3,7 @@ name: dev
 # Continuous-integration workflow that runs on pushes and PRs to `dev` / `main`.
 # Runs the workspace test suite and builds self-contained packages for all six
 # platform × arch combinations:
-#   - macOS   → `cargo bundle --format dmg`      → `.dmg` (with `app-icon.icns`)
+#   - macOS   → `cargo bundle --format osx` + ad-hoc `codesign` + `hdiutil` → `.dmg` (with `app-icon.icns`)
 #   - Linux   → `cargo bundle --format appimage` → `.AppImage` (with `app-icon.png`)
 #   - Windows → `cargo build` + `Compress-Archive` → `.zip` (`SeePUI.exe` with embedded `app-icon.ico`)
 
@@ -77,13 +77,13 @@ jobs:
             arch: x86_64
             target: x86_64-apple-darwin
             runner: macos-15
-            bundle_format: dmg
+            bundle_format: osx
             artifact_ext: dmg
           - os: macos
             arch: aarch64
             target: aarch64-apple-darwin
             runner: macos-15
-            bundle_format: dmg
+            bundle_format: osx
             artifact_ext: dmg
           - os: linux
             arch: x86_64
@@ -156,9 +156,42 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ matrix.arch }}-cargo-
 
-      - name: Build bundle (non-Windows)
-        if: runner.os != 'Windows'
-        run: cargo bundle -p seepui-app --release --target ${{ matrix.target }} --format ${{ matrix.bundle_format }}
+      # Build `.app`, seal it with a complete ad-hoc signature (so Info.plist and
+      # Resources are bound instead of leaving a broken `linker-signed` Mach-O that
+      # Gatekeeper flags as "is damaged"), verify strictly, then pack `.dmg`.
+      - name: Build, sign, and package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          cargo bundle -p seepui-app --release --target ${{ matrix.target }} --format osx
+          app_path="$(find "target/${{ matrix.target }}/release/bundle/osx" -maxdepth 2 -type d -name '*.app' | head -n1)"
+          xattr -cr "$app_path"
+          codesign --force --deep --sign - "$app_path"
+          codesign --verify --deep --strict --verbose=2 "$app_path"
+
+          ref="${GITHUB_REF_NAME//\//-}"
+          sha="${GITHUB_SHA::7}"
+          name="SeePUI-${ref}-${sha}-${{ matrix.os }}-${{ matrix.arch }}.${{ matrix.artifact_ext }}"
+          dmg_stage="$RUNNER_TEMP/dmg-stage"
+          rm -rf "$dmg_stage"
+          mkdir -p "$dmg_stage"
+          cp -a "$app_path" "$dmg_stage/"
+          ln -s /Applications "$dmg_stage/Applications"
+          hdiutil create -volname "SeePUI" -srcfolder "$dmg_stage" -ov -format UDZO "$RUNNER_TEMP/$name"
+          echo "artifact=$RUNNER_TEMP/$name" >> "$GITHUB_ENV"
+
+      - name: Build and stage bundle (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          cargo bundle -p seepui-app --release --target ${{ matrix.target }} --format ${{ matrix.bundle_format }}
+          bundle_dir="target/${{ matrix.target }}/release/bundle/${{ matrix.bundle_format }}"
+          ref="${GITHUB_REF_NAME//\//-}"
+          sha="${GITHUB_SHA::7}"
+          name="SeePUI-${ref}-${sha}-${{ matrix.os }}-${{ matrix.arch }}.${{ matrix.artifact_ext }}"
+          artifact_path="$(find "$bundle_dir" -maxdepth 2 -type f -name '*.${{ matrix.artifact_ext }}' | head -n1)"
+          cp "$artifact_path" "$RUNNER_TEMP/$name"
+          echo "artifact=$RUNNER_TEMP/$name" >> "$GITHUB_ENV"
 
       - name: Build and package (Windows)
         if: runner.os == 'Windows'
@@ -171,18 +204,6 @@ jobs:
           $name = "SeePUI-$ref-$sha-windows-${{ matrix.arch }}.zip"
           Compress-Archive -Path $exePath -DestinationPath "$env:RUNNER_TEMP\$name" -Force
           "artifact=$env:RUNNER_TEMP\$name" >> $env:GITHUB_ENV
-
-      - name: Stage artifact (non-Windows)
-        if: runner.os != 'Windows'
-        run: |
-          set -euo pipefail
-          bundle_dir="target/${{ matrix.target }}/release/bundle/${{ matrix.bundle_format }}"
-          ref="${GITHUB_REF_NAME//\//-}"
-          sha="${GITHUB_SHA::7}"
-          name="SeePUI-${ref}-${sha}-${{ matrix.os }}-${{ matrix.arch }}.${{ matrix.artifact_ext }}"
-          artifact_path="$(find "$bundle_dir" -maxdepth 2 -type f -name '*.${{ matrix.artifact_ext }}' | head -n1)"
-          cp "$artifact_path" "$RUNNER_TEMP/$name"
-          echo "artifact=$RUNNER_TEMP/$name" >> "$GITHUB_ENV"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

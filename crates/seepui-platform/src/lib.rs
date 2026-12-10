@@ -12,7 +12,8 @@ pub use autostart::{is_autostart_enabled, set_autostart_enabled};
 pub use clipboard::{ClipboardError, ClipboardService};
 pub use hotkey::{GlobalHotkeyService, HotkeyAction};
 pub use modifiers::{
-    LiveModifiers, current_modifiers, open_directory, open_screen_capture_privacy_settings,
+    LiveModifiers, current_modifiers, current_pressed_shortcut_key, open_directory, open_url,
+    open_screen_capture_privacy_settings,
 };
 pub use overlay_window::{
     activate_app_for_capture, any_mouse_button_down, any_non_modifier_key_down,
@@ -22,6 +23,7 @@ pub use overlay_window::{
     promote_capture_toolbar_window, promote_pin_window, promote_scroll_auxiliary_window,
     promote_scroll_frame_window, release_unused_memory, set_app_icon_png, set_process_name,
     set_capture_ime_window_level, set_dock_visible, set_window_alpha, set_window_frame_top_left,
-    set_window_origin_screen, supports_native_window_drag, warp_cursor_top_left,
+    set_window_origin_screen, supports_native_window_drag, sync_capture_toolbar_owner,
+    warp_cursor_top_left,
 };
 pub use tray::{DesktopTrayService, TrayCommand, TrayLabels};

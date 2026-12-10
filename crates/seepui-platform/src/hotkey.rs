@@ -335,5 +335,9 @@ mod tests {
         let hk3 = parse_hotkey_spec("Alt+F4").unwrap();
         assert_eq!(hk3.mods, Modifiers::ALT);
         assert_eq!(hk3.key, Code::F4);
+
+        let hk4 = parse_hotkey_spec("Ctrl+Alt+A").unwrap();
+        assert_eq!(hk4.mods, Modifiers::CONTROL | Modifiers::ALT);
+        assert_eq!(hk4.key, Code::KeyA);
     }
 }

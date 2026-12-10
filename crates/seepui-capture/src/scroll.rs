@@ -451,8 +451,14 @@ impl ScrollStitcher {
 
     /// Resets the stitcher with a fresh initial frame and drops all previous segment/temp files.
     pub fn reset_with_frame(&mut self, frame: &RgbaImage) {
+        self.reset_with_frame_owned(frame.clone_sdr());
+    }
+
+    /// Zero-clone variant of [`Self::reset_with_frame`] taking ownership of an already-captured frame.
+    pub fn reset_with_frame_owned(&mut self, mut frame: RgbaImage) {
+        frame.set_hdr(None);
         self.clear_and_shrink();
-        let _ = self.initialize(Arc::new(frame.clone_sdr()));
+        let _ = self.initialize(Arc::new(frame));
     }
 
     /// Immediately drops all pixel buffers, disk segments, and scratch caches.
@@ -513,12 +519,135 @@ impl ScrollStitcher {
         RgbaImage::from_raw(self.width, total_h, out).ok()
     }
 
-    /// Flushes any pending delta, assembles the final stitched image, and immediately releases all
-    /// paged segments and temp files.
-    pub fn take_image(&mut self) -> Option<RgbaImage> {
-        let img = self.to_image();
+    /// Streams the stitched image directly from `header_rows` + [`PagedRows`] + `footer_rows` into
+    /// a PNG byte vector in 64-row strips (~0.5 MB scratch), NEVER allocating a full contiguous
+    /// uncompressed RGBA buffer (saves 150-300+ MB on long scrolling screenshots).
+    pub fn encode_png_streaming(&mut self) -> Result<Option<((u32, u32), Vec<u8>)>> {
+        use std::io::Write as _;
+
+        let _ = self.flush_pending();
+        let total_h = self.total_height();
+        if self.width == 0 || total_h == 0 {
+            return Ok(None);
+        }
+        self.rows.clear_cache();
+
+        let stride = (self.width as usize)
+            .checked_mul(4)
+            .ok_or_else(|| CaptureError::Stitch("PNG stride overflow".into()))?;
+        let mut buf = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut buf, self.width, total_h);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_compression(png::Compression::Fast);
+            let mut writer = encoder
+                .write_header()
+                .map_err(|e| CaptureError::Stitch(format!("PNG header error: {e}")))?;
+            let mut stream = writer
+                .stream_writer()
+                .map_err(|e| CaptureError::Stitch(format!("PNG stream error: {e}")))?;
+
+            if !self.header_rows.is_empty() {
+                let header_bytes = (self.fixed_top as usize * stride).min(self.header_rows.len());
+                stream
+                    .write_all(&self.header_rows[..header_bytes])
+                    .map_err(|e| CaptureError::Stitch(format!("PNG write header error: {e}")))?;
+            }
+
+            let active_rows = self.above_rows + self.below_rows;
+            if active_rows > 0 {
+                const STRIP_ROWS: u32 = 64;
+                let mut scratch = vec![0u8; STRIP_ROWS as usize * stride];
+                let mut done = 0u32;
+                let start_y = -(self.above_rows as i32);
+                while done < active_rows {
+                    let take = (active_rows - done).min(STRIP_ROWS);
+                    let chunk_bytes = take as usize * stride;
+                    self.rows.copy_to_uncached(
+                        start_y + done as i32,
+                        take,
+                        &mut scratch[..chunk_bytes],
+                    )?;
+                    stream
+                        .write_all(&scratch[..chunk_bytes])
+                        .map_err(|e| CaptureError::Stitch(format!("PNG write body error: {e}")))?;
+                    done += take;
+                }
+            }
+
+            if !self.footer_rows.is_empty() {
+                let footer_bytes = (self.fixed_bottom as usize * stride).min(self.footer_rows.len());
+                stream
+                    .write_all(&self.footer_rows[..footer_bytes])
+                    .map_err(|e| CaptureError::Stitch(format!("PNG write footer error: {e}")))?;
+            }
+
+            stream
+                .finish()
+                .map_err(|e| CaptureError::Stitch(format!("PNG finish error: {e}")))?;
+        }
+        Ok(Some(((self.width, total_h), buf)))
+    }
+
+    /// Streams the stitched image directly to PNG bytes and immediately releases all paged segments
+    /// and temporary spill files.
+    pub fn take_png_streaming(&mut self) -> Result<Option<((u32, u32), Vec<u8>)>> {
+        let res = self.encode_png_streaming();
         self.clear_and_shrink();
-        img
+        res
+    }
+
+    /// Flushes any pending delta, assembles the final stitched image while incrementally draining
+    /// [`PagedRows`] segments, and immediately releases all remaining caches and temp files.
+    pub fn take_image(&mut self) -> Option<RgbaImage> {
+        let _ = self.flush_pending();
+        let width = self.width;
+        let total_h = self.total_height();
+        if width == 0 || total_h == 0 {
+            self.clear_and_shrink();
+            return None;
+        }
+        let stride = width as usize * 4;
+        let total_bytes = (total_h as usize).checked_mul(stride)?;
+        // Drop anchors & LRU cache before allocating the final contiguous buffer.
+        self.committed = None;
+        self.prev = None;
+        self.preview_row_scratch = Vec::new();
+        self.rows.clear_cache();
+
+        let mut out = vec![0u8; total_bytes];
+        let mut offset = 0usize;
+
+        let header = std::mem::take(&mut self.header_rows);
+        if !header.is_empty() {
+            let len = header.len().min(out.len().saturating_sub(offset));
+            out[offset..offset + len].copy_from_slice(&header[..len]);
+            offset += len;
+        }
+        drop(header);
+
+        let active_rows = self.above_rows + self.below_rows;
+        if active_rows > 0 {
+            let len = (active_rows as usize) * stride;
+            if offset + len <= out.len() {
+                if self.rows.drain_into(&mut out[offset..offset + len]).is_err() {
+                    self.clear_and_shrink();
+                    return None;
+                }
+                offset += len;
+            }
+        }
+
+        let footer = std::mem::take(&mut self.footer_rows);
+        if !footer.is_empty() {
+            let len = footer.len().min(out.len().saturating_sub(offset));
+            out[offset..offset + len].copy_from_slice(&footer[..len]);
+        }
+        drop(footer);
+
+        self.clear_and_shrink();
+        RgbaImage::from_raw(width, total_h, out).ok()
     }
 
     /// Consumes the stitcher and returns the final stitched image.
@@ -535,7 +664,7 @@ impl ScrollStitcher {
         }
         let target_w = self.width.min(max_width.max(32));
         let raw_h = ((u64::from(total_h) * u64::from(target_w)) / u64::from(self.width)).max(1) as u32;
-        let target_h = raw_h.min(4096);
+        let target_h = raw_h.min(2048);
         let final_w = if raw_h > target_h {
             ((u64::from(self.width) * u64::from(target_h)) / u64::from(total_h)).max(16) as u32
         } else {
@@ -585,8 +714,28 @@ impl ScrollStitcher {
         if w == 0 || h == 0 {
             return Ok(ScrollStitchOutcome::Unchanged);
         }
+        if self.committed.is_some() && w == self.width && h == self.frame_height {
+            let grid = sample_grid(next.as_bytes(), w as usize, h as usize);
+            if let Some(prev) = self.prev.as_ref() {
+                if prev.profile.grid == grid && prev.image.as_bytes() == next.as_bytes() {
+                    return Ok(ScrollStitchOutcome::Unchanged);
+                }
+            }
+        }
+        self.push_frame_owned(next.clone_sdr())
+    }
+
+    /// Zero-clone variant of [`Self::push_frame`] that takes ownership of a freshly captured frame,
+    /// eliminating a redundant full-region RGBA copy on every 33 FPS live scroll tick.
+    pub fn push_frame_owned(&mut self, mut next: RgbaImage) -> Result<ScrollStitchOutcome> {
+        next.set_hdr(None);
+        let w = next.width();
+        let h = next.height();
+        if w == 0 || h == 0 {
+            return Ok(ScrollStitchOutcome::Unchanged);
+        }
         if self.committed.is_none() {
-            let first = Arc::new(next.clone_sdr());
+            let first = Arc::new(next);
             self.initialize(first)?;
             return Ok(ScrollStitchOutcome::Initialized(h));
         }
@@ -606,7 +755,7 @@ impl ScrollStitcher {
             }
         }
 
-        let image = Arc::new(next.clone_sdr());
+        let image = Arc::new(next);
         let curr = Arc::new(FrameProfile::from_image(&image, &self.config));
 
         self.frame_count += 1;
@@ -2410,6 +2559,22 @@ mod tests {
         }
         let thumb = stitcher.build_preview_thumbnail(200).unwrap();
         assert_eq!(thumb.width(), 200);
-        assert!(thumb.height() > 200 && thumb.height() <= 4096);
+        assert!(thumb.height() > 200 && thumb.height() <= 2048);
+    }
+
+    #[test]
+    fn encode_png_streaming_matches_to_image_pixel_for_pixel() {
+        let doc = make_document(360, 1200);
+        let mut stitcher = ScrollStitcher::new(ScrollStitchConfig::default());
+        for y in [0u32, 60, 120, 180, 240, 300, 360, 420, 480, 540, 600] {
+            let raw = slice_viewport(&doc, y, 320);
+            let frame = with_sticky_bars(&raw, 40, 36);
+            stitcher.push_frame_owned(frame).unwrap();
+        }
+        let ((sw, sh), streamed_png) = stitcher.encode_png_streaming().unwrap().unwrap();
+        let assembled = stitcher.take_image().unwrap();
+        assert_eq!((sw, sh), (assembled.width(), assembled.height()));
+        let decoded = RgbaImage::decode_png(&streamed_png).unwrap();
+        assert_eq!(decoded, assembled);
     }
 }

@@ -327,6 +327,97 @@ fn macos_fast_capture_monitor(monitor_id: u32) -> Result<RgbaImage> {
     })
 }
 
+/// Single-pass macOS sub-region capture via `CGWindowListCreateImage`, borrowing `CGDataProvider`
+/// directly and cropping + swapping BGRA->RGBA into ONE exact-sized output buffer (eliminating
+/// `xcap`'s `CFData::to_vec()` + full-region RGBA + `raw.crop()` triple copy at 33 FPS).
+#[cfg(feature = "xcap-backend")]
+#[allow(deprecated)]
+pub(crate) fn macos_fast_capture_cg_rect(
+    cg_rect: objc2_core_foundation::CGRect,
+    sub_crop: Option<Rect>,
+) -> Result<RgbaImage> {
+    use objc2_core_graphics::{
+        CGDataProvider, CGImage, CGWindowImageOption, CGWindowListCreateImage, CGWindowListOption,
+    };
+
+    objc2::rc::autoreleasepool(|_| {
+        let image = CGWindowListCreateImage(
+            cg_rect,
+            CGWindowListOption::OptionOnScreenOnly,
+            0,
+            CGWindowImageOption::Default,
+        )
+        .ok_or_else(|| {
+            CaptureError::PermissionDenied("CoreGraphics returned no image for region".into())
+        })?;
+
+        let width = CGImage::width(Some(&image));
+        let height = CGImage::height(Some(&image));
+        let stride = CGImage::bytes_per_row(Some(&image));
+        let bpp = CGImage::bits_per_pixel(Some(&image));
+        if width == 0 || height == 0 || bpp != 32 || stride < width * 4 {
+            return Err(CaptureError::BackendUnavailable(format!(
+                "unexpected CGImage region layout {width}x{height} bpp={bpp} stride={stride}"
+            )));
+        }
+        let provider = CGImage::data_provider(Some(&image)).ok_or_else(|| {
+            CaptureError::BackendUnavailable("CGImage has no data provider".into())
+        })?;
+        let data = CGDataProvider::data(Some(&provider))
+            .ok_or_else(|| CaptureError::BackendUnavailable("CGImage has no data".into()))?;
+        let len = data.length() as usize;
+        if len < (height - 1) * stride + width * 4 {
+            return Err(CaptureError::BackendUnavailable(format!(
+                "CGImage region buffer too short: {len} bytes for {width}x{height}"
+            )));
+        }
+        // SAFETY: `data` owns `len` bytes for the duration of this borrow.
+        let raw = unsafe { std::slice::from_raw_parts(data.byte_ptr(), len) };
+
+        let (x0, y0, out_w, out_h) = if let Some(sub) = sub_crop {
+            let sx = (sub.x.floor() as isize).clamp(0, width.saturating_sub(1) as isize) as usize;
+            let sy = (sub.y.floor() as isize).clamp(0, height.saturating_sub(1) as isize) as usize;
+            let sw = (sub.width.round().max(1.0) as usize).min(width.saturating_sub(sx));
+            let sh = (sub.height.round().max(1.0) as usize).min(height.saturating_sub(sy));
+            if sw > 0 && sh > 0 {
+                (sx, sy, sw, sh)
+            } else {
+                (0, 0, width, height)
+            }
+        } else {
+            (0, 0, width, height)
+        };
+
+        let mut pixels = vec![0u8; out_w * out_h * 4];
+        let src_offset = y0 * stride + x0 * 4;
+        bgra_to_rgba_parallel(&raw[src_offset..], &mut pixels, out_w, out_h, stride);
+        RgbaImage::from_raw(out_w as u32, out_h as u32, pixels)
+            .map_err(|e| CaptureError::BackendUnavailable(e.to_string()))
+    })
+}
+
+/// Computes the global macOS CoreGraphics logical `CGRect` for a monitor-local logical rectangle.
+#[cfg(feature = "xcap-backend")]
+pub(crate) fn macos_monitor_subrect_cg(
+    monitor_id: u32,
+    lx: u32,
+    ly: u32,
+    lw: u32,
+    lh: u32,
+) -> Option<objc2_core_foundation::CGRect> {
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+    use objc2_core_graphics::CGDisplayBounds;
+
+    let bounds = CGDisplayBounds(monitor_id);
+    if bounds.size.width <= 0.0 || bounds.size.height <= 0.0 {
+        return None;
+    }
+    Some(CGRect::new(
+        CGPoint::new(bounds.origin.x + f64::from(lx), bounds.origin.y + f64::from(ly)),
+        CGSize::new(f64::from(lw), f64::from(lh)),
+    ))
+}
+
 #[cfg(feature = "xcap-backend")]
 fn bgra_to_rgba_parallel(src: &[u8], dst: &mut [u8], width: usize, height: usize, stride: usize) {
     let row_bytes = width * 4;

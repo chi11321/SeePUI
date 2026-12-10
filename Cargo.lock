@@ -4619,6 +4619,7 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "objc2-screen-capture-kit",
+ "png",
  "seepui-core",
  "thiserror 2.0.21",
  "windows",
@@ -4631,6 +4632,7 @@ name = "seepui-core"
 version = "0.0.1"
 dependencies = [
  "image",
+ "png",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

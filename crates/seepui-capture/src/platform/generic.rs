@@ -77,6 +77,8 @@ impl ScreenCapturer for GenericCapturer {
 /// Caches the native `xcap::Monitor` handle and precomputed logical/sub-crop geometry so each
 /// live scroll tick captures ONLY the selected sub-rectangle instead of the entire 4K/Retina display.
 pub struct FastRegionCapturer {
+    #[cfg(all(feature = "xcap-backend", target_os = "macos"))]
+    macos_cg_rect: Option<objc2_core_foundation::CGRect>,
     #[cfg(feature = "xcap-backend")]
     monitor: Option<xcap::Monitor>,
     #[cfg(feature = "xcap-backend")]
@@ -109,7 +111,13 @@ impl FastRegionCapturer {
                     .ok_or_else(|| CaptureError::TargetNotFound(format!("monitor {monitor_id}")))?;
                 let (req_x, req_y, req_w, req_h, sub_crop) =
                     compute_xcap_region_request(&monitor, region_px);
+                #[cfg(target_os = "macos")]
+                let macos_cg_rect = crate::platform::macos::macos_monitor_subrect_cg(
+                    monitor_id, req_x, req_y, req_w, req_h,
+                );
                 Ok(Self {
+                    #[cfg(target_os = "macos")]
+                    macos_cg_rect,
                     monitor: Some(monitor),
                     req_x,
                     req_y,
@@ -132,6 +140,14 @@ impl FastRegionCapturer {
     pub fn capture(&self) -> Result<RgbaImage> {
         #[cfg(feature = "xcap-backend")]
         {
+            #[cfg(target_os = "macos")]
+            if let Some(cg_rect) = self.macos_cg_rect {
+                if let Ok(img) =
+                    crate::platform::macos::macos_fast_capture_cg_rect(cg_rect, self.sub_crop)
+                {
+                    return Ok(img);
+                }
+            }
             with_autoreleasepool(|| {
                 let monitor = self
                     .monitor

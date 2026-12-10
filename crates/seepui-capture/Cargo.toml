@@ -11,6 +11,7 @@ xcap-backend = ["dep:xcap"]
 
 [dependencies]
 seepui-core.workspace = true
+png.workspace = true
 thiserror.workspace = true
 xcap = { workspace = true, optional = true }
 

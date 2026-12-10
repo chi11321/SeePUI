@@ -71,18 +71,23 @@ pub fn hit_test_element_chain(
         // Topmost child is last in X11 stacking order.
         let mut next_child: Option<Window> = None;
         for &child in tree.children.iter().rev() {
-            let Ok(attr) = conn.get_window_attributes(child).and_then(|c| c.reply()) else {
+            let Some(attr) = conn
+                .get_window_attributes(child)
+                .ok()
+                .and_then(|c| c.reply().ok())
+            else {
                 continue;
             };
             if attr.map_state != MapState::VIEWABLE {
                 continue;
             }
-            let Ok(geom) = conn.get_geometry(child).and_then(|c| c.reply()) else {
+            let Some(geom) = conn.get_geometry(child).ok().and_then(|c| c.reply().ok()) else {
                 continue;
             };
-            let Ok(pos) = conn
+            let Some(pos) = conn
                 .translate_coordinates(child, root, 0, 0)
-                .and_then(|c| c.reply())
+                .ok()
+                .and_then(|c| c.reply().ok())
             else {
                 continue;
             };

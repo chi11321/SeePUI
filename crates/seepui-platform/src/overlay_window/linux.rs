@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 use x11rb::connection::Connection;
 use x11rb::protocol::shape::{self, SK, SO};
 use x11rb::protocol::xproto::{
-    AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt, EventMask, InputFocus,
+    AtomEnum, ClientMessageEvent, ClipOrdering, ConfigureWindowAux, ConnectionExt, EventMask, InputFocus,
     KeyButMask, PropMode, StackMode, Window,
 };
 use x11rb::protocol::xtest;
@@ -264,7 +264,7 @@ pub fn promote_scroll_frame_window(
         &[b"_NET_WM_STATE_ABOVE", b"_NET_WM_STATE_SKIP_TASKBAR"],
     );
     // Set an empty XShape input region so all clicks & scroll-wheel events pass straight through.
-    let _ = shape::rectangles(&conn, SO::SET, SK::INPUT, 0, win, 0, 0, &[]);
+    let _ = shape::rectangles(&conn, SO::SET, SK::INPUT, ClipOrdering::UNSORTED, win, 0, 0, &[]);
     let aux = ConfigureWindowAux::new()
         .x(logical_x.round() as i32)
         .y(logical_y.round() as i32)

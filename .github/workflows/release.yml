@@ -26,25 +26,25 @@ jobs:
       matrix:
         include:
           - label: windows-amd64
-            runner: windows-latest
+            runner: windows-2022
             target: x86_64-pc-windows-msvc
             os_name: windows
             arch_name: amd64
             ext: zip
           - label: windows-arm64
-            runner: windows-11-arm
+            runner: windows-2022
             target: aarch64-pc-windows-msvc
             os_name: windows
             arch_name: arm64
             ext: zip
           - label: macos-amd64
-            runner: macos-14
+            runner: macos-15
             target: x86_64-apple-darwin
             os_name: macos
             arch_name: amd64
             ext: tar.gz
           - label: macos-arm64
-            runner: macos-14
+            runner: macos-15
             target: aarch64-apple-darwin
             os_name: macos
             arch_name: arm64

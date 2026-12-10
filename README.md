@@ -2,7 +2,7 @@
 
 English | [简体中文](README_zh-CN.md)
 
-A lightweight, cross-platform desktop screenshot, scrolling capture, annotation, OCR, and screen-pinning utility.
+A lightweight, cross-platform desktop screenshot, scrolling capture, annotation, OCR, and screen-pinning utility built with **Rust** and **[CPUI](https://crates.io/crates/cpui)**.
 
 ## Features
 

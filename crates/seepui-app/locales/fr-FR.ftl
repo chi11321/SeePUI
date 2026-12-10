@@ -189,3 +189,13 @@ settings-jpeg-quality = Qualité JPEG
 settings-capture-hdr = Capture HDR
 settings-capture-hdr-desc = Enregistrer en PNG HDR 16 bits sur les écrans HDR pour préserver la plage dynamique
 history-loading = Chargement…
+
+# Updates
+settings-update-section = Mises à jour
+settings-update-current = Version actuelle { $version }
+settings-update-check = Rechercher des mises à jour
+settings-update-checking = Recherche en cours…
+settings-update-up-to-date = Vous utilisez la dernière version
+settings-update-available = Nouvelle version { $version } disponible
+settings-update-download = Télécharger
+settings-update-failed = Échec de la recherche de mises à jour : { $error }

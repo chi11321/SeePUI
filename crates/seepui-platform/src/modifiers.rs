@@ -220,6 +220,38 @@ pub fn open_screen_capture_privacy_settings() {
 #[cfg(not(target_os = "macos"))]
 pub fn open_screen_capture_privacy_settings() {}
 
+/// Opens `url` in the default web browser. Only `http(s)://` URLs are accepted.
+pub fn open_url(url: &str) -> bool {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = std::process::Command::new("open");
+        cmd.arg(url);
+        spawn_and_reap(cmd)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmd = std::process::Command::new("rundll32");
+        cmd.args(["url.dll,FileProtocolHandler", url])
+            .creation_flags(CREATE_NO_WINDOW);
+        spawn_and_reap(cmd)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let mut cmd = std::process::Command::new("xdg-open");
+        cmd.arg(url);
+        spawn_and_reap(cmd)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", unix)))]
+    {
+        false
+    }
+}
+
 /// Opens `path` in the OS file manager (Finder on macOS, Explorer on Windows, `xdg-open` on Linux).
 pub fn open_directory(path: &std::path::Path) -> bool {
     if !path.exists() {

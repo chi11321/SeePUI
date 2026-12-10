@@ -11,7 +11,7 @@ use crate::icons::LucideIcon;
 use crate::shortcut_ui::{
     render_keycaps, render_shortcut_recorder, render_tool_shortcut_recorder, shortcut_triggered,
 };
-use crate::state::{HotkeyField, SettingsTab};
+use crate::state::{HotkeyField, SettingsTab, UpdateStatus};
 
 const SAVE_DIR_DIALOG_ID: &str = "seepui-save-dir";
 const OCR_MODEL_DIR_DIALOG_ID: &str = "seepui-ocr-model-dir";
@@ -72,6 +72,8 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
     let mut open_accessibility_settings = false;
     let mut language_changed: Option<String> = None;
     let mut download_requested: Option<OcrDownloadTarget> = None;
+    let mut check_update_requested = false;
+    let mut open_update_url: Option<String> = None;
     let mut history_actions = HistoryUiActions::default();
 
     // Pre-fetch history entries + cached thumbnails ONLY while viewing the History tab,
@@ -129,6 +131,10 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
         if let Some(dir) = paths.first() {
             app.state.settings_form.ocr_model_dir_input = dir.display().to_string();
         }
+    }
+
+    if matches!(app.state.update_status, UpdateStatus::Checking) {
+        ui.request_repaint_after(Duration::from_millis(150));
     }
 
     if app
@@ -447,6 +453,80 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                                 t!("settings-launch-at-login-desc"),
                                                 muted,
                                             );
+                                        });
+
+                                        render_section_header(ui, t!("settings-update-section"));
+
+                                        ui.container(
+                                            Style::column().w_fill().p(14).rounded(12).gap(8),
+                                        )
+                                        .bg_surface()
+                                        .bordered()
+                                        .children(|ui| {
+                                            let checking = matches!(
+                                                app.state.update_status,
+                                                UpdateStatus::Checking
+                                            );
+                                            ui.container(
+                                                Style::row().w_fill().items_center().gap(12),
+                                            )
+                                            .children(|ui| {
+                                                ui.text(t!(
+                                                    "settings-update-current",
+                                                    version = env!("CARGO_PKG_VERSION")
+                                                ));
+                                                ui.spacer();
+                                                if !checking
+                                                    && ui
+                                                        .button(t!("settings-update-check"))
+                                                        .small()
+                                                        .clicked()
+                                                {
+                                                    check_update_requested = true;
+                                                }
+                                            });
+                                            let status_line = match &app.state.update_status {
+                                                UpdateStatus::Idle => None,
+                                                UpdateStatus::Checking => {
+                                                    Some(t!("settings-update-checking").to_string())
+                                                }
+                                                UpdateStatus::UpToDate => {
+                                                    Some(t!("settings-update-up-to-date").to_string())
+                                                }
+                                                UpdateStatus::Available { version, .. } => Some(
+                                                    t!(
+                                                        "settings-update-available",
+                                                        version = version.clone()
+                                                    )
+                                                    .to_string(),
+                                                ),
+                                                UpdateStatus::Failed(e) => Some(
+                                                    t!("settings-update-failed", error = e.clone())
+                                                        .to_string(),
+                                                ),
+                                            };
+                                            if let Some(line) = status_line {
+                                                ui.container(
+                                                    Style::row().w_fill().items_center().gap(12),
+                                                )
+                                                .text_size(12)
+                                                .text_color(muted)
+                                                .children(|ui| {
+                                                    ui.text(line);
+                                                    if let UpdateStatus::Available { url, .. } =
+                                                        &app.state.update_status
+                                                    {
+                                                        ui.spacer();
+                                                        if ui
+                                                            .button(t!("settings-update-download"))
+                                                            .small()
+                                                            .clicked()
+                                                        {
+                                                            open_update_url = Some(url.clone());
+                                                        }
+                                                    }
+                                                });
+                                            }
                                         });
 
                                         render_section_header(ui, t!("settings-save-section"));
@@ -1051,6 +1131,12 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
         let _ = seepui_capture::platform::request_accessibility_permission();
     }
 
+    if check_update_requested {
+        app.start_update_check();
+    }
+    if let Some(url) = open_update_url {
+        seepui_platform::open_url(&url);
+    }
     if let Some(target) = download_requested {
         app.start_ocr_model_download(target, false);
     }

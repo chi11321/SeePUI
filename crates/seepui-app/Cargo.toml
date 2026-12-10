@@ -32,6 +32,8 @@ seepui-core.workspace = true
 seepui-editor.workspace = true
 seepui-ocr.workspace = true
 seepui-platform.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
 
 [build-dependencies]
 embed-resource = "3.0"

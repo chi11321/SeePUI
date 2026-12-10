@@ -189,3 +189,13 @@ settings-jpeg-quality = JPEG 품질
 settings-capture-hdr = HDR 캡처
 settings-capture-hdr-desc = HDR 디스플레이에서 16비트 HDR PNG로 하이라이트 다이내믹 레인지를 유지합니다
 history-loading = 불러오는 중…
+
+# Updates
+settings-update-section = 업데이트
+settings-update-current = 현재 버전 { $version }
+settings-update-check = 업데이트 확인
+settings-update-checking = 확인 중…
+settings-update-up-to-date = 최신 버전입니다
+settings-update-available = 새 버전 { $version }을(를) 사용할 수 있습니다
+settings-update-download = 다운로드
+settings-update-failed = 업데이트 확인 실패: { $error }

@@ -189,3 +189,13 @@ settings-jpeg-quality = JPEG品質
 settings-capture-hdr = HDRキャプチャ
 settings-capture-hdr-desc = HDR対応ディスプレイでは16ビットHDR PNGで高輝度情報を保持して保存します
 history-loading = 読み込み中…
+
+# Updates
+settings-update-section = アップデート
+settings-update-current = 現在のバージョン { $version }
+settings-update-check = アップデートを確認
+settings-update-checking = 確認中…
+settings-update-up-to-date = 最新バージョンです
+settings-update-available = 新しいバージョン { $version } があります
+settings-update-download = ダウンロード
+settings-update-failed = アップデートの確認に失敗しました：{ $error }

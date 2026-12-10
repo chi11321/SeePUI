@@ -4606,6 +4606,8 @@ dependencies = [
  "seepui-editor",
  "seepui-ocr",
  "seepui-platform",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]

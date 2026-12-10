@@ -12,7 +12,7 @@ pub use autostart::{is_autostart_enabled, set_autostart_enabled};
 pub use clipboard::{ClipboardError, ClipboardService};
 pub use hotkey::{GlobalHotkeyService, HotkeyAction};
 pub use modifiers::{
-    LiveModifiers, current_modifiers, current_pressed_shortcut_key, open_directory,
+    LiveModifiers, current_modifiers, current_pressed_shortcut_key, open_directory, open_url,
     open_screen_capture_privacy_settings,
 };
 pub use overlay_window::{

@@ -52,6 +52,20 @@ pub fn about_window() -> Window {
     Window::named("about")
 }
 
+/// Progress of the manual "Check for updates" action shown in Settings → General.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum UpdateStatus {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available {
+        version: String,
+        url: String,
+    },
+    Failed(String),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsTab {
     #[default]
@@ -1061,6 +1075,7 @@ pub struct AppState {
     pub history: HistoryStore,
     pub history_thumbs: HashMap<u64, Bitmap>,
     pub ocr_download: Option<OcrDownloadState>,
+    pub update_status: UpdateStatus,
     pub status_message: String,
 }
 
@@ -1080,6 +1095,7 @@ impl AppState {
             history,
             history_thumbs: HashMap::new(),
             ocr_download: None,
+            update_status: UpdateStatus::Idle,
             status_message: String::new(),
         }
     }

@@ -6,6 +6,7 @@ mod icons;
 mod shortcut_ui;
 mod state;
 mod text_raster;
+mod update;
 mod windows;
 
 use cpui::Options;

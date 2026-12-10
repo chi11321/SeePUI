@@ -64,6 +64,7 @@ pub struct SeePuiApp {
     last_ocr_used_at: Option<Instant>,
     pending_ocr_rx: Option<Receiver<OcrWorkerMessage>>,
     pending_ocr_download_rx: Option<Receiver<OcrDownloadWorkerMessage>>,
+    pending_update_rx: Option<Receiver<Result<crate::update::ReleaseInfo, String>>>,
     clipboard: ClipboardService,
     hotkey_service: Option<GlobalHotkeyService>,
     hotkey_rx: Option<Receiver<HotkeyAction>>,
@@ -131,6 +132,7 @@ impl SeePuiApp {
             last_ocr_used_at: None,
             pending_ocr_rx: None,
             pending_ocr_download_rx: None,
+            pending_update_rx: None,
             clipboard: ClipboardService,
             hotkey_service: None,
             hotkey_rx: None,
@@ -477,6 +479,53 @@ impl SeePuiApp {
     }
 
     /// Starts an asynchronous pure-Rust download for local OCR model weights/binaries.
+    /// Starts a background check of the latest GitHub Release (no-op while one is running).
+    pub fn start_update_check(&mut self) {
+        if self.pending_update_rx.is_some() {
+            return;
+        }
+        self.state.update_status = crate::state::UpdateStatus::Checking;
+        let (tx, rx) = channel();
+        self.pending_update_rx = Some(rx);
+        let waker = self.waker.clone();
+        let spawned = std::thread::Builder::new()
+            .name("seepui-update-check".into())
+            .spawn(move || {
+                let _ = tx.send(crate::update::fetch_latest_release());
+                if let Some(w) = waker.as_ref() {
+                    w.wake();
+                }
+            });
+        if spawned.is_err() {
+            self.pending_update_rx = None;
+            self.state.update_status =
+                crate::state::UpdateStatus::Failed("failed to start worker thread".into());
+        }
+    }
+
+    fn poll_update_check(&mut self) {
+        use crate::state::UpdateStatus;
+        let Some(rx) = self.pending_update_rx.as_ref() else {
+            return;
+        };
+        let result = match rx.try_recv() {
+            Ok(r) => r,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("update worker stopped".to_string()),
+        };
+        self.pending_update_rx = None;
+        self.state.update_status = match result {
+            Ok(info) if crate::update::is_newer(&info.version, env!("CARGO_PKG_VERSION")) => {
+                UpdateStatus::Available {
+                    version: info.version,
+                    url: info.url,
+                }
+            }
+            Ok(_) => UpdateStatus::UpToDate,
+            Err(e) => UpdateStatus::Failed(e),
+        };
+    }
+
     pub fn start_ocr_model_download(
         &mut self,
         target: OcrDownloadTarget,
@@ -2779,6 +2828,8 @@ impl App for SeePuiApp {
                 }
             }
         }
+
+        self.poll_update_check();
 
         // Drain background OCR model auto-download progress & completion events.
         let mut finished_download = false;

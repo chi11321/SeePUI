@@ -1,0 +1,5 @@
+<!-- Extra Info.plist entries merged into SeePUI.app by cargo-bundle. -->
+<key>LSUIElement</key>
+<true/>
+<key>NSScreenCaptureUsageDescription</key>
+<string>SeePUI needs Screen Recording permission to capture screenshots and scrolling captures.</string>

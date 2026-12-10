@@ -1,46 +1,92 @@
-# SeePUI
+<p align="center">
+  <img src="./assets/readme/hero.svg" width="100%"
+       alt="SeePUI — Cross-platform desktop screenshot, scrolling capture, annotation, offline OCR, and screen-pinning tool built with Rust and CPUI">
+</p>
 
-English | [简体中文](README_zh-CN.md)
+<p align="center">
+  <a href="https://github.com/chi11321/SeePUI/actions/workflows/dev.yml"><img alt="CI" src="https://github.com/chi11321/SeePUI/actions/workflows/dev.yml/badge.svg?branch=dev"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg"></a>
+  <img alt="Platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg">
+  <img alt="Rust" src="https://img.shields.io/badge/rust-1.89%2B-orange.svg">
+</p>
 
-A lightweight, cross-platform desktop screenshot, scrolling capture, annotation, OCR, and screen-pinning utility built with **Rust** and **[CPUI](https://crates.io/crates/cpui)**.
+<p align="center">
+  <a href="README.md">English</a> · <a href="README_zh-CN.md">简体中文</a>
+</p>
+
+---
+
+**SeePUI** (pronounced the same as **CPUI**) is a lightweight, cross-platform desktop screenshot, scrolling capture, annotation, offline OCR, and screen-pinning tool built with **Rust** and **[CPUI](https://crates.io/crates/cpui)**.
 
 ## Features
 
-- **Smart Region & Window Capture** — Multi-monitor screenshot overlay with automatic window/UI element snapping, pixel magnifier, and color picker.
-- **Scrolling Screenshot** — Bidirectional (up & down) long screenshot stitching with manual scrolling or hands-free auto-scroll and live preview.
-- **Annotation & Editing** — Rectangle, ellipse, arrow, line, freehand pen, highlighter, mosaic/blur, step counter, text, and watermark tools with undo/redo.
-- **Built-in OCR** — Offline text recognition directly on captured regions, including silent background OCR and quick text selection/copy.
-- **Pin to Screen** — Float any screenshot or clipboard image on top of all windows with smooth zoom, opacity adjustment, and quick copy/save.
-- **Flexible Export** — Copy to clipboard or save as PNG, JPEG, WebP, BMP, or TIFF, with optional HDR capture support.
-- **Capture History & Tray** — Browse recent screenshots without blocking the UI, customize global hotkeys, and keep SeePUI running quietly in the menu bar / system tray.
+<p align="center">
+  <img src="./assets/readme/features.svg" width="100%"
+       alt="SeePUI core features: smart capture, bidirectional scrolling capture, annotation tools, offline OCR, pin to screen, and flexible export with HDR and async history">
+</p>
+
+- **Smart Region & Window Capture** — Multi-monitor screenshot overlay with automatic window/UI element snapping and color picker.
+- **Bidirectional Scrolling Screenshot** — Up & down long-screenshot stitching with manual scrolling or hands-free auto-scroll and live preview.
+- **Annotation & Editing** — Rectangle, ellipse, arrow, line, pen, highlighter, mosaic/blur, step counter, text, and watermark tools with undo/redo.
+- **Built-in Offline OCR** — Recognize text directly on captured regions, including silent background OCR and quick text selection/copy.
+- **Pin to Screen** — Float any screenshot or clipboard image always on top with zoom, opacity adjustment, and quick copy/save.
+- **Multi-Format Export & HDR** — Copy to clipboard or save as PNG, JPEG, WebP, BMP, or TIFF, with optional HDR capture support.
+- **Async History & System Tray** — Browse capture history without blocking the UI, customize global hotkeys, and run quietly in the menu bar / tray.
 - **Multi-language & Themes** — English, 简体中文, 繁體中文, and 日本語 with Light, Dark, and System themes.
 
 ## Download
 
-Prebuilt binaries for **Windows**, **macOS**, and **Linux** (`amd64` and `arm64`) are available on the [Releases](https://github.com/chi11321/SeePUI/releases) page:
+Grab the latest build from the [Releases](https://github.com/chi11321/SeePUI/releases) page:
 
-| Platform | Architectures | Package |
+| Platform | Download | Notes |
 | --- | --- | --- |
-| Windows | `amd64`, `arm64` | `.zip` |
-| macOS | `amd64`, `arm64` | `.tar.gz` (`SeePUI.app`) |
-| Linux | `amd64`, `arm64` | `.tar.gz` |
+| macOS (Apple Silicon) | `SeePUI-v*-macos-aarch64.dmg` | Open the `.dmg` and drag `SeePUI.app` to `/Applications` |
+| macOS (Intel) | `SeePUI-v*-macos-x86_64.dmg` | Open the `.dmg` and drag `SeePUI.app` to `/Applications` |
+| Linux (x64) | `SeePUI-v*-linux-x86_64.AppImage` | `chmod +x` and run; runtime libraries are bundled |
+| Linux (arm64) | `SeePUI-v*-linux-aarch64.AppImage` | `chmod +x` and run; runtime libraries are bundled |
+| Windows (x64) | `SeePUI-v*-windows-x86_64.zip` | Extract and run `SeePUI.exe` |
+| Windows (arm64) | `SeePUI-v*-windows-aarch64.zip` | Extract and run `SeePUI.exe` |
 
-> **macOS permissions:** Grant **Screen Recording** for capturing screens, and **Accessibility** if you want smart UI element snapping, global shortcuts, or auto-scroll.
+> **macOS note:** Grant **Screen Recording** for capturing screens, and **Accessibility** for UI element snapping, global shortcuts, and auto-scroll. If macOS shows a "cannot verify developer" warning on first launch, run:
+>
+> ```bash
+> xattr -cr /Applications/SeePUI.app
+> ```
 
 ## Build from Source
 
-Requires Rust `1.89+`:
+Requires **Rust 1.89+**:
 
 ```bash
-# Run directly with the settings window visible
+git clone https://github.com/chi11321/SeePUI.git
+cd SeePUI
+
+# Run with the settings window visible
 cargo run -- --show
 
 # Build release binary
 cargo build --release --bin SeePUI
 ```
 
-For architecture and contributor details, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+### Package Installers
+
+Install [cargo-bundle](https://github.com/burtonageo/cargo-bundle) (`0.12+`):
+
+```bash
+cargo install cargo-bundle --locked
+```
+
+| Platform | Command | Output |
+| --- | --- | --- |
+| macOS | `cargo bundle -p seepui-app --release --format dmg` | `.dmg` |
+| Linux | `cargo bundle -p seepui-app --release --format appimage` | `.AppImage` |
+| Windows | `cargo build --release --bin SeePUI` | `SeePUI.exe` (icon embedded) |
+
+## Credits
+
+- Built with **[CPUI](https://crates.io/crates/cpui)**.
+- Interface icons are provided by **[Lucide](https://lucide.dev/)**, licensed under the **[ISC License](https://lucide.dev/license)**.
 
 ## License
 
-Licensed under the [Apache License 2.0](LICENSE).
+[Apache License 2.0](LICENSE) · Copyright © 2026 ch1ll321

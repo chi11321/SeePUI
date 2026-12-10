@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="500" viewBox="0 0 1200 500"
+     role="img" aria-labelledby="feat-zh-title feat-zh-desc">
+  <title id="feat-zh-title">SeePUI 核心功能</title>
+  <desc id="feat-zh-desc">SeePUI 六大核心功能：多屏智能截图、双向滚动长截图、标注编辑、离线 OCR、屏幕贴图置顶、多格式导出与历史记录。</desc>
+
+  <rect width="1200" height="500" rx="26" fill="#111114"/>
+  <rect x="1" y="1" width="1198" height="498" rx="25" fill="none" stroke="#27272a" stroke-width="1.5"/>
+
+  <text x="52" y="52"
+        font-family="ui-monospace, SFMono-Regular, Menlo, 'PingFang SC', monospace"
+        font-size="15" letter-spacing="2.8" fill="#60a5fa" font-weight="600">
+    CORE FEATURES
+  </text>
+  <text x="52" y="88"
+        font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"
+        font-size="28" font-weight="700" fill="#f4f4f5">
+    一站式轻量级截图与贴图工作流
+  </text>
+
+  <!-- Row 1 -->
+  <g transform="translate(52 116)">
+    <rect width="354" height="162" rx="12" fill="#18181c" stroke="#27272a"/>
+    <g fill="none" stroke="#60a5fa" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 24 38 V 28 H 34"/>
+      <path d="M 46 28 H 56 V 38"/>
+      <path d="M 56 48 V 58 H 46"/>
+      <path d="M 34 58 H 24 V 48"/>
+    </g>
+    <text x="76" y="49" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="22" font-weight="600" fill="#f4f4f5">多屏智能截图</text>
+    <text x="24" y="96" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="17" fill="#a1a1aa">支持多显示器截屏，自动吸附窗口</text>
+    <text x="24" y="122" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="17" fill="#a1a1aa">与界面元素边界，内置快捷取色器。</text>
+  </g>
+
+  <g transform="translate(423 116)">
+    <rect width="354" height="162" rx="12" fill="#18181c" stroke="#27272a"/>
+    <g fill="none" stroke="#60a5fa" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 40 24 V 60"/>
+      <path d="M 33 31 L 40 24 L 47 31"/>
+      <path d="M 33 53 L 40 60 L 47 53"/>
+    </g>
+    <text x="76" y="49" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="22" font-weight="600" fill="#f4f4f5">双向滚动长截图</text>
+    <text x="24" y="96" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="17" fill="#a1a1aa">支持上下双向滚动拼接，提供手动</text>
+    <text x="24" y="122" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="17" fill="#a1a1aa">与自动滚动模式，并可实时预览。</text>
+  </g>
+
+  <g transform="translate(794 116)">
+    <rect width="354" height="162" rx="12" fill="#18181c" stroke="#27272a"/>
+    <g fill="none" stroke="#60a5fa" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 26 56 L 32 42 L 50 24 L 58 32 L 40 50 Z"/>
+      <path d="M 46 28 L 54 36"/>
+    </g>
+    <text x="76" y="49" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="22" font-weight="600" fill="#f4f4f5">丰富标注编辑</text>
+    <text x="24" y="96" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="17" fill="#a1a1aa">图形、箭头、画笔、荧光笔、马赛克、</text>
+    <text x="24" y="122" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="17" fill="#a1a1aa">序号标记、文字与水印，支持撤销重做。</text>
+  </g>
+
+  <!-- Row 2 -->
+  <g transform="translate(52 296)">
+    <rect width="354" height="162" rx="12" fill="#18181c" stroke="#27272a"/>
+    <g fill="none" stroke="#60a5fa" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="24" y="26" width="32" height="32" rx="6"/>
+      <path d="M 32 37 H 48 M 40 37 V 50"/>
+    </g>
+    <text x="76" y="49" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="22" font-weight="600" fill="#f4f4f5">内置离线 OCR</text>
+    <text x="24" y="96" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="17" fill="#a1a1aa">直接在截屏区域离线识别文字，</text>
+    <text x="24" y="122" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="17" fill="#a1a1aa">支持静默识别与划词快捷复制。</text>
+  </g>
+
+  <g transform="translate(423 296)">
+    <rect width="354" height="162" rx="12" fill="#18181c" stroke="#27272a"/>
+    <g fill="none" stroke="#60a5fa" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="40" cy="36" r="10"/>
+      <path d="M 40 46 V 60"/>
+    </g>
+    <text x="76" y="49" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="22" font-weight="600" fill="#f4f4f5">屏幕贴图置顶</text>
+    <text x="24" y="96" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="17" fill="#a1a1aa">将截图或剪贴板图片悬浮置顶，</text>
+    <text x="24" y="122" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="17" fill="#a1a1aa">支持滚轮缩放、透明度调节与保存。</text>
+  </g>
+
+  <g transform="translate(794 296)">
+    <rect width="354" height="162" rx="12" fill="#18181c" stroke="#27272a"/>
+    <g fill="none" stroke="#60a5fa" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 40 26 V 48 M 32 40 L 40 48 L 48 40"/>
+      <path d="M 26 56 H 54"/>
+    </g>
+    <text x="76" y="49" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="22" font-weight="600" fill="#f4f4f5">多格式 · HDR · 历史</text>
+    <text x="24" y="96" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="17" fill="#a1a1aa">支持 PNG/JPEG/WebP/BMP/TIFF、</text>
+    <text x="24" y="122" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="17" fill="#a1a1aa">可选 HDR、异步历史与自定义快捷键。</text>
+  </g>
+</svg>

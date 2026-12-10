@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="500" viewBox="0 0 1200 500"
+     role="img" aria-labelledby="feat-title feat-desc">
+  <title id="feat-title">SeePUI Core Features</title>
+  <desc id="feat-desc">Six core capabilities of SeePUI: smart capture, bidirectional scrolling screenshot, annotation tools, offline OCR, pin to screen, and multi-format export with optional HDR.</desc>
+
+  <rect width="1200" height="500" rx="26" fill="#111114"/>
+  <rect x="1" y="1" width="1198" height="498" rx="25" fill="none" stroke="#27272a" stroke-width="1.5"/>
+
+  <!-- Section header -->
+  <text x="52" y="52"
+        font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+        font-size="15" letter-spacing="2.8" fill="#60a5fa" font-weight="600">
+    CORE FEATURES
+  </text>
+  <text x="52" y="88"
+        font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+        font-size="28" font-weight="700" fill="#f4f4f5">
+    Everything you need in one lightweight capture workflow
+  </text>
+
+  <!-- Row 1 (y=116, card 354x162, gap 17) -->
+  <!-- Card 1: Smart Capture -->
+  <g transform="translate(52 116)">
+    <rect width="354" height="162" rx="12" fill="#18181c" stroke="#27272a"/>
+    <g fill="none" stroke="#60a5fa" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 24 38 V 28 H 34"/>
+      <path d="M 46 28 H 56 V 38"/>
+      <path d="M 56 48 V 58 H 46"/>
+      <path d="M 34 58 H 24 V 48"/>
+    </g>
+    <text x="76" y="49" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="600" fill="#f4f4f5">Smart Capture</text>
+    <text x="24" y="96" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="17" fill="#a1a1aa">Multi-monitor capture with window</text>
+    <text x="24" y="122" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="17" fill="#a1a1aa">&amp; UI element snapping and color picker.</text>
+  </g>
+
+  <!-- Card 2: Scrolling Screenshot -->
+  <g transform="translate(423 116)">
+    <rect width="354" height="162" rx="12" fill="#18181c" stroke="#27272a"/>
+    <g fill="none" stroke="#60a5fa" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 40 24 V 60"/>
+      <path d="M 33 31 L 40 24 L 47 31"/>
+      <path d="M 33 53 L 40 60 L 47 53"/>
+    </g>
+    <text x="76" y="49" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="600" fill="#f4f4f5">Scrolling Capture</text>
+    <text x="24" y="96" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="17" fill="#a1a1aa">Up &amp; down long-screenshot stitching</text>
+    <text x="24" y="122" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="17" fill="#a1a1aa">with manual or auto-scroll and preview.</text>
+  </g>
+
+  <!-- Card 3: Annotation Tools -->
+  <g transform="translate(794 116)">
+    <rect width="354" height="162" rx="12" fill="#18181c" stroke="#27272a"/>
+    <g fill="none" stroke="#60a5fa" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 26 56 L 32 42 L 50 24 L 58 32 L 40 50 Z"/>
+      <path d="M 46 28 L 54 36"/>
+    </g>
+    <text x="76" y="49" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="600" fill="#f4f4f5">Annotation Tools</text>
+    <text x="24" y="96" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="17" fill="#a1a1aa">Shapes, arrows, pen, highlighter,</text>
+    <text x="24" y="122" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="17" fill="#a1a1aa">mosaic, steps, text, and watermarks.</text>
+  </g>
+
+  <!-- Row 2 (y=296) -->
+  <!-- Card 4: Offline OCR -->
+  <g transform="translate(52 296)">
+    <rect width="354" height="162" rx="12" fill="#18181c" stroke="#27272a"/>
+    <g fill="none" stroke="#60a5fa" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="24" y="26" width="32" height="32" rx="6"/>
+      <path d="M 32 37 H 48 M 40 37 V 50"/>
+    </g>
+    <text x="76" y="49" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="600" fill="#f4f4f5">Offline OCR</text>
+    <text x="24" y="96" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="17" fill="#a1a1aa">Recognize text directly on captures,</text>
+    <text x="24" y="122" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="17" fill="#a1a1aa">with silent OCR and quick selection.</text>
+  </g>
+
+  <!-- Card 5: Pin to Screen -->
+  <g transform="translate(423 296)">
+    <rect width="354" height="162" rx="12" fill="#18181c" stroke="#27272a"/>
+    <g fill="none" stroke="#60a5fa" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="40" cy="36" r="10"/>
+      <path d="M 40 46 V 60"/>
+    </g>
+    <text x="76" y="49" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="600" fill="#f4f4f5">Pin to Screen</text>
+    <text x="24" y="96" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="17" fill="#a1a1aa">Float screenshots or clipboard images</text>
+    <text x="24" y="122" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="17" fill="#a1a1aa">always on top with zoom &amp; opacity.</text>
+  </g>
+
+  <!-- Card 6: Flexible Export & History -->
+  <g transform="translate(794 296)">
+    <rect width="354" height="162" rx="12" fill="#18181c" stroke="#27272a"/>
+    <g fill="none" stroke="#60a5fa" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 40 26 V 48 M 32 40 L 40 48 L 48 40"/>
+      <path d="M 26 56 H 54"/>
+    </g>
+    <text x="76" y="49" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="600" fill="#f4f4f5">Export, HDR &amp; History</text>
+    <text x="24" y="96" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="17" fill="#a1a1aa">PNG, JPEG, WebP, BMP, TIFF, optional</text>
+    <text x="24" y="122" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="17" fill="#a1a1aa">HDR, async history &amp; custom hotkeys.</text>
+  </g>
+</svg>

@@ -1,0 +1,4 @@
+// Windows resource script for the SeePUI executable.
+// Embeds `assets/brand/app-icon.ico` at resource ID 1 so Windows displays the
+// SeePUI icon in Explorer, taskbar, and Alt-Tab switcher.
+1 ICON "assets/brand/app-icon.ico"

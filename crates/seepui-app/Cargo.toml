@@ -4,10 +4,24 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+description.workspace = true
 
 [[bin]]
 name = "SeePUI"
 path = "src/main.rs"
+
+[package.metadata.bundle]
+name = "SeePUI"
+identifier = "dev.seepui.app"
+icon = ["assets/brand/app-icon.icns", "assets/brand/app-icon.png"]
+copyright = "Copyright © 2026 ch1ll321"
+category = "Utility"
+short_description = "Cross-platform screenshot, scrolling capture, annotation, OCR, and pin tool."
+long_description = "SeePUI is a lightweight cross-platform desktop screenshot, bidirectional scrolling capture, annotation, offline OCR, and screen-pinning utility built with Rust and CPUI."
+
+[package.metadata.bundle.osx]
+minimum_system_version = "12.3"
+info_plist_exts = ["Info.plist.ext"]
 
 [dependencies]
 cpui.workspace = true
@@ -18,3 +32,6 @@ seepui-core.workspace = true
 seepui-editor.workspace = true
 seepui-ocr.workspace = true
 seepui-platform.workspace = true
+
+[build-dependencies]
+embed-resource = "3.0"

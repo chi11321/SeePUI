@@ -1,0 +1,71 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/seepui-core",
+    "crates/seepui-capture",
+    "crates/seepui-editor",
+    "crates/seepui-ocr",
+    "crates/seepui-platform",
+    "crates/seepui-app",
+]
+default-members = ["crates/seepui-app"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+description = "Cross-platform screenshot, annotation, OCR, and pin tool built with Rust & CPUI."
+
+# Optimize both workspace pixel loops (opt-level = 1) and dependencies (opt-level = 2) in dev
+# builds so CPU canvas blitting, magnifier loupe, SVG rasterization, and floating overlays stay
+# responsive under `cargo run` while keeping incremental rebuilds fast.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[workspace.dependencies]
+# Internal crates
+seepui-core = { path = "crates/seepui-core" }
+seepui-capture = { path = "crates/seepui-capture" }
+seepui-editor = { path = "crates/seepui-editor" }
+seepui-ocr = { path = "crates/seepui-ocr" }
+seepui-platform = { path = "crates/seepui-platform" }
+
+# UI & vector icons
+cpui = { version = "0.2.0", features = ["png", "jpeg", "i18n"] }
+cpui-render = "0.2.0"
+resvg = { version = "0.51", default-features = false }
+
+# Core utilities
+thiserror = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "tiff"] }
+ureq = { version = "3", default-features = false, features = ["native-tls", "gzip"] }
+
+# Platform / Capture / OCR optional backends
+xcap = "0.9"
+arboard = "3.7"
+global-hotkey = "0.11"
+tray-icon = "0.24"
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSEvent", "NSImage", "NSWindow", "NSScreen", "NSResponder", "NSRunningApplication", "block2", "objc2-core-foundation"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFArray", "CFData", "CFDictionary", "CFNumber", "CFString", "CFCGTypes"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGDataProvider", "CGEvent", "CGEventSource", "CGEventTypes", "CGGeometry", "CGImage", "CGWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["alloc", "NSArray", "NSData", "NSError", "NSGeometry", "NSProcessInfo", "NSString", "objc2-core-foundation"] }
+objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["SCShareableContent", "SCStream", "SCScreenshotManager", "block2", "objc2-core-foundation", "objc2-core-graphics"] }
+objc2-vision = "0.3"
+windows = "0.62"
+x11rb = { version = "0.13", default-features = false, features = ["shape", "xtest"] }
+pure-onnx-ocr = "0.3"

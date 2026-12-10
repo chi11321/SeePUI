@@ -1,0 +1,24 @@
+[package]
+name = "seepui-ocr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = ["pure-rust-ocr"]
+apple-vision = []
+pure-rust-ocr = ["dep:pure-onnx-ocr"]
+
+[dependencies]
+seepui-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+
+pure-onnx-ocr = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-foundation.workspace = true

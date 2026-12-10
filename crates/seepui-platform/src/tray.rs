@@ -1,0 +1,366 @@
+//! Cross-platform system tray / macOS menu bar status icon and native macOS application menu bar.
+//!
+//! - **macOS**: installs both a top-right `NSStatusBar` template icon with dropdown menu AND the
+//!   native top-left Apple Application Menu Bar (`SeePUI -> 关于SeePUI / 设置… / 历史记录 / 开始截图 / 钉住剪贴板 / 隐藏 / 退出`).
+//!   Intentionally avoids binding `PredefinedMenuItem::undo/redo/copy/select_all` in `NSMenu` so
+//!   AppKit never swallows `Cmd+Z` / `Cmd+Shift+Z` / `Cmd+C` / `Cmd+A` before CPUI receives them.
+//! - **Windows**: installs a native taskbar notification tray icon (`Shell_NotifyIconW`) with context menu.
+//! - **Linux**: installs a native AppIndicator / StatusNotifier tray icon with context menu.
+
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, OnceLock};
+
+#[cfg(target_os = "macos")]
+use tray_icon::menu::Submenu;
+use tray_icon::menu::accelerator::{Accelerator, Code, Modifiers};
+use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+
+/// Commands dispatched from the system tray icon or native macOS application menu bar into `SeePuiApp::update`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayCommand {
+    OpenSettings,
+    OpenHistory,
+    OpenAbout,
+    Capture,
+    PinFromClipboard,
+    Quit,
+}
+
+/// Localized labels used to construct the tray menu and macOS native menu bar.
+#[derive(Debug, Clone)]
+pub struct TrayLabels {
+    pub app_name: String,
+    pub tooltip: String,
+    pub capture: String,
+    pub pin_clipboard: String,
+    pub history: String,
+    pub settings: String,
+    pub about: String,
+    pub quit: String,
+    pub edit_menu: String,
+}
+
+impl Default for TrayLabels {
+    fn default() -> Self {
+        Self {
+            app_name: "SeePUI".into(),
+            tooltip: "SeePUI".into(),
+            capture: "Capture".into(),
+            pin_clipboard: "Pin Clipboard".into(),
+            history: "History".into(),
+            settings: "Settings…".into(),
+            about: "About SeePUI".into(),
+            quit: "Quit SeePUI".into(),
+            edit_menu: "Edit".into(),
+        }
+    }
+}
+
+const ID_TRAY_CAPTURE: &str = "seepui.tray.capture";
+const ID_TRAY_PIN: &str = "seepui.tray.pin";
+const ID_TRAY_HISTORY: &str = "seepui.tray.history";
+const ID_TRAY_SETTINGS: &str = "seepui.tray.settings";
+const ID_TRAY_ABOUT: &str = "seepui.tray.about";
+const ID_TRAY_QUIT: &str = "seepui.tray.quit";
+
+const ID_APP_ABOUT: &str = "seepui.app.about";
+const ID_APP_SETTINGS: &str = "seepui.app.settings";
+const ID_APP_HISTORY: &str = "seepui.app.history";
+const ID_APP_CAPTURE: &str = "seepui.app.capture";
+const ID_APP_PIN: &str = "seepui.app.pin";
+const ID_APP_QUIT: &str = "seepui.app.quit";
+
+struct MenuDispatchState {
+    tx: Sender<TrayCommand>,
+    on_command: Arc<dyn Fn() + Send + Sync>,
+}
+
+static MENU_DISPATCH: OnceLock<Mutex<Option<MenuDispatchState>>> = OnceLock::new();
+static HANDLER_INSTALLED: OnceLock<()> = OnceLock::new();
+
+fn command_for_menu_id(id: &MenuId) -> Option<TrayCommand> {
+    match id.as_ref() {
+        ID_TRAY_CAPTURE | ID_APP_CAPTURE => Some(TrayCommand::Capture),
+        ID_TRAY_PIN | ID_APP_PIN => Some(TrayCommand::PinFromClipboard),
+        ID_TRAY_HISTORY | ID_APP_HISTORY => Some(TrayCommand::OpenHistory),
+        ID_TRAY_SETTINGS | ID_APP_SETTINGS => Some(TrayCommand::OpenSettings),
+        ID_TRAY_ABOUT | ID_APP_ABOUT => Some(TrayCommand::OpenAbout),
+        ID_TRAY_QUIT | ID_APP_QUIT => Some(TrayCommand::Quit),
+        _ => None,
+    }
+}
+
+/// Holds the live OS tray icon and native macOS menu bar items alive for the lifetime of the app.
+pub struct DesktopTrayService {
+    _tray_icon: TrayIcon,
+    #[cfg(target_os = "macos")]
+    _app_menu: Menu,
+    tray_capture: MenuItem,
+    tray_pin: MenuItem,
+    tray_history: MenuItem,
+    tray_settings: MenuItem,
+    tray_about: MenuItem,
+    tray_quit: MenuItem,
+    #[cfg(target_os = "macos")]
+    app_about: MenuItem,
+    #[cfg(target_os = "macos")]
+    app_settings: MenuItem,
+    #[cfg(target_os = "macos")]
+    app_history: MenuItem,
+    #[cfg(target_os = "macos")]
+    app_capture: MenuItem,
+    #[cfg(target_os = "macos")]
+    app_pin: MenuItem,
+    #[cfg(target_os = "macos")]
+    app_quit: MenuItem,
+}
+
+impl DesktopTrayService {
+    /// Initializes the OS tray / status bar icon (and macOS native Apple menu bar).
+    ///
+    /// Must be called on the UI main thread (e.g. during `cpui::App::update`).
+    pub fn start<F>(
+        labels: &TrayLabels,
+        on_command: F,
+    ) -> Result<(Self, Receiver<TrayCommand>), String>
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        let (tx, rx) = channel();
+        let dispatch_slot = MENU_DISPATCH.get_or_init(|| Mutex::new(None));
+        if let Ok(mut guard) = dispatch_slot.lock() {
+            *guard = Some(MenuDispatchState {
+                tx,
+                on_command: Arc::new(on_command),
+            });
+        }
+
+        HANDLER_INSTALLED.get_or_init(|| {
+            MenuEvent::set_event_handler(Some(|event: MenuEvent| {
+                if let Some(cmd) = command_for_menu_id(event.id()) {
+                    if let Some(slot) = MENU_DISPATCH.get() {
+                        if let Ok(guard) = slot.lock() {
+                            if let Some(state) = guard.as_ref() {
+                                let _ = state.tx.send(cmd);
+                                (state.on_command)();
+                            }
+                        }
+                    }
+                }
+            }));
+        });
+
+        // Build tray dropdown menu (shared structure across macOS / Windows / Linux).
+        let tray_capture = MenuItem::with_id(ID_TRAY_CAPTURE, &labels.capture, true, None);
+        let tray_pin = MenuItem::with_id(ID_TRAY_PIN, &labels.pin_clipboard, true, None);
+        let tray_history = MenuItem::with_id(ID_TRAY_HISTORY, &labels.history, true, None);
+        let tray_settings = MenuItem::with_id(
+            ID_TRAY_SETTINGS,
+            &labels.settings,
+            true,
+            Some(Accelerator::new(Some(Modifiers::SUPER), Code::Comma)),
+        );
+        let tray_about = MenuItem::with_id(ID_TRAY_ABOUT, &labels.about, true, None);
+        let tray_quit = MenuItem::with_id(
+            ID_TRAY_QUIT,
+            &labels.quit,
+            true,
+            Some(Accelerator::new(Some(Modifiers::SUPER), Code::KeyQ)),
+        );
+
+        let tray_menu = Menu::new();
+        tray_menu
+            .append_items(&[
+                &tray_capture,
+                &tray_pin,
+                &tray_history,
+                &PredefinedMenuItem::separator(),
+                &tray_settings,
+                &tray_about,
+                &PredefinedMenuItem::separator(),
+                &tray_quit,
+            ])
+            .map_err(|e| format!("failed to build tray menu: {e}"))?;
+
+        let icon = build_status_icon()?;
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let mut builder = TrayIconBuilder::new()
+            .with_menu(Box::new(tray_menu))
+            .with_tooltip(&labels.tooltip)
+            .with_icon(icon);
+        #[cfg(target_os = "macos")]
+        {
+            // Template icon automatically adapts to macOS Light/Dark menu bar & wallpaper tinting.
+            builder = builder.with_icon_as_template(true);
+        }
+        let tray_icon = builder
+            .build()
+            .map_err(|e| format!("failed to create system tray icon: {e}"))?;
+
+        // macOS: install the native top-left Apple application menu bar (`SeePUI`).
+        // Note: intentionally omit `PredefinedMenuItem::undo/redo/copy/select_all` so AppKit
+        // never intercepts `Cmd+Z`, `Cmd+Shift+Z`, `Cmd+C`, `Cmd+A` ahead of CPUI's key dispatch.
+        #[cfg(target_os = "macos")]
+        let (app_menu, app_about, app_settings, app_history, app_capture, app_pin, app_quit) = {
+            let app_about = MenuItem::with_id(ID_APP_ABOUT, &labels.about, true, None);
+            let app_settings = MenuItem::with_id(
+                ID_APP_SETTINGS,
+                &labels.settings,
+                true,
+                Some(Accelerator::new(Some(Modifiers::SUPER), Code::Comma)),
+            );
+            let app_history = MenuItem::with_id(ID_APP_HISTORY, &labels.history, true, None);
+            let app_capture = MenuItem::with_id(ID_APP_CAPTURE, &labels.capture, true, None);
+            let app_pin = MenuItem::with_id(ID_APP_PIN, &labels.pin_clipboard, true, None);
+            let app_quit = MenuItem::with_id(
+                ID_APP_QUIT,
+                &labels.quit,
+                true,
+                Some(Accelerator::new(Some(Modifiers::SUPER), Code::KeyQ)),
+            );
+
+            let app_submenu = Submenu::new(&labels.app_name, true);
+            app_submenu
+                .append_items(&[
+                    &app_about,
+                    &PredefinedMenuItem::separator(),
+                    &app_settings,
+                    &app_history,
+                    &PredefinedMenuItem::separator(),
+                    &app_capture,
+                    &app_pin,
+                    &PredefinedMenuItem::separator(),
+                    &PredefinedMenuItem::hide(None),
+                    &PredefinedMenuItem::hide_others(None),
+                    &PredefinedMenuItem::show_all(None),
+                    &PredefinedMenuItem::separator(),
+                    &app_quit,
+                ])
+                .map_err(|e| format!("failed to build macOS app menu: {e}"))?;
+
+            let app_menu = Menu::new();
+            app_menu
+                .append_items(&[&app_submenu])
+                .map_err(|e| format!("failed to assemble macOS menu bar: {e}"))?;
+            crate::overlay_window::set_process_name(&labels.app_name);
+            app_menu.init_for_nsapp();
+
+            (
+                app_menu,
+                app_about,
+                app_settings,
+                app_history,
+                app_capture,
+                app_pin,
+                app_quit,
+            )
+        };
+
+        Ok((
+            Self {
+                _tray_icon: tray_icon,
+                #[cfg(target_os = "macos")]
+                _app_menu: app_menu,
+                tray_capture,
+                tray_pin,
+                tray_history,
+                tray_settings,
+                tray_about,
+                tray_quit,
+                #[cfg(target_os = "macos")]
+                app_about,
+                #[cfg(target_os = "macos")]
+                app_settings,
+                #[cfg(target_os = "macos")]
+                app_history,
+                #[cfg(target_os = "macos")]
+                app_capture,
+                #[cfg(target_os = "macos")]
+                app_pin,
+                #[cfg(target_os = "macos")]
+                app_quit,
+            },
+            rx,
+        ))
+    }
+
+    /// Updates menu item texts live when the user switches the UI language in Settings.
+    pub fn update_labels(&self, labels: &TrayLabels) {
+        self.tray_capture.set_text(&labels.capture);
+        self.tray_pin.set_text(&labels.pin_clipboard);
+        self.tray_history.set_text(&labels.history);
+        self.tray_settings.set_text(&labels.settings);
+        self.tray_about.set_text(&labels.about);
+        self.tray_quit.set_text(&labels.quit);
+        let _ = self._tray_icon.set_tooltip(Some(&labels.tooltip));
+        #[cfg(target_os = "macos")]
+        {
+            self.app_about.set_text(&labels.about);
+            self.app_settings.set_text(&labels.settings);
+            self.app_history.set_text(&labels.history);
+            self.app_capture.set_text(&labels.capture);
+            self.app_pin.set_text(&labels.pin_clipboard);
+            self.app_quit.set_text(&labels.quit);
+        }
+    }
+}
+
+/// Procedurally renders a crisp 32x32 RGBA status bar icon matching the SeePUI brand:
+/// precision viewfinder corner brackets framing the geometric CPUI "C" + cube dot mark.
+fn build_status_icon() -> Result<Icon, String> {
+    const SIZE: u32 = 32;
+    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
+
+    #[cfg(target_os = "macos")]
+    let (r, g, b) = (0u8, 0u8, 0u8);
+    #[cfg(not(target_os = "macos"))]
+    let (r, g, b) = (244u8, 244u8, 245u8); // Crisp neutral light monochrome on Win/Linux taskbars
+
+    let mut set_px = |x: i32, y: i32, alpha: u8| {
+        if x < 0 || y < 0 || x >= SIZE as i32 || y >= SIZE as i32 {
+            return;
+        }
+        let idx = ((y as u32 * SIZE + x as u32) * 4) as usize;
+        if alpha > rgba[idx + 3] {
+            rgba[idx] = r;
+            rgba[idx + 1] = g;
+            rgba[idx + 2] = b;
+            rgba[idx + 3] = alpha;
+        }
+    };
+
+    let mut fill_rect = |x0: i32, y0: i32, w: i32, h: i32| {
+        for y in y0..(y0 + h) {
+            for x in x0..(x0 + w) {
+                set_px(x, y, 255);
+            }
+        }
+    };
+
+    // Four precision viewfinder corner brackets (outer box 2..30, arm length 7, thickness 3).
+    let m = 2;
+    let max = 30;
+    let arm = 7;
+    let t = 3;
+    // Top-left
+    fill_rect(m, m, arm, t);
+    fill_rect(m, m, t, arm);
+    // Top-right
+    fill_rect(max - arm, m, arm, t);
+    fill_rect(max - t, m, t, arm);
+    // Bottom-left
+    fill_rect(m, max - t, arm, t);
+    fill_rect(m, max - arm, t, arm);
+    // Bottom-right
+    fill_rect(max - arm, max - t, arm, t);
+    fill_rect(max - t, max - arm, t, arm);
+
+    // Centered geometric CPUI "C" + floating cube dot inside the viewfinder.
+    fill_rect(9, 9, 3, 14); // Left spine of C
+    fill_rect(9, 9, 12, 3); // Top arm of C
+    fill_rect(9, 20, 12, 3); // Bottom arm of C
+    fill_rect(17, 14, 5, 4); // Floating CPUI cube dot
+
+    Icon::from_rgba(rgba, SIZE, SIZE).map_err(|e| format!("failed to build tray RGBA icon: {e}"))
+}

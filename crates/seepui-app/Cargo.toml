@@ -1,0 +1,20 @@
+[package]
+name = "seepui-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "SeePUI"
+path = "src/main.rs"
+
+[dependencies]
+cpui.workspace = true
+cpui-render.workspace = true
+resvg.workspace = true
+seepui-capture.workspace = true
+seepui-core.workspace = true
+seepui-editor.workspace = true
+seepui-ocr.workspace = true
+seepui-platform.workspace = true

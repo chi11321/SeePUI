@@ -1,0 +1,191 @@
+app-title = SeePUI
+app-subtitle = Cattura schermo, annotazioni, OCR e fissaggio
+
+# Menu di sistema e barra di stato
+menu-capture = Cattura
+menu-pin-clipboard = Fissa appunti
+menu-settings = Impostazioni…
+menu-about = Informazioni su SeePUI
+menu-quit = Esci da SeePUI
+menu-edit = Modifica
+
+# Finestra Informazioni
+about-title = Informazioni su SeePUI
+about-version = Versione { $version }
+
+# Azioni
+action-capture = Avvia cattura
+capture-permission-warning = È necessaria l’autorizzazione di registrazione schermo per catturare le finestre
+action-open-permission-settings = Concedi accesso
+capture-accessibility-warning = L’autorizzazione di accessibilità consente l’aggancio preciso agli elementi web
+action-open-accessibility-settings = Concedi accesso
+action-close = Chiudi
+action-cancel = Annulla
+action-reset = Ripristina
+action-undo = Annulla
+action-redo = Ripeti
+action-ocr = OCR
+action-ocr-copy-all = Copia tutto
+action-ocr-copy-selected = Copia selezione
+action-ocr-panel = Pannello testo
+action-ocr-exit = Esci da OCR
+action-scroll = Cattura a scorrimento
+action-scroll-next = Cattura schermata successiva
+action-scroll-finish = Completa unione
+action-scroll-auto-down = Scorrimento automatico
+action-scroll-auto-stop = Ferma scorrimento automatico
+action-scroll-preview = Anteprima dal vivo
+action-scroll-reset = Azzera
+action-scroll-edit = Completa e modifica
+action-copy = Copia
+action-save = Salva
+action-confirm = Conferma
+action-pin = Fissa
+
+# Pannello OCR
+ocr-panel-title = Testo riconosciuto
+ocr-lines-count = { $count } righe
+ocr-empty = Nessun testo riconosciuto nella selezione
+ocr-recognizing = Riconoscimento in corso…
+ocr-downloading = Download modelli OCR…
+ocr-copied = Copiato
+ocr-panel-hint = Fai clic su una riga per copiare o trascina sul testo nell’immagine
+
+# Controlli finestra
+window-minimize = Riduci a icona
+window-maximize = Ingrandisci
+window-restore = Ripristina
+
+# Strumenti di annotazione
+tool-line = Linea
+tool-ellipse = Cerchio
+tool-rect = Rettangolo
+tool-arrow = Freccia
+tool-brush = Pennello
+tool-brush-mosaic = Pennello mosaico
+tool-mosaic = Mosaico
+tool-text = Testo
+toolbar-drag-handle = Trascina barra
+toolbar-color = Colore
+toolbar-color-custom = Colore personalizzato
+toolbar-thickness = Spessore
+scroll-status = { $frames } fotogrammi ({ $width }×{ $height })
+scroll-live-status = Scorrimento · { $frames } fotogrammi ({ $width }×{ $height })
+scroll-slow-down = Scorri più lentamente
+scroll-preview-title = Anteprima scorrimento
+scroll-frame-title = Area di scorrimento
+
+# Registrazione scorciatoie
+hotkey-change = Cambia
+hotkey-recording = Premi i tasti…
+
+# Riepilogo
+launcher-pins-count = Fissati: { $count }
+
+# Messaggi di stato
+status-no-monitors = Nessun monitor rilevato
+status-capture-started = Cattura in corso
+status-capture-permission-denied = Consenti SeePUI in Impostazioni di Sistema > Privacy e sicurezza > Registrazione schermo
+status-capture-failed = Cattura non riuscita: { $error }
+status-hotkey-error = Avviso scorciatoia: { $error }
+status-autostart-error = Errore avvio automatico: { $error }
+status-scroll-stitched = { $frames } fotogrammi uniti
+status-scroll-failed = Errore unione scorrimento: { $error }
+status-ocr-done = OCR completato ({ $backend }): { $count }
+status-ocr-failed = OCR non riuscito: { $error }
+status-copied-image = Copiato negli appunti
+status-copied-text = Testo riconosciuto copiato
+status-saved-image = Salvato in { $path }
+status-save-failed = Salvataggio non riuscito: { $error }
+status-pinned = Fissato #{ $id }
+status-settings-save-failed = Salvataggio non riuscito: { $error }
+status-settings-reset = Impostazioni predefinite ripristinate
+
+# Finestra fissata
+pin-title = Fissato #{ $id }
+pin-image-alt = Immagine fissata
+pin-menu-copy = Copia immagine
+pin-menu-reset-zoom = Dimensione reale (100%)
+pin-menu-opacity = Opacità
+pin-copied = Copiato
+
+# Area di cattura
+canvas-aria-label = Area di cattura
+
+# Schede e opzioni
+settings-tab-capture = Cattura
+settings-tab-general = Generali
+settings-tab-hotkeys = Scorciatoie
+settings-tab-ocr = OCR
+
+settings-language = Lingua
+settings-language-system = Sistema
+settings-launch-at-login = Avvia al login
+settings-save-dir = Cartella di salvataggio
+settings-save-dir-placeholder = Chiedi ogni volta
+settings-pick-dir = Sfoglia
+
+settings-hotkey-capture = Cattura
+settings-hotkey-pin = Fissa appunti
+
+settings-ocr-backend = Motore
+settings-ocr-backend-auto = Automatico
+settings-ocr-backend-apple = Apple Vision
+settings-ocr-backend-rust = Modello Pure-Rust (ONNX)
+settings-ocr-backend-franken = FrankenOCR (VLM)
+settings-ocr-model-dir = Cartella modelli
+settings-ocr-model-dir-placeholder = Cartella predefinita
+settings-ocr-download = Scarica
+settings-ocr-downloading = Download ({ $step }/{ $total }): { $label }
+settings-ocr-download-done = Modelli scaricati
+settings-ocr-download-failed = Download non riuscito: { $error }
+settings-ocr-status-ready = Pronto
+settings-ocr-status-missing = Modelli mancanti
+
+# Sezioni e descrizioni
+settings-capture-section = Cattura rapida
+settings-capture-tips = Tab cambia area, F schermo intero, Invio copia, Esc annulla
+settings-general-section = Generali
+settings-save-section = Salvataggio file
+settings-launch-at-login-desc = Avvia silenziosamente nella barra di stato al login senza aprire la finestra principale
+settings-save-dir-desc = Lascia vuoto per scegliere la cartella a ogni salvataggio
+settings-hotkeys-global-section = Scorciatoie globali
+settings-hotkeys-tools-section = Scorciatoie strumenti
+settings-ocr-engine-section = Motore di riconoscimento
+settings-ocr-model-section = Modelli locali
+settings-ocr-model-desc = I modelli OCR offline scaricati sono salvati in questa cartella
+
+settings-dir-button-hint = Clic sinistro per scegliere, clic destro per aprire
+
+# Evidenziatore, filigrana e cronologia
+menu-history = Cronologia
+tool-highlighter = Evidenziatore
+tool-watermark = Filigrana
+tool-watermark-placeholder = Testo della filigrana
+tool-watermark-tiled = Affiancata
+tool-watermark-single = Singola
+tool-watermark-opacity = Opacità
+settings-tab-history = Cronologia
+history-section-title = Cronologia catture
+history-count = { $count } elementi
+history-empty = Nessuna schermata acquisita
+history-open-folder = Apri cartella
+history-clear = Cancella tutto
+history-delete = Elimina
+history-action-copy = Copiato
+history-action-save = Salvato
+history-action-pin = Fissato
+history-action-scroll = Scorrimento
+
+# Inserimento scorciatoie e OCR silenzioso
+hotkey-unassigned = Non assegnato
+hotkey-edit-hint = Clic sinistro per modificare, clic destro per rimuovere
+settings-ocr-silent = OCR silenzioso
+settings-ocr-silent-desc = Riconosce il testo in background dopo la selezione; fai doppio clic sul testo nell’immagine per selezionarlo
+
+# Formato immagine, HDR e cronologia asincrona
+settings-save-format = Formato immagine
+settings-jpeg-quality = Qualità JPEG
+settings-capture-hdr = Cattura HDR
+settings-capture-hdr-desc = Salva PNG HDR a 16 bit su schermi HDR per preservare la gamma dinamica
+history-loading = Caricamento…

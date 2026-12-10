@@ -1,0 +1,16 @@
+//! Cross-platform OCR abstraction: macOS Apple Vision, Pure-Rust ONNX (PP-OCRv5/v6 via `tract`),
+//! FrankenOCR (`.focrq` CPU VLM models), automatic model download, and interactive text selection.
+
+pub mod backend;
+pub mod download;
+pub mod engine;
+pub mod model;
+pub mod selection;
+
+pub use backend::{OcrRouter, default_engine};
+pub use download::{OcrDownloadProgress, OcrDownloadTarget, download_ocr_models};
+pub use engine::{
+    ModelStatus, OcrBackendKind, OcrBackendPreference, OcrEngine, OcrError, OcrOptions, Result,
+};
+pub use model::{OcrLine, OcrResult, OcrWord};
+pub use selection::{OcrSelection, SelectionAnchor};

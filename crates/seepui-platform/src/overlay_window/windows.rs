@@ -1,0 +1,503 @@
+//! Windows Win32 implementation of capture overlay, floating toolbar, live scroll, and pin helpers.
+//!
+//! Uses official Win32 APIs (`HWND_TOPMOST`, `WDA_EXCLUDEFROMCAPTURE`, `WS_EX_LAYERED`,
+//! `WS_EX_TRANSPARENT`, `SetLayeredWindowAttributes`, `ShowWindow(SW_HIDE)`, `SendInput`)
+//! so Windows has 1:1 feature parity with macOS:
+//! - Multi-monitor fullscreen capture overlays positioned cleanly over taskbar/chrome
+//! - Floating toolbar, live scroll border frame, and preview window excluded from capture APIs
+//! - Click-through live scroll border (`WS_EX_TRANSPARENT | WS_EX_LAYERED`)
+//! - Zero-flash instant hide (`SW_HIDE`) on Esc/Enter/Confirm/Save/Pin
+//! - Smooth deferred screen-space dragging + native opacity (`Alt+Wheel`) + auto-scroll wheel injection
+
+use std::mem::size_of;
+
+use windows::Win32::Foundation::{COLORREF, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, SetLastError, WIN32_ERROR, WPARAM};
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
+    VK_CONTROL, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MBUTTON, VK_MENU,
+    VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GW_HWNDNEXT, GWL_EXSTYLE, GetCursorPos, GetTopWindow, GetWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST,
+    IsWindowVisible, LWA_ALPHA, SMTO_ABORTIFHUNG, SW_HIDE, SWP_NOACTIVATE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, WDA_EXCLUDEFROMCAPTURE, WHEEL_DELTA, WM_MOUSEWHEEL, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+};
+use windows::core::BOOL;
+
+pub fn supports_native_window_drag() -> bool {
+    true
+}
+
+pub fn release_unused_memory() {}
+
+pub fn set_process_name(_name: &str) {}
+
+pub fn set_app_icon_png(_png_bytes: &[u8]) {}
+
+pub fn set_dock_visible(_visible: bool) {}
+
+pub fn deactivate_app() {}
+
+struct EnumSearch<'a> {
+    target_pid: u32,
+    target_title: &'a str,
+    found: Option<HWND>,
+}
+
+unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let search = unsafe { &mut *(lparam.0 as *mut EnumSearch<'_>) };
+    let mut pid: u32 = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid != search.target_pid {
+        return BOOL(1);
+    }
+
+    let mut buf = [0u16; 256];
+    let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    if len <= 0 {
+        return BOOL(1);
+    }
+    let title = String::from_utf16_lossy(&buf[..len as usize]);
+    if title == search.target_title {
+        search.found = Some(hwnd);
+        return BOOL(0);
+    }
+    BOOL(1)
+}
+
+fn find_hwnd_by_title(title: &str) -> Option<HWND> {
+    let mut search = EnumSearch {
+        target_pid: unsafe { GetCurrentProcessId() },
+        target_title: title,
+        found: None,
+    };
+    let _ = unsafe {
+        EnumWindows(
+            Some(enum_windows_proc),
+            LPARAM(&mut search as *mut EnumSearch<'_> as isize),
+        )
+    };
+    search.found
+}
+
+fn dpi_scale_for_hwnd(hwnd: HWND) -> f64 {
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    if dpi >= 48 {
+        f64::from(dpi) / 96.0
+    } else {
+        1.0
+    }
+}
+
+fn dpi_scale_for_physical_point(px: i32, py: i32) -> f64 {
+    let hmon = unsafe { MonitorFromPoint(POINT { x: px, y: py }, MONITOR_DEFAULTTONEAREST) };
+    if hmon.is_invalid() {
+        return 1.0;
+    }
+    let mut dpi_x: u32 = 96;
+    let mut dpi_y: u32 = 96;
+    if unsafe { GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }.is_ok()
+        && dpi_x >= 48
+    {
+        f64::from(dpi_x) / 96.0
+    } else {
+        1.0
+    }
+}
+
+fn add_ex_style(hwnd: HWND, bits: u32) {
+    unsafe {
+        let cur = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let next = cur | (bits as isize);
+        if next != cur {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+        }
+    }
+}
+
+fn exclude_from_capture(hwnd: HWND) {
+    let _ = unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) };
+}
+
+pub fn activate_app_for_capture() {
+    // Individual overlay windows call `SetForegroundWindow` when promoted with `make_key = true`.
+}
+
+pub fn hide_window_by_title(title: &str) -> bool {
+    let Some(hwnd) = find_hwnd_by_title(title) else {
+        return false;
+    };
+    let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+    true
+}
+
+pub fn promote_capture_overlay_window(
+    title: &str,
+    logical_x: f64,
+    logical_y: f64,
+    logical_w: f64,
+    logical_h: f64,
+    make_key: bool,
+) -> bool {
+    let Some(hwnd) = find_hwnd_by_title(title) else {
+        return false;
+    };
+    let scale = dpi_scale_for_hwnd(hwnd);
+    let px = (logical_x * scale).round() as i32;
+    let py = (logical_y * scale).round() as i32;
+    let pw = (logical_w * scale).round().max(1.0) as i32;
+    let ph = (logical_h * scale).round().max(1.0) as i32;
+
+    add_ex_style(hwnd, WS_EX_TOOLWINDOW.0);
+    let flags = if make_key {
+        SWP_SHOWWINDOW
+    } else {
+        SWP_SHOWWINDOW | SWP_NOACTIVATE
+    };
+    let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), px, py, pw, ph, flags) };
+    if make_key {
+        let _ = unsafe { SetForegroundWindow(hwnd) };
+    }
+    true
+}
+
+pub fn promote_capture_toolbar_window(title: &str) -> bool {
+    let Some(hwnd) = find_hwnd_by_title(title) else {
+        return false;
+    };
+    add_ex_style(hwnd, WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0);
+    exclude_from_capture(hwnd);
+    let _ = unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOSIZE
+                | SWP_NOACTIVATE
+                | SWP_SHOWWINDOW
+                | windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE,
+        )
+    };
+    true
+}
+
+pub fn promote_scroll_frame_window(
+    title: &str,
+    logical_x: f64,
+    logical_y: f64,
+    logical_w: f64,
+    logical_h: f64,
+) -> bool {
+    let Some(hwnd) = find_hwnd_by_title(title) else {
+        return false;
+    };
+    let scale = dpi_scale_for_hwnd(hwnd);
+    let px = (logical_x * scale).round() as i32;
+    let py = (logical_y * scale).round() as i32;
+    let pw = (logical_w * scale).round().max(1.0) as i32;
+    let ph = (logical_h * scale).round().max(1.0) as i32;
+
+    add_ex_style(
+        hwnd,
+        WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0,
+    );
+    exclude_from_capture(hwnd);
+    let _ = unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            px,
+            py,
+            pw,
+            ph,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+    };
+    true
+}
+
+pub fn promote_scroll_auxiliary_window(
+    title: &str,
+    logical_x: f64,
+    logical_y: f64,
+    logical_w: f64,
+    logical_h: f64,
+) -> bool {
+    let Some(hwnd) = find_hwnd_by_title(title) else {
+        return false;
+    };
+    let scale = dpi_scale_for_hwnd(hwnd);
+    let px = (logical_x * scale).round() as i32;
+    let py = (logical_y * scale).round() as i32;
+    let pw = (logical_w * scale).round().max(1.0) as i32;
+    let ph = (logical_h * scale).round().max(1.0) as i32;
+
+    add_ex_style(hwnd, WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0);
+    exclude_from_capture(hwnd);
+    let _ = unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            px,
+            py,
+            pw,
+            ph,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+    };
+    true
+}
+
+pub fn promote_pin_window(
+    title: &str,
+    logical_x: f64,
+    logical_y: f64,
+    logical_w: f64,
+    logical_h: f64,
+) -> bool {
+    let Some(hwnd) = find_hwnd_by_title(title) else {
+        return false;
+    };
+    let scale = dpi_scale_for_hwnd(hwnd);
+    let px = (logical_x * scale).round() as i32;
+    let py = (logical_y * scale).round() as i32;
+    let pw = (logical_w * scale).round().max(1.0) as i32;
+    let ph = (logical_h * scale).round().max(1.0) as i32;
+
+    add_ex_style(hwnd, WS_EX_TOOLWINDOW.0);
+    let _ = unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            px,
+            py,
+            pw,
+            ph,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+    };
+    true
+}
+
+pub fn set_window_alpha(title: &str, alpha: f64) -> bool {
+    let Some(hwnd) = find_hwnd_by_title(title) else {
+        return false;
+    };
+    add_ex_style(hwnd, WS_EX_LAYERED.0);
+    let byte = (alpha.clamp(0.2, 1.0) * 255.0).round() as u8;
+    unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), byte, LWA_ALPHA) }.is_ok()
+}
+
+pub fn current_mouse_location_screen() -> Option<(f64, f64)> {
+    let mut pt = POINT::default();
+    unsafe { GetCursorPos(&mut pt) }.ok()?;
+    Some((f64::from(pt.x), f64::from(pt.y)))
+}
+
+pub fn current_mouse_location_top_left() -> Option<(f64, f64)> {
+    let mut pt = POINT::default();
+    unsafe { GetCursorPos(&mut pt) }.ok()?;
+    let scale = dpi_scale_for_physical_point(pt.x, pt.y);
+    Some((f64::from(pt.x) / scale, f64::from(pt.y) / scale))
+}
+
+pub fn primary_mouse_button_down() -> bool {
+    unsafe { (GetAsyncKeyState(i32::from(VK_LBUTTON.0)) as u16 & 0x8000) != 0 }
+}
+
+pub fn any_mouse_button_down() -> bool {
+    unsafe {
+        (GetAsyncKeyState(i32::from(VK_LBUTTON.0)) as u16 & 0x8000) != 0
+            || (GetAsyncKeyState(i32::from(VK_RBUTTON.0)) as u16 & 0x8000) != 0
+            || (GetAsyncKeyState(i32::from(VK_MBUTTON.0)) as u16 & 0x8000) != 0
+    }
+}
+
+pub fn any_non_modifier_key_down() -> bool {
+    let modifiers = [
+        i32::from(VK_SHIFT.0),
+        i32::from(VK_LSHIFT.0),
+        i32::from(VK_RSHIFT.0),
+        i32::from(VK_CONTROL.0),
+        i32::from(VK_LCONTROL.0),
+        i32::from(VK_RCONTROL.0),
+        i32::from(VK_MENU.0),
+        i32::from(VK_LMENU.0),
+        i32::from(VK_RMENU.0),
+        i32::from(VK_LWIN.0),
+        i32::from(VK_RWIN.0),
+    ];
+    unsafe {
+        (8..=254).any(|key| {
+            !modifiers.contains(&key) && (GetAsyncKeyState(key) as u16 & 0x8000) != 0
+        })
+    }
+}
+
+pub fn warp_cursor_top_left(logical_x: f64, logical_y: f64) -> bool {
+    let approx_x = logical_x.round() as i32;
+    let approx_y = logical_y.round() as i32;
+    let scale = dpi_scale_for_physical_point(approx_x, approx_y);
+    let px = (logical_x * scale).round() as i32;
+    let py = (logical_y * scale).round() as i32;
+    unsafe { SetCursorPos(px, py) }.is_ok()
+}
+
+pub fn get_window_origin_screen(title: &str) -> Option<(f64, f64)> {
+    let hwnd = find_hwnd_by_title(title)?;
+    let mut rect = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut rect) }.ok()?;
+    Some((f64::from(rect.left), f64::from(rect.top)))
+}
+
+pub fn get_window_frame_top_left(title: &str) -> Option<(f64, f64, f64, f64)> {
+    let hwnd = find_hwnd_by_title(title)?;
+    let mut rect = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut rect) }.ok()?;
+    let scale = dpi_scale_for_hwnd(hwnd);
+    let w = (rect.right - rect.left).max(0);
+    let h = (rect.bottom - rect.top).max(0);
+    Some((
+        f64::from(rect.left) / scale,
+        f64::from(rect.top) / scale,
+        f64::from(w) / scale,
+        f64::from(h) / scale,
+    ))
+}
+
+pub fn set_window_origin_screen(title: &str, x: f64, y: f64) -> bool {
+    let Some(hwnd) = find_hwnd_by_title(title) else {
+        return false;
+    };
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            x.round() as i32,
+            y.round() as i32,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    }
+    .is_ok()
+}
+
+pub fn set_window_frame_top_left(title: &str, x: f64, y: f64, w: f64, h: f64) -> bool {
+    let Some(hwnd) = find_hwnd_by_title(title) else {
+        return false;
+    };
+    let scale = dpi_scale_for_hwnd(hwnd);
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            (x * scale).round() as i32,
+            (y * scale).round() as i32,
+            (w * scale).round().max(1.0) as i32,
+            (h * scale).round().max(1.0) as i32,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    }
+    .is_ok()
+}
+
+fn target_window_at_physical_point(px: i32, py: i32) -> Option<HWND> {
+    let own_pid = unsafe { GetCurrentProcessId() };
+    unsafe {
+        let mut hwnd = GetTopWindow(None).ok()?;
+        loop {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            let mut rect = RECT::default();
+            let contains = GetWindowRect(hwnd, &mut rect).is_ok()
+                && px >= rect.left
+                && px < rect.right
+                && py >= rect.top
+                && py < rect.bottom;
+            if pid != own_pid && IsWindowVisible(hwnd).as_bool() && contains {
+                return Some(hwnd);
+            }
+            hwnd = GetWindow(hwnd, GW_HWNDNEXT).ok()?;
+        }
+    }
+}
+
+pub fn post_scroll_wheel_at(logical_x: f64, logical_y: f64, delta_pixels: i32) -> bool {
+    if delta_pixels == 0 {
+        return false;
+    }
+    // Convert logical position into physical virtual-screen coordinates.
+    let approx_x = logical_x.round() as i32;
+    let approx_y = logical_y.round() as i32;
+    let scale = dpi_scale_for_physical_point(approx_x, approx_y);
+    let px = (logical_x * scale).round() as i32;
+    let py = (logical_y * scale).round() as i32;
+
+    // Convert pixel delta into Win32 WHEEL_DELTA units (~120 units per ~40px wheel notch, at least 1 notch).
+    let raw_delta = (i64::from(delta_pixels) * i64::from(WHEEL_DELTA)) / 40;
+    let wheel_delta = if raw_delta == 0 {
+        delta_pixels.signum() * i32::from(WHEEL_DELTA as i16)
+    } else {
+        raw_delta.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i32
+    };
+
+    // Prefer targeted WM_MOUSEWHEEL directly to the underlying non-SeePUI window so scrolling works
+    // reliably even when our floating toolbar or scroll frame is topmost.
+    if let Some(hwnd) = target_window_at_physical_point(px, py) {
+        let wparam = WPARAM(((wheel_delta as i16 as u16) as usize) << 16);
+        let lparam = LPARAM((((py as u16) as usize) << 16 | ((px as u16) as usize)) as isize);
+        unsafe {
+            SetLastError(WIN32_ERROR(0));
+            let result: LRESULT = SendMessageTimeoutW(
+                hwnd,
+                WM_MOUSEWHEEL,
+                wparam,
+                lparam,
+                SMTO_ABORTIFHUNG,
+                120,
+                None,
+            );
+            if result.0 == 0 && GetLastError().0 == 0 {
+                return true;
+            }
+        }
+    }
+
+    // Fallback to SendInput wheel at the current cursor position.
+    let _ = unsafe { SetCursorPos(px, py) };
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: wheel_delta as u32,
+                dwFlags: MOUSEEVENTF_WHEEL,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    unsafe { SendInput(&[input], size_of::<INPUT>() as i32) == 1 }
+}
+
+pub fn set_capture_ime_window_level(
+    _overlay_titles: &[String],
+    _toolbar_title: Option<&str>,
+    _ime_active: bool,
+) -> bool {
+    true
+}

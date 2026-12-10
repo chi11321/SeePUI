@@ -1,0 +1,415 @@
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{CoreError, Result};
+
+/// Mainstream screenshot export/save formats supported across macOS, Windows, and Linux.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScreenshotFormat {
+    #[default]
+    Png,
+    Jpeg,
+    Webp,
+    Bmp,
+    Tiff,
+}
+
+impl ScreenshotFormat {
+    pub const ALL: [Self; 5] = [Self::Png, Self::Jpeg, Self::Webp, Self::Bmp, Self::Tiff];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpeg",
+            Self::Webp => "webp",
+            Self::Bmp => "bmp",
+            Self::Tiff => "tiff",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "jpeg" | "jpg" => Self::Jpeg,
+            "webp" => Self::Webp,
+            "bmp" => Self::Bmp,
+            "tiff" | "tif" => Self::Tiff,
+            _ => Self::Png,
+        }
+    }
+
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpg",
+            Self::Webp => "webp",
+            Self::Bmp => "bmp",
+            Self::Tiff => "tiff",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Png => "PNG",
+            Self::Jpeg => "JPEG",
+            Self::Webp => "WebP",
+            Self::Bmp => "BMP",
+            Self::Tiff => "TIFF",
+        }
+    }
+
+    pub const fn dialog_filter(self) -> (&'static str, &'static [&'static str]) {
+        match self {
+            Self::Png => ("PNG", &["png"]),
+            Self::Jpeg => ("JPEG", &["jpg", "jpeg"]),
+            Self::Webp => ("WebP", &["webp"]),
+            Self::Bmp => ("BMP", &["bmp"]),
+            Self::Tiff => ("TIFF", &["tiff", "tif"]),
+        }
+    }
+
+    /// Returns `true` when this format can preserve true 16-bit HDR (`cICP` Rec.2020 PQ) pixel data.
+    pub const fn supports_hdr(self) -> bool {
+        matches!(self, Self::Png)
+    }
+}
+
+/// Top-level persistent configuration for SeePUI (persisted as human-readable TOML).
+///
+/// Note: scalar fields are intentionally declared before nested table fields (`hotkeys`, `ocr`)
+/// so `toml::to_string_pretty` always emits valid TOML without `ValueAfterTable` errors.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    /// UI language tag (`"system"`, `"zh-CN"`, `"en-US"`).
+    pub language: String,
+    /// Keep the app running in the background (tray/menu bar) when all windows close.
+    pub stay_in_background: bool,
+    /// Launch SeePUI silently at OS login (background capture service + tray icon, no main window).
+    pub launch_at_login: bool,
+    /// Preferred image format when saving screenshots (`png`, `jpeg`, `webp`, `bmp`, `tiff`).
+    pub image_format: ScreenshotFormat,
+    /// JPEG compression quality (`50..=100`, default `92`) used when `image_format == Jpeg`.
+    pub jpeg_quality: u8,
+    /// Capture true HDR frames on HDR-capable displays (16-bit Rec.2020 PQ PNG with `cICP` + SDR tone-mapping).
+    pub capture_hdr: bool,
+    pub default_save_dir: Option<PathBuf>,
+    pub copy_to_clipboard_on_finish: bool,
+    pub hotkeys: HotkeyConfig,
+    pub ocr: OcrConfig,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            language: "system".into(),
+            stay_in_background: true,
+            launch_at_login: false,
+            image_format: ScreenshotFormat::Png,
+            jpeg_quality: 92,
+            capture_hdr: true,
+            default_save_dir: None,
+            copy_to_clipboard_on_finish: true,
+            hotkeys: HotkeyConfig::default(),
+            ocr: OcrConfig::default(),
+        }
+    }
+}
+
+impl AppConfig {
+    /// Returns the OS-native configuration directory for SeePUI across macOS, Windows, and Linux.
+    pub fn default_config_dir() -> PathBuf {
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(home) = std::env::var("HOME") {
+                return PathBuf::from(home)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("SeePUI");
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if let Ok(appdata) = std::env::var("APPDATA") {
+                return PathBuf::from(appdata).join("SeePUI");
+            }
+            if let Ok(profile) = std::env::var("USERPROFILE") {
+                return PathBuf::from(profile)
+                    .join("AppData")
+                    .join("Roaming")
+                    .join("SeePUI");
+            }
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+                if !xdg.trim().is_empty() {
+                    return PathBuf::from(xdg).join("seepui");
+                }
+            }
+            if let Ok(home) = std::env::var("HOME") {
+                return PathBuf::from(home).join(".config").join("seepui");
+            }
+        }
+        PathBuf::from(".")
+    }
+
+    /// Returns a sensible existing user folder (Pictures -> Desktop -> Home) for file-manager fallbacks.
+    pub fn default_user_pictures_dir() -> Option<PathBuf> {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)?;
+        for sub in ["Pictures", "Desktop"] {
+            let candidate = home.join(sub);
+            if candidate.exists() {
+                return Some(candidate);
+            }
+        }
+        home.exists().then_some(home)
+    }
+
+    /// Returns the default TOML configuration path for the current user across all platforms.
+    pub fn default_path() -> PathBuf {
+        let dir = Self::default_config_dir();
+        if dir == Path::new(".") {
+            PathBuf::from("seepui.config.toml")
+        } else {
+            dir.join("config.toml")
+        }
+    }
+
+    /// Returns the standard OS-native directory for storing local Pure-Rust OCR models.
+    pub fn default_ocr_model_dir() -> PathBuf {
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(home) = std::env::var("HOME") {
+                return PathBuf::from(home)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("SeePUI")
+                    .join("models")
+                    .join("ocr");
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if let Ok(local) = std::env::var("LOCALAPPDATA") {
+                return PathBuf::from(local)
+                    .join("SeePUI")
+                    .join("models")
+                    .join("ocr");
+            }
+            if let Ok(profile) = std::env::var("USERPROFILE") {
+                return PathBuf::from(profile)
+                    .join("AppData")
+                    .join("Local")
+                    .join("SeePUI")
+                    .join("models")
+                    .join("ocr");
+            }
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+                if !xdg.trim().is_empty() {
+                    return PathBuf::from(xdg).join("seepui").join("models").join("ocr");
+                }
+            }
+            if let Ok(home) = std::env::var("HOME") {
+                return PathBuf::from(home)
+                    .join(".local")
+                    .join("share")
+                    .join("seepui")
+                    .join("models")
+                    .join("ocr");
+            }
+        }
+        PathBuf::from("models").join("ocr")
+    }
+
+    pub fn load_from(path: impl AsRef<Path>) -> Result<Self> {
+        let content = std::fs::read_to_string(path)?;
+        toml::from_str(&content)
+            .map_err(|e| CoreError::Config(format!("failed to parse config TOML: {e}")))
+    }
+
+    /// Loads TOML config from `path`, automatically migrating a legacy `config.json` sibling once
+    /// if `path` does not yet exist, or falling back to defaults.
+    pub fn load_or_default(path: impl AsRef<Path>) -> Self {
+        let path = path.as_ref();
+        if let Ok(cfg) = Self::load_from(path) {
+            return cfg;
+        }
+        let legacy_json = path.with_extension("json");
+        if legacy_json != path {
+            if let Ok(content) = std::fs::read_to_string(&legacy_json) {
+                if let Ok(cfg) = serde_json::from_str::<Self>(&content) {
+                    let _ = cfg.save_to(path);
+                    return cfg;
+                }
+            }
+        }
+        Self::default()
+    }
+
+    pub fn save_to(&self, path: impl AsRef<Path>) -> Result<()> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let encoded = toml::to_string_pretty(self)
+            .map_err(|e| CoreError::Config(format!("failed to serialize config TOML: {e}")))?;
+        std::fs::write(path, encoded)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HotkeyConfig {
+    /// Single unified capture shortcut: hover to highlight windows, click to pick, or drag freely.
+    #[serde(alias = "capture_region")]
+    pub capture: String,
+    /// Pin the current clipboard image onto the screen.
+    pub pin_clipboard: String,
+    /// In-overlay shortcuts for post-capture annotation tools and actions.
+    pub tools: ToolHotkeyConfig,
+}
+
+impl Default for HotkeyConfig {
+    fn default() -> Self {
+        Self {
+            capture: "CmdOrCtrl+Shift+A".into(),
+            pin_clipboard: "CmdOrCtrl+Shift+P".into(),
+            tools: ToolHotkeyConfig::default(),
+        }
+    }
+}
+
+/// Customizable shortcuts active inside the post-capture editing overlay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolHotkeyConfig {
+    pub rect: String,
+    pub line: String,
+    pub ellipse: String,
+    pub arrow: String,
+    pub brush: String,
+    pub highlighter: String,
+    pub mosaic: String,
+    pub text: String,
+    pub watermark: String,
+    pub ocr: String,
+    pub scroll: String,
+    pub pin: String,
+    pub save: String,
+}
+
+impl Default for ToolHotkeyConfig {
+    fn default() -> Self {
+        Self {
+            rect: "1".into(),
+            line: "2".into(),
+            ellipse: "3".into(),
+            arrow: "4".into(),
+            brush: "5".into(),
+            highlighter: "6".into(),
+            mosaic: "7".into(),
+            text: "8".into(),
+            watermark: "9".into(),
+            ocr: "O".into(),
+            scroll: "L".into(),
+            pin: "P".into(),
+            save: "CmdOrCtrl+S".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OcrConfig {
+    /// Preferred OCR backend (`"auto"`, `"apple_vision"`, `"pure_rust"`, `"franken_ocr"`).
+    pub backend: String,
+    /// Automatically run OCR silently after locking a capture selection so double-clicking text selects it directly.
+    pub silent_ocr: bool,
+    /// Directory containing local ONNX (PP-OCRv5/v6) or FrankenOCR (`.focrq`) model files.
+    pub model_dir: Option<PathBuf>,
+    /// Preferred recognition languages in BCP-47 form (e.g., `["zh-Hans", "en-US"]`).
+    pub languages: Vec<String>,
+}
+
+impl Default for OcrConfig {
+    fn default() -> Self {
+        Self {
+            backend: "auto".into(),
+            silent_ocr: false,
+            model_dir: None,
+            languages: vec!["zh-Hans".into(), "en-US".into()],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toml_round_trip_and_legacy_json_migration() {
+        let base = std::env::temp_dir().join(format!("seepui-toml-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let toml_path = base.join("config.toml");
+        let mut cfg = AppConfig::default();
+        cfg.language = "zh-CN".into();
+        cfg.launch_at_login = true;
+        cfg.image_format = ScreenshotFormat::Webp;
+        cfg.jpeg_quality = 85;
+        cfg.capture_hdr = true;
+        cfg.default_save_dir = Some(PathBuf::from("/tmp/screenshots"));
+        cfg.hotkeys.capture = String::new();
+        cfg.hotkeys.tools.rect = "R".into();
+        cfg.hotkeys.tools.ocr = String::new();
+        cfg.ocr.backend = "pure_rust".into();
+        cfg.ocr.silent_ocr = true;
+        cfg.ocr.model_dir = Some(PathBuf::from("/tmp/ocr-models"));
+
+        cfg.save_to(&toml_path).unwrap();
+        let loaded = AppConfig::load_from(&toml_path).unwrap();
+        assert_eq!(loaded, cfg);
+        assert_eq!(loaded.image_format, ScreenshotFormat::Webp);
+        assert_eq!(loaded.jpeg_quality, 85);
+        assert!(loaded.capture_hdr);
+        assert!(loaded.hotkeys.capture.is_empty());
+        assert!(loaded.hotkeys.tools.ocr.is_empty());
+        assert!(loaded.ocr.silent_ocr);
+
+        // Verify transparent migration from legacy config.json -> config.toml.
+        let _ = std::fs::remove_file(&toml_path);
+        let json_path = base.join("config.json");
+        std::fs::write(&json_path, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
+        let migrated = AppConfig::load_or_default(&toml_path);
+        assert_eq!(migrated, cfg);
+        assert!(toml_path.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn screenshot_format_round_trips_and_metadata() {
+        for fmt in ScreenshotFormat::ALL {
+            assert_eq!(ScreenshotFormat::parse(fmt.as_str()), fmt);
+            assert!(!fmt.extension().is_empty());
+            assert!(!fmt.label().is_empty());
+            assert!(!fmt.dialog_filter().1.is_empty());
+        }
+        assert_eq!(ScreenshotFormat::parse("jpg"), ScreenshotFormat::Jpeg);
+        assert_eq!(ScreenshotFormat::parse("tif"), ScreenshotFormat::Tiff);
+        assert_eq!(ScreenshotFormat::parse("unknown"), ScreenshotFormat::Png);
+        assert!(ScreenshotFormat::Png.supports_hdr());
+        assert!(!ScreenshotFormat::Jpeg.supports_hdr());
+    }
+}

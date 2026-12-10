@@ -1,0 +1,989 @@
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
+
+use cpui::{Bitmap, Window};
+use seepui_capture::{ScrollStitcher, SmartSelector};
+use seepui_core::{AppConfig, HistoryStore, Point, Rect, RgbaColor, RgbaImage};
+use seepui_editor::{Annotation, AnnotationId, EditorDocument, ToolKind};
+use seepui_ocr::{OcrBackendKind, OcrDownloadProgress, OcrDownloadTarget, OcrResult, OcrSelection};
+
+/// Window identifiers managed by [`crate::app::SeePuiApp`].
+///
+/// Note: `Window::MAIN` is the unified Settings main window.
+pub fn capture_overlay_window(monitor_id: u32) -> Window {
+    Window::named(("capture-overlay", monitor_id))
+}
+
+/// Unique native title per monitor overlay so platform promotion targets each exact display.
+pub fn capture_overlay_title(monitor_id: u32) -> String {
+    format!("SeePUI Capture #{monitor_id}")
+}
+
+/// Separate native borderless floating toolbar window
+/// so dragging the toolbar is hardware-composited by the OS window server at 120fps with zero
+/// CPU redraw of the fullscreen screenshot canvas.
+pub fn capture_toolbar_window() -> Window {
+    Window::named("capture-toolbar")
+}
+
+/// Click-through transparent live border window around the active scroll-capture region.
+pub fn scroll_frame_window() -> Window {
+    Window::named("scroll-frame")
+}
+
+/// Live stitched long-screenshot preview window rendered beside the scroll-capture region.
+pub fn scroll_preview_window() -> Window {
+    Window::named("scroll-preview")
+}
+
+pub fn pin_window(id: u64) -> Window {
+    Window::named(("pin", id))
+}
+
+pub fn pin_window_title(id: u64) -> String {
+    format!("SeePUI Pin #{id}")
+}
+
+pub fn about_window() -> Window {
+    Window::named("about")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    Capture,
+    History,
+    General,
+    Hotkeys,
+    Ocr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeyField {
+    Capture,
+    Pin,
+    ToolRect,
+    ToolLine,
+    ToolEllipse,
+    ToolArrow,
+    ToolBrush,
+    ToolHighlighter,
+    ToolMosaic,
+    ToolText,
+    ToolWatermark,
+    ToolOcr,
+    ToolScroll,
+    ToolPin,
+    ToolSave,
+}
+
+/// Editable text-field buffers backing optional directory fields in [`AppConfig`].
+#[derive(Debug, Clone, Default)]
+pub struct SettingsFormState {
+    pub save_dir_input: String,
+    pub ocr_model_dir_input: String,
+    pub recording_hotkey: Option<HotkeyField>,
+}
+
+impl SettingsFormState {
+    pub fn from_config(config: &AppConfig) -> Self {
+        Self {
+            save_dir_input: config
+                .default_save_dir
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            ocr_model_dir_input: config
+                .ocr
+                .model_dir
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            recording_hotkey: None,
+        }
+    }
+}
+
+/// Lifecycle phase of an active capture overlay session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureStage {
+    /// Hovering highlights smart windows & webpage DOM tags / visual blocks across all displays.
+    Selecting,
+    /// Selection is locked on `active_monitor_id`; floating draggable toolbar window is visible.
+    Editing,
+}
+
+/// Which handle of `selection_rect` (or box annotation) is being dragged during resize.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResizeHandle {
+    TopLeft,
+    Top,
+    TopRight,
+    Right,
+    BottomRight,
+    Bottom,
+    BottomLeft,
+    Left,
+}
+
+/// Which control handle of a selected annotation is being dragged during secondary editing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnnotationHandle {
+    LineStart,
+    LineEnd,
+    BoxCorner(ResizeHandle),
+}
+
+/// Deferred native window drag state: armed on mouse-down, and only activated on the
+/// following frame once pointer displacement occurs so clicks never cause a render flash.
+#[derive(Debug, Clone, Copy)]
+pub struct ToolbarDragState {
+    pub mouse_x0: f64,
+    pub mouse_y0: f64,
+    pub win_x0: f64,
+    pub win_y0: f64,
+    pub last_win_x: f64,
+    pub last_win_y: f64,
+    pub moving: bool,
+}
+
+/// Live preview of an annotation currently being dragged on the canvas (image pixel coordinates).
+#[derive(Debug, Clone)]
+pub struct DrawingDraft {
+    pub tool: ToolKind,
+    pub start: Point,
+    pub current: Point,
+    pub points: Vec<Point>,
+    pub color: RgbaColor,
+    pub stroke_width: f32,
+    pub mosaic_block_size: u32,
+    pub brush_mosaic: bool,
+}
+
+/// Direct on-image text editing state (rendered straight onto the screenshot canvas with no popup box).
+#[derive(Debug, Clone)]
+pub struct TextDraft {
+    /// Existing annotation being re-edited, or `None` when placing a new text annotation.
+    pub editing_id: Option<AnnotationId>,
+    /// Original annotation snapshot for undo history when re-editing an existing text annotation.
+    pub before: Option<Annotation>,
+    /// Image pixel position of the text top-left anchor.
+    pub origin_img: Point,
+    pub content: String,
+    /// Caret position in Unicode scalar values (`chars`).
+    pub cursor_chars: usize,
+    /// Live IME composition string (e.g. Chinese Pinyin preedit), drawn underlined at the caret.
+    pub preedit: String,
+    pub color: RgbaColor,
+    pub font_size: f32,
+}
+
+impl TextDraft {
+    pub fn insert_str(&mut self, text: &str) {
+        let byte_idx = self.cursor_byte_index();
+        self.content.insert_str(byte_idx, text);
+        self.cursor_chars += text.chars().count();
+    }
+
+    pub fn backspace(&mut self) -> bool {
+        if self.cursor_chars == 0 {
+            return false;
+        }
+        let end = self.cursor_byte_index();
+        self.cursor_chars -= 1;
+        let start = self.cursor_byte_index();
+        self.content.replace_range(start..end, "");
+        true
+    }
+
+    pub fn delete_forward(&mut self) -> bool {
+        let len = self.content.chars().count();
+        if self.cursor_chars >= len {
+            return false;
+        }
+        let start = self.cursor_byte_index();
+        let next_ch_len = self.content[start..]
+            .chars()
+            .next()
+            .map_or(0, char::len_utf8);
+        self.content.replace_range(start..start + next_ch_len, "");
+        true
+    }
+
+    pub fn move_left(&mut self) -> bool {
+        if self.cursor_chars > 0 {
+            self.cursor_chars -= 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn move_right(&mut self) -> bool {
+        let len = self.content.chars().count();
+        if self.cursor_chars < len {
+            self.cursor_chars += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn cursor_byte_index(&self) -> usize {
+        self.content
+            .char_indices()
+            .nth(self.cursor_chars)
+            .map_or(self.content.len(), |(idx, _)| idx)
+    }
+}
+
+/// Active pointer interaction on the capture canvas.
+#[derive(Debug, Clone, Default)]
+pub enum CanvasInteraction {
+    #[default]
+    Idle,
+    /// Dragging a new selection rectangle during `CaptureStage::Selecting`.
+    SelectingDrag {
+        start_img: Point,
+        current_img: Point,
+    },
+    /// Moving the existing `selection_rect`.
+    MovingSelection { start_img: Point, orig_rect: Rect },
+    /// Resizing `selection_rect` via one of its 8 handles.
+    ResizingSelection {
+        handle: ResizeHandle,
+        start_img: Point,
+        orig_rect: Rect,
+    },
+    /// Moving an already-placed annotation (secondary editing).
+    MovingAnnotation {
+        id: AnnotationId,
+        start_img: Point,
+        before: Annotation,
+    },
+    /// Resizing or moving an endpoint/corner handle of an already-placed annotation.
+    ResizingAnnotation {
+        id: AnnotationId,
+        handle: AnnotationHandle,
+        start_img: Point,
+        before: Annotation,
+    },
+    /// Drawing a vector/mosaic annotation preview.
+    Drawing(DrawingDraft),
+    /// Dragging text selection directly over recognized OCR boxes.
+    OcrDrag { start_img: Point, dragged: bool },
+}
+
+/// Coalesced background hybrid smart-element probe request (OS Accessibility DOM + pure-Rust
+/// cross-platform visual webpage/UI block detector).
+#[derive(Debug, Clone)]
+pub struct AxProbeRequest {
+    pub monitor_id: u32,
+    pub owner_pid: i32,
+    pub app_name: String,
+    pub global_x: f64,
+    pub global_y: f64,
+    pub window_bounds_logical: Rect,
+    pub window_bounds_img: Rect,
+    pub monitor_bounds: Rect,
+    pub monitor_image: Arc<RgbaImage>,
+    pub scale_x: f32,
+    pub scale_y: f32,
+    pub img_w: f32,
+    pub img_h: f32,
+}
+
+/// Background smart-element hit-test result delivered back to the UI thread.
+#[derive(Debug, Clone)]
+pub struct AxProbeResult {
+    pub monitor_id: u32,
+    pub probe_img: Point,
+    /// Ancestor chain `[innermost DOM tag / visual block, parent container, ...]` in monitor image pixels.
+    pub chain: Vec<(Rect, String)>,
+}
+
+/// Handle to the coalesced background smart-element hit-testing worker thread (0% CPU when idle,
+/// automatically stops on `Drop` or when leaving `CaptureStage::Selecting`).
+pub struct AxProbeHandle {
+    pub stop_flag: Arc<AtomicBool>,
+    pub pending_req: Arc<(Mutex<Option<AxProbeRequest>>, Condvar)>,
+    pub result_rx: Receiver<AxProbeResult>,
+}
+
+impl AxProbeHandle {
+    /// Submits a coalesced probe request (overwriting any unprocessed older cursor position).
+    pub fn submit(&self, req: AxProbeRequest) {
+        let (lock, cvar) = &*self.pending_req;
+        if let Ok(mut guard) = lock.lock() {
+            *guard = Some(req);
+            cvar.notify_one();
+        }
+    }
+}
+
+impl Drop for AxProbeHandle {
+    fn drop(&mut self) {
+        // Lock the mutex before setting stop_flag & notifying so `spawn_ax_probe_worker` can
+        // never suffer a lost wakeup, and immediately clear any queued full-screen `Arc<RgbaImage>`.
+        let (lock, cvar) = &*self.pending_req;
+        if let Ok(mut guard) = lock.lock() {
+            *guard = None;
+            self.stop_flag.store(true, Ordering::Release);
+            cvar.notify_all();
+        } else {
+            self.stop_flag.store(true, Ordering::Release);
+            cvar.notify_all();
+        }
+    }
+}
+
+/// Per-display frozen screenshot overlay state for multi-monitor capture.
+pub struct MonitorOverlay {
+    pub monitor_id: u32,
+    /// Global top-left logical display bounds.
+    pub monitor_bounds: Rect,
+    pub image: Arc<RgbaImage>,
+    pub smart_selector: SmartSelector,
+    pub overlay_promoted: bool,
+    pub hover_candidate: Option<Rect>,
+    pub hover_candidate_label: Option<String>,
+    /// Last resolved DOM / visual block ancestor chain `[innermost .. outer]` in image pixels.
+    pub ax_chain: Vec<(Rect, String)>,
+    /// Current ancestor index into `ax_chain` (`0` = innermost element; `ax_chain.len()` = full window).
+    pub ax_depth: usize,
+    /// Last cursor position (image px) submitted to the background probe worker.
+    pub ax_last_probe: Option<Point>,
+    /// Timestamp of the last submitted probe (throttles IPC frequency to eliminate jitter).
+    pub ax_last_probe_at: Option<Instant>,
+    /// Timestamp when `hover_candidate` last switched (hysteresis prevents rapid oscillation).
+    pub hover_switched_at: Option<Instant>,
+    /// Top-level window ID currently under cursor (prevents synchronous flicker inside same window).
+    pub hover_window_id: Option<u64>,
+    /// Actual live cursor coordinate in monitor image pixels during `Selecting`.
+    pub live_cursor_img: Option<Point>,
+}
+
+/// Incremental lightweight update sent from the background live scroll-capture worker thread.
+///
+/// Only sends a compact downscaled thumbnail (`~280px` wide) when the preview panel is visible,
+/// avoiding cloning the multi-megabyte full-resolution stitched image on every frame.
+pub enum ScrollWorkerMessage {
+    Stitched {
+        preview_thumb: Option<RgbaImage>,
+        full_width: u32,
+        full_height: u32,
+        frame_count: usize,
+        grew_up: bool,
+    },
+    LowMatchWarning,
+    AutoScrollStopped,
+}
+
+/// Active live scrolling-capture session (`snapit`-style click-through border + real-time stitching).
+pub struct LiveScrollSession {
+    pub monitor_bounds: Rect,
+    /// Capture region in monitor-local physical pixels.
+    pub region_px: Rect,
+    /// Capture region in global top-left logical screen coordinates.
+    pub region_logical: Rect,
+    pub frame_promoted: bool,
+    pub preview_promoted: bool,
+    pub show_preview: bool,
+    pub auto_scroll_down: bool,
+    pub last_direction_up: bool,
+    pub frame_count: usize,
+    pub stitched_width: u32,
+    pub stitched_height: u32,
+    /// Full-resolution stitcher shared with the background worker (locked only briefly on stitch/finish).
+    pub stitcher: Arc<Mutex<ScrollStitcher>>,
+    /// Compact downscaled thumbnail uploaded to GPU for the live preview side panel.
+    pub preview_bitmap: Option<Bitmap>,
+    pub warning_until: Option<Instant>,
+    pub stop_flag: Arc<AtomicBool>,
+    pub pause_flag: Arc<AtomicBool>,
+    pub auto_scroll_flag: Arc<AtomicBool>,
+    pub reset_flag: Arc<AtomicBool>,
+    pub show_preview_flag: Arc<AtomicBool>,
+    pub update_rx: Receiver<ScrollWorkerMessage>,
+}
+
+impl LiveScrollSession {
+    /// Extracts a copy of the full-resolution stitched [`RgbaImage`] (e.g. for Save dialog where
+    /// the user might cancel).
+    pub fn snapshot_full_image(&self) -> Option<RgbaImage> {
+        self.stitcher.lock().ok().and_then(|mut s| s.to_image())
+    }
+
+    /// Moves the full-resolution stitched [`RgbaImage`] out with zero pixel copy on terminal finish
+    /// (Copy / Pin / Finish & Edit), immediately releasing the stitcher's buffer.
+    pub fn take_full_image(&self) -> Option<RgbaImage> {
+        self.stop_flag.store(true, Ordering::Relaxed);
+        self.auto_scroll_flag.store(false, Ordering::Relaxed);
+        self.stitcher.lock().ok().and_then(|mut s| s.take_image())
+    }
+}
+impl Drop for LiveScrollSession {
+    fn drop(&mut self) {
+        self.stop_flag.store(true, Ordering::Relaxed);
+        self.auto_scroll_flag.store(false, Ordering::Relaxed);
+        self.preview_bitmap = None;
+        // Release the (potentially huge) stitched canvas immediately even if the background
+        // worker still holds an `Arc` to the stitcher for a few more milliseconds.
+        if let Ok(mut stitcher) = self.stitcher.lock() {
+            stitcher.clear_and_shrink();
+        }
+    }
+}
+
+/// Progress / completion messages from the background OCR model auto-downloader.
+pub enum OcrDownloadWorkerMessage {
+    Progress(OcrDownloadProgress),
+    Done,
+    Failed {
+        target: OcrDownloadTarget,
+        error: String,
+    },
+}
+
+/// Live UI state of an active or recently finished OCR model download.
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct OcrDownloadState {
+    pub target: OcrDownloadTarget,
+    pub in_progress: bool,
+    pub label: String,
+    pub file_index: usize,
+    pub file_total: usize,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub error: Option<String>,
+    pub auto_rerun_capture: bool,
+}
+
+impl OcrDownloadState {
+    pub fn starting(target: OcrDownloadTarget, auto_rerun_capture: bool) -> Self {
+        Self {
+            target,
+            in_progress: true,
+            label: String::new(),
+            file_index: 1,
+            file_total: match target {
+                OcrDownloadTarget::PureRustPpOcrV6Small => 4,
+                OcrDownloadTarget::FrankenOcr => 2,
+            },
+            downloaded_bytes: 0,
+            total_bytes: None,
+            error: None,
+            auto_rerun_capture,
+        }
+    }
+
+    pub fn fraction(&self) -> f32 {
+        let step_base = self.file_index.saturating_sub(1) as f32;
+        let step_frac = self
+            .total_bytes
+            .filter(|&t| t > 0)
+            .map(|t| (self.downloaded_bytes as f64 / t as f64).clamp(0.0, 1.0) as f32)
+            .unwrap_or(0.0);
+        ((step_base + step_frac) / self.file_total.max(1) as f32).clamp(0.0, 1.0)
+    }
+}
+
+/// Asynchronous OCR worker result delivered back to the UI thread without freezing the overlay.
+pub enum OcrWorkerMessage {
+    Done {
+        backend: OcrBackendKind,
+        result: OcrResult,
+    },
+    Failed {
+        error: String,
+    },
+}
+
+/// Active screenshot capture / annotation / scrolling-stitch / OCR session rendered across monitors.
+#[allow(dead_code)]
+pub struct CaptureSession {
+    /// All frozen display overlays captured simultaneously for multi-monitor selection.
+    pub monitors: Vec<MonitorOverlay>,
+    /// Currently hovered monitor (in `Selecting`) or locked selection monitor (in `Editing`).
+    pub active_monitor_id: u32,
+    pub monitor_id: u32,
+    /// Logical bounds of the active monitor in global top-left screen coordinates.
+    pub monitor_bounds: Rect,
+    /// Whether the separate floating toolbar window has been promoted above the capture overlay.
+    pub toolbar_promoted: bool,
+    /// Deferred native floating toolbar drag state (armed on press, moves starting next frame).
+    pub toolbar_drag: Option<ToolbarDragState>,
+    /// Last applied logical size `(w, h)` of the floating toolbar window (including tooltip headroom).
+    pub toolbar_last_size: (f32, f32),
+    /// Whether the secondary tool/OCR options bar was rendered in the previous frame.
+    pub toolbar_had_secondary: bool,
+    /// Whether the secondary tool/OCR bar is currently stacked ABOVE the main bar.
+    pub toolbar_secondary_above: bool,
+    /// Top-left logical screen coordinates of the main toolbar pill (kept stationary on bar toggle/flip).
+    pub toolbar_main_origin_tl: Option<(f32, f32)>,
+    pub toolbar_extra_top: f32,
+    pub color_picker_open: bool,
+    pub color_picker_hex: String,
+    pub color_picker_hsv: (f32, f32, f32),
+    /// Editable watermark label shared by the Watermark tool bar & live watermark annotations.
+    pub watermark_text: String,
+    /// Whether macOS overlay/toolbar windows are currently lowered to IME-safe levels (`18`/`19`).
+    pub ime_window_level_active: bool,
+    /// Non-blocking background hybrid probe (OS Accessibility DOM + cross-platform visual block detector).
+    pub ax_probe: Option<AxProbeHandle>,
+    pub stage: CaptureStage,
+    pub document: EditorDocument,
+    /// Base screenshot + baked Mosaic / Highlighter / Watermark underlay effects. `None` while
+    /// no underlay annotation exists (rendering then reads `document.base_image()` directly,
+    /// avoiding a second full-resolution RGBA copy).
+    pub mosaic_baked_image: Option<RgbaImage>,
+    /// Physical-to-logical scale captured when the session locked onto a monitor.
+    pub locked_scale: Option<f32>,
+    pub selection_rect: Option<Rect>,
+    /// Brief feedback after pressing `C` in Selecting stage to copy a pixel's HEX color.
+    pub copied_color_notice: Option<(String, Instant)>,
+    /// Currently selected committed annotation for secondary editing (move/resize/restyle/delete).
+    pub selected_annotation: Option<AnnotationId>,
+    pub interaction: CanvasInteraction,
+    pub text_draft: Option<TextDraft>,
+    pub last_click: Option<(Instant, Point)>,
+    /// True after scrolling capture stitches a tall image replacing the full-screen canvas.
+    pub is_stitched_image: bool,
+    /// Active live scroll-capture session (replaces frozen overlay with click-through frame).
+    pub live_scroll: Option<LiveScrollSession>,
+    pub ocr_result: Option<OcrResult>,
+    /// Selection rectangle (image pixels) that `ocr_result` was computed for.
+    pub ocr_result_rect: Option<Rect>,
+    /// Selection rectangle (image pixels) for the currently running OCR worker, if any.
+    pub ocr_pending_rect: Option<Rect>,
+    /// True when the in-flight OCR worker was started silently in the background.
+    pub ocr_silent_pending: bool,
+    pub ocr_selection: OcrSelection,
+    pub ocr_mode: bool,
+    /// True while a background OCR model inference worker is running.
+    pub ocr_loading: bool,
+    /// Whether the floating recognized-text preview & copy panel is shown during OCR mode.
+    pub ocr_panel_visible: bool,
+    /// Last OCR error message if recognition failed (displayed visibly instead of failing silently).
+    pub ocr_error: Option<String>,
+    /// Brief feedback after copying recognized OCR text (`label`, timestamp).
+    pub ocr_copied_notice: Option<(String, Instant)>,
+    /// Monotonically incremented ONLY when canvas pixels/annotations/text/OCR change (never while resizing selection).
+    pub canvas_revision: u64,
+    /// Timestamp of the first rendered frame after the overlay window became visible (drives smooth scrim fade-in).
+    pub first_painted_at: Option<Instant>,
+    /// When set (`(started_at, restore_settings)`), the overlay is smoothly fading its scrim out before closing.
+    pub closing: Option<(Instant, bool)>,
+}
+
+impl CaptureSession {
+    pub fn new(
+        monitors: Vec<MonitorOverlay>,
+        initial_monitor_id: u32,
+        ax_probe: Option<AxProbeHandle>,
+    ) -> Self {
+        let initial_idx = monitors
+            .iter()
+            .position(|m| m.monitor_id == initial_monitor_id)
+            .unwrap_or(0);
+        let initial = &monitors[initial_idx];
+        let monitor_id = initial.monitor_id;
+        let monitor_bounds = initial.monitor_bounds;
+        // Defer cloning the full-screen screenshot until `lock_to_monitor()` enters `Editing`
+        // (during `Selecting`, rendering reads `&mon.image` directly — saving 2× full-screen RGBA).
+        let placeholder_doc = RgbaImage::filled(1, 1, RgbaColor::TRANSPARENT);
+        Self {
+            monitors,
+            active_monitor_id: monitor_id,
+            monitor_id,
+            monitor_bounds,
+            toolbar_promoted: false,
+            toolbar_drag: None,
+            toolbar_last_size: (704.0, 118.0),
+            toolbar_had_secondary: false,
+            toolbar_secondary_above: false,
+            toolbar_main_origin_tl: None,
+            toolbar_extra_top: 0.0,
+            color_picker_open: false,
+            color_picker_hex: "#EF4444".to_owned(),
+            color_picker_hsv: (0.0, 0.72, 0.94),
+            watermark_text: "SeePUI".to_owned(),
+            ime_window_level_active: false,
+            ax_probe,
+            stage: CaptureStage::Selecting,
+            document: EditorDocument::new(placeholder_doc),
+            mosaic_baked_image: None,
+            locked_scale: None,
+            selection_rect: None,
+            copied_color_notice: None,
+            selected_annotation: None,
+            interaction: CanvasInteraction::Idle,
+            text_draft: None,
+            last_click: None,
+            is_stitched_image: false,
+            live_scroll: None,
+            ocr_result: None,
+            ocr_result_rect: None,
+            ocr_pending_rect: None,
+            ocr_silent_pending: false,
+            ocr_selection: OcrSelection::default(),
+            ocr_mode: false,
+            ocr_loading: false,
+            ocr_panel_visible: true,
+            ocr_error: None,
+            ocr_copied_notice: None,
+            canvas_revision: 1,
+            first_painted_at: None,
+            closing: None,
+        }
+    }
+
+    pub const SCRIM_TARGET_ALPHA: f32 = 0.45;
+    pub const SCRIM_FADE_IN_MS: f32 = 180.0;
+    pub const SCRIM_FADE_OUT_MS: f32 = 160.0;
+
+    pub fn is_closing(&self) -> bool {
+        self.closing.is_some()
+    }
+
+    /// Latches the first visible frame timestamp so fade-in always starts from 0.0 on screen
+    /// rather than burning elapsed time while the OS window is being created.
+    pub fn mark_first_painted(&mut self) {
+        if self.first_painted_at.is_none() {
+            self.first_painted_at = Some(Instant::now());
+        }
+    }
+
+    /// Returns `(alpha, still_animating)` for the capture background dimming scrim.
+    /// Uses cubic ease-out for smooth 180ms fade-in and 160ms fade-out.
+    pub fn scrim_alpha(&self) -> (f32, bool) {
+        if let Some((started, _)) = self.closing {
+            let t = (started.elapsed().as_secs_f32() * 1000.0 / Self::SCRIM_FADE_OUT_MS)
+                .clamp(0.0, 1.0);
+            let eased = 1.0 - (1.0 - t).powi(3);
+            let alpha = Self::SCRIM_TARGET_ALPHA * (1.0 - eased);
+            (alpha, t < 1.0)
+        } else {
+            let Some(started) = self.first_painted_at else {
+                return (0.0, true);
+            };
+            let t = (started.elapsed().as_secs_f32() * 1000.0 / Self::SCRIM_FADE_IN_MS)
+                .clamp(0.0, 1.0);
+            let eased = 1.0 - (1.0 - t).powi(3);
+            let alpha = Self::SCRIM_TARGET_ALPHA * eased;
+            (alpha, t < 1.0)
+        }
+    }
+
+    pub fn monitor(&self, monitor_id: u32) -> Option<&MonitorOverlay> {
+        self.monitors.iter().find(|m| m.monitor_id == monitor_id)
+    }
+
+    pub fn monitor_mut(&mut self, monitor_id: u32) -> Option<&mut MonitorOverlay> {
+        self.monitors
+            .iter_mut()
+            .find(|m| m.monitor_id == monitor_id)
+    }
+
+    pub fn monitor_index(&self, monitor_id: u32) -> Option<usize> {
+        self.monitors
+            .iter()
+            .position(|m| m.monitor_id == monitor_id)
+    }
+
+    /// Locks the capture session onto `monitor_id` when entering `CaptureStage::Editing`.
+    pub fn lock_to_monitor(&mut self, monitor_id: u32, selection: Rect) {
+        if self.stage == CaptureStage::Editing {
+            return;
+        }
+        if let Some(mon) = self.monitors.iter_mut().find(|m| m.monitor_id == monitor_id) {
+            // Move the frozen screenshot into the editor document instead of cloning it: in
+            // `Editing` the active display renders from the document, so the monitor overlay only
+            // needs a 1×1 placeholder (saves one full-screen RGBA buffer per capture).
+            let bounds = mon.monitor_bounds;
+            let shared = std::mem::replace(
+                &mut mon.image,
+                Arc::new(RgbaImage::filled(1, 1, RgbaColor::TRANSPARENT)),
+            );
+            let image = Arc::try_unwrap(shared).unwrap_or_else(|arc| (*arc).clone());
+            if bounds.width > 1.0 && image.width() > 1 {
+                self.locked_scale = Some((image.width() as f32 / bounds.width).clamp(1.0, 4.0));
+            }
+            self.active_monitor_id = monitor_id;
+            self.monitor_id = monitor_id;
+            self.monitor_bounds = bounds;
+            self.mosaic_baked_image = None;
+            self.document = EditorDocument::new(image);
+            self.selection_rect = Some(selection);
+            self.stage = CaptureStage::Editing;
+            // Stop the hover probe thread immediately once selection is locked.
+            self.ax_probe = None;
+            self.toolbar_promoted = false;
+            self.toolbar_had_secondary = false;
+            self.toolbar_main_origin_tl = None;
+            self.toolbar_secondary_above = false;
+            self.ime_window_level_active = false;
+            self.ocr_result = None;
+            self.ocr_result_rect = None;
+            self.ocr_pending_rect = None;
+            self.ocr_silent_pending = false;
+            self.bump_revision();
+        }
+        // Release unselected displays immediately so multi-monitor 4K/Retina buffers do not sit in RAM.
+        if self.monitors.len() > 1 {
+            self.monitors.retain(|m| m.monitor_id == monitor_id);
+            seepui_platform::release_unused_memory();
+        }
+    }
+
+    /// Image rendered for the active display while editing: the baked underlay layer when
+    /// Mosaic / Highlighter / Watermark annotations exist, otherwise the untouched base image.
+    pub fn display_image(&self) -> &RgbaImage {
+        self.mosaic_baked_image
+            .as_ref()
+            .unwrap_or_else(|| self.document.base_image())
+    }
+
+    pub fn is_scroll_active(&self) -> bool {
+        self.live_scroll.is_some()
+    }
+
+    /// Physical-to-logical pixel ratio of the active display (e.g. `2.0` on Retina, `1.0` on 1×).
+    pub fn display_scale_factor(&self) -> f32 {
+        if let Some(scale) = self.locked_scale {
+            return scale;
+        }
+        if let Some(mon) = self.monitor(self.active_monitor_id) {
+            if mon.monitor_bounds.width > 1.0 && mon.image.width() > 1 {
+                return (mon.image.width() as f32 / mon.monitor_bounds.width).clamp(1.0, 4.0);
+            }
+        }
+        if self.monitor_bounds.width > 1.0 {
+            return (self.display_image().width() as f32 / self.monitor_bounds.width)
+                .clamp(1.0, 4.0);
+        }
+        1.0
+    }
+
+    pub fn bump_revision(&mut self) {
+        self.canvas_revision = self.canvas_revision.wrapping_add(1);
+    }
+
+    /// Re-bakes Mosaic, Highlighter, and Watermark underlay layers onto the base image and invalidates the canvas.
+    pub fn refresh_mosaic_layer(&mut self) {
+        if self.document.has_underlay_annotations() {
+            let mut baked = self.document.flatten_mosaics_only();
+            crate::text_raster::composite_watermarks_only(&mut baked, self.document.annotations());
+            self.mosaic_baked_image = Some(baked);
+        } else {
+            self.mosaic_baked_image = None;
+        }
+        self.bump_revision();
+    }
+
+    /// Replaces the active canvas with a finished scrolling-capture stitched image for annotation/copy/pin.
+    pub fn replace_with_stitched_image(&mut self, stitched: RgbaImage) {
+        let full = Rect::new(0.0, 0.0, stitched.width() as f32, stitched.height() as f32);
+        // Drop old full-screen monitor screenshots once replaced by the stitched long image.
+        let tiny = Arc::new(RgbaImage::filled(1, 1, RgbaColor::TRANSPARENT));
+        for mon in &mut self.monitors {
+            mon.image = Arc::clone(&tiny);
+        }
+        self.mosaic_baked_image = None;
+        self.document = EditorDocument::new(stitched);
+        self.selection_rect = Some(full);
+        self.selected_annotation = None;
+        self.is_stitched_image = true;
+        self.live_scroll = None;
+        self.ocr_result = None;
+        self.ocr_result_rect = None;
+        self.ocr_pending_rect = None;
+        self.ocr_silent_pending = false;
+        self.ocr_error = None;
+        self.ocr_copied_notice = None;
+        self.ocr_mode = false;
+        self.text_draft = None;
+        self.interaction = CanvasInteraction::Idle;
+        self.toolbar_promoted = false;
+        self.toolbar_had_secondary = false;
+        self.toolbar_main_origin_tl = None;
+        self.ime_window_level_active = false;
+        self.bump_revision();
+    }
+
+    /// Converts the active selection rectangle (image pixels) into global top-left logical screen coordinates.
+    pub fn selection_screen_rect(&self) -> Option<Rect> {
+        let sel = self.selection_rect?;
+        let base = self.document.base_image();
+        let img_w = base.width().max(1) as f32;
+        let img_h = base.height().max(1) as f32;
+        let mon = self.monitor_bounds;
+        let sx = mon.width / img_w;
+        let sy = mon.height / img_h;
+        Some(Rect::new(
+            mon.x + sel.x * sx,
+            mon.y + sel.y * sy,
+            sel.width * sx,
+            sel.height * sy,
+        ))
+    }
+
+    /// Computes initial top-left global screen position `(main_x, main_y)` of the main toolbar pill
+    /// (excluding transparent tooltip padding) and whether the secondary bar should open above.
+    pub fn compute_toolbar_initial_layout(
+        &self,
+        pill_w: f32,
+        pill_h: f32,
+        secondary_h: f32,
+    ) -> ((f32, f32), bool) {
+        let mon = self.monitor_bounds;
+        let sel = self.selection_screen_rect().unwrap_or(mon);
+
+        let min_x = mon.x + 12.0;
+        let max_x = (mon.x + mon.width - pill_w - 12.0).max(min_x);
+        let x = (sel.x + sel.width - pill_w).clamp(min_x, max_x);
+
+        let below_y = sel.y + sel.height + 10.0;
+        let above_y = sel.y - pill_h - 10.0;
+        let y = if below_y + pill_h <= mon.y + mon.height - 12.0 {
+            below_y
+        } else if above_y >= mon.y + 12.0 {
+            above_y
+        } else {
+            (mon.y + mon.height - pill_h - 16.0).max(mon.y + 12.0)
+        };
+
+        let room_below = (mon.y + mon.height) - (y + pill_h);
+        let secondary_above = room_below < secondary_h + 42.0;
+        ((x.round(), y.round()), secondary_above)
+    }
+
+    /// Returns the active display rect for `monitor_id` during `Selecting` or `Editing`.
+    pub fn active_display_rect_for(&self, monitor_id: u32) -> Option<Rect> {
+        match (&self.stage, &self.interaction) {
+            (
+                CaptureStage::Selecting,
+                CanvasInteraction::SelectingDrag {
+                    start_img,
+                    current_img,
+                },
+            ) if self.active_monitor_id == monitor_id => {
+                let dragged = Rect::from_points(*start_img, *current_img);
+                if dragged.width >= 6.0 || dragged.height >= 6.0 {
+                    Some(dragged)
+                } else {
+                    self.monitor(monitor_id).and_then(|m| m.hover_candidate)
+                }
+            }
+            (CaptureStage::Selecting, _) if self.active_monitor_id == monitor_id => {
+                self.monitor(monitor_id).and_then(|m| m.hover_candidate)
+            }
+            (CaptureStage::Selecting, _) => None,
+            (CaptureStage::Editing, _) if self.active_monitor_id == monitor_id => {
+                self.selection_rect
+            }
+            (CaptureStage::Editing, _) => None,
+        }
+    }
+}
+
+/// Floating always-on-top `snapit`-style pinned screenshot window state (borderless pure image,
+/// draggable anywhere, wheel zoom, Alt+wheel opacity, double-click / Esc close, right-click menu).
+#[allow(dead_code)]
+pub struct PinWindowState {
+    pub id: u64,
+    /// Physical pixel size of the pinned image. Pixels live only in the GPU-uploadable `bitmap`
+    /// (no duplicate CPU-side `RgbaImage` is retained).
+    pub image_size: (u32, u32),
+    pub bitmap: Option<Bitmap>,
+    /// Original 100% logical size `(w, h)` on screen.
+    pub base_logical_size: (f32, f32),
+    /// Initial global top-left screen position `(x, y)` (matches original selection when pinned from capture).
+    pub initial_screen_pos: Option<(f32, f32)>,
+    /// True for tall stitched screenshots whose height exceeds 75% of screen height (scroll to browse).
+    pub is_scrollable: bool,
+    pub zoom: f32,
+    pub opacity: f32,
+    pub promoted: bool,
+    pub drag: Option<ToolbarDragState>,
+    pub last_window_size: (f32, f32),
+    pub last_click: Option<Instant>,
+    pub context_menu_pos: Option<(f32, f32)>,
+    pub hud_notice: Option<(String, Instant)>,
+}
+
+impl PinWindowState {
+    pub fn new(
+        id: u64,
+        image: RgbaImage,
+        base_logical_size: (f32, f32),
+        initial_screen_pos: Option<(f32, f32)>,
+        is_scrollable: bool,
+    ) -> Self {
+        let image_size = (image.width(), image.height());
+        let bitmap = Bitmap::from_rgba(image_size.0, image_size.1, image.into_arc_bytes());
+        let w = base_logical_size.0.max(48.0).round();
+        let h = base_logical_size.1.max(48.0).round();
+        Self {
+            id,
+            image_size,
+            bitmap,
+            base_logical_size: (w, h),
+            initial_screen_pos,
+            is_scrollable,
+            zoom: 1.0,
+            opacity: 1.0,
+            promoted: false,
+            drag: None,
+            last_window_size: (w, h),
+            last_click: None,
+            context_menu_pos: None,
+            hud_notice: None,
+        }
+    }
+}
+
+/// Global state shared across all CPUI windows.
+pub struct AppState {
+    pub config: AppConfig,
+    pub settings_tab: SettingsTab,
+    pub settings_form: SettingsFormState,
+    pub active_capture: Option<CaptureSession>,
+    pub pins: BTreeMap<u64, PinWindowState>,
+    pub next_pin_id: u64,
+    pub history_dir: PathBuf,
+    pub history: HistoryStore,
+    pub history_thumbs: HashMap<u64, Bitmap>,
+    pub ocr_download: Option<OcrDownloadState>,
+    pub status_message: String,
+}
+
+impl AppState {
+    pub fn new(config: AppConfig) -> Self {
+        let settings_form = SettingsFormState::from_config(&config);
+        let history_dir = HistoryStore::default_dir();
+        let history = HistoryStore::load_from(&history_dir);
+        Self {
+            config,
+            settings_tab: SettingsTab::Capture,
+            settings_form,
+            active_capture: None,
+            pins: BTreeMap::new(),
+            next_pin_id: 1,
+            history_dir,
+            history,
+            history_thumbs: HashMap::new(),
+            ocr_download: None,
+            status_message: String::new(),
+        }
+    }
+
+    pub fn sync_settings_form_from_config(&mut self) {
+        self.settings_form = SettingsFormState::from_config(&self.config);
+    }
+}

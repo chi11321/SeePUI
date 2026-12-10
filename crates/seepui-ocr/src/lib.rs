@@ -7,6 +7,8 @@ pub mod engine;
 pub mod model;
 pub mod selection;
 
+#[cfg(target_os = "macos")]
+pub use backend::apple_vision::{APPLE_VISION_WORKER_ARG, run_apple_vision_ocr_worker};
 pub use backend::{OcrRouter, default_engine};
 pub use download::{OcrDownloadProgress, OcrDownloadTarget, download_ocr_models};
 pub use engine::{

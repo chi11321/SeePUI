@@ -14,6 +14,17 @@ use seepui_core::AppConfig;
 use crate::app::SeePuiApp;
 
 fn main() -> Result<(), cpui::Error> {
+    // Headless Apple Vision OCR worker subprocess: dispatch BEFORE AppKit/CPUI/tray initialize so
+    // the helper has zero Dock icon / GUI overhead and macOS reclaims all Vision/Espresso RAM on exit.
+    #[cfg(target_os = "macos")]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == seepui_ocr::APPLE_VISION_WORKER_ARG)
+    {
+        seepui_ocr::run_apple_vision_ocr_worker();
+        return Ok(());
+    }
+
     seepui_platform::set_process_name("SeePUI");
     let config = AppConfig::load_or_default(AppConfig::default_path());
     i18n::install(&config.language);

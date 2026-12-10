@@ -84,6 +84,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "0.8"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "tiff"] }
+png = "0.18"
 ureq = { version = "3", default-features = false, features = ["native-tls", "gzip"] }
 
 # Platform / Capture / OCR optional backends
@@ -93,7 +94,7 @@ global-hotkey = "0.11"
 tray-icon = "0.24"
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSEvent", "NSImage", "NSWindow", "NSScreen", "NSResponder", "NSRunningApplication", "block2", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSEvent", "NSImage", "NSPasteboard", "NSWindow", "NSScreen", "NSResponder", "NSRunningApplication", "block2", "objc2-core-foundation"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFArray", "CFData", "CFDictionary", "CFNumber", "CFString", "CFCGTypes"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGDataProvider", "CGEvent", "CGEventSource", "CGEventTypes", "CGGeometry", "CGImage", "CGWindow"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["alloc", "NSArray", "NSData", "NSError", "NSGeometry", "NSProcessInfo", "NSString", "objc2-core-foundation"] }

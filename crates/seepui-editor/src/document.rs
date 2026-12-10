@@ -40,6 +40,12 @@ impl EditorDocument {
         &self.base_image
     }
 
+    /// Replaces the document's base image in-place (preserving annotations and undo history)
+    /// and returns the previous base image.
+    pub fn swap_base_image(&mut self, image: RgbaImage) -> RgbaImage {
+        std::mem::replace(&mut self.base_image, image)
+    }
+
     pub fn annotations(&self) -> &[Annotation] {
         &self.annotations
     }

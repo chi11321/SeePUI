@@ -35,7 +35,21 @@ pub fn supports_native_window_drag() -> bool {
     true
 }
 
-pub fn release_unused_memory() {}
+/// Compacts the Win32 process heap and asks Windows to trim unused pages from the process
+/// Working Set immediately (so Task Manager memory drops promptly after screenshots, scrolling
+/// captures, clipboard DIB copies, or ONNX OCR model eviction).
+pub fn release_unused_memory() {
+    use windows::Win32::System::Memory::{GetProcessHeap, HEAP_NONE, HeapCompact};
+    use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+
+    unsafe {
+        if let Ok(heap) = GetProcessHeap() {
+            let _ = HeapCompact(heap, HEAP_NONE);
+        }
+        // `(usize::MAX, usize::MAX)` == `(-1, -1)` trims idle pages without capping future growth.
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
 
 pub fn set_process_name(_name: &str) {}
 

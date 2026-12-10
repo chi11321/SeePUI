@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use cpui::{ClipboardImage, CursorIcon, Key, KeyCode, Place, Rect, Style, Ui, t};
+use cpui::{CursorIcon, Key, KeyCode, Place, Rect, Style, Ui, t};
 
 use crate::app::SeePuiApp;
 use crate::state::{ToolbarDragState, pin_window_title};
@@ -478,18 +478,19 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
     }
 
     if should_copy {
-        let clip = app
+        let bmp = app
             .state
             .pins
             .get(&pin_id)
-            .and_then(|p| p.bitmap.as_ref())
-            .and_then(ClipboardImage::from_bitmap);
-        if let Some(clip) = clip {
-            ui.copy_image(clip);
-            if let Some(pin) = app.state.pins.get_mut(&pin_id) {
-                pin.hud_notice = Some((t!("pin-copied").to_string(), Instant::now()));
+            .and_then(|p| p.bitmap.clone());
+        if let Some(bmp) = bmp {
+            if app.copy_bitmap_to_clipboard(ui, &bmp) {
+                if let Some(pin) = app.state.pins.get_mut(&pin_id) {
+                    pin.hud_notice = Some((t!("pin-copied").to_string(), Instant::now()));
+                }
+                app.state.status_message = t!("status-copied-image").to_string();
+                app.schedule_memory_trim();
             }
-            app.state.status_message = t!("status-copied-image").to_string();
         }
     }
 
@@ -497,6 +498,7 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
         seepui_platform::hide_window_by_title(&title);
         app.state.pins.remove(&pin_id);
         seepui_platform::release_unused_memory();
+        app.schedule_memory_trim();
         ui.close_window();
     }
 }

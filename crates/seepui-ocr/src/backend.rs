@@ -37,8 +37,29 @@ pub struct OcrRouter {
 }
 
 impl OcrRouter {
-    /// Drops any in-memory cached ONNX model weights (e.g. when switching backends or after idle timeout).
+    /// Creates an OCR router that runs macOS Apple Vision inside a short-lived isolated helper
+    /// subprocess (`--apple-vision-ocr-worker`) so `Vision.framework`/`Espresso` never pollute the
+    /// main GUI app's permanent RSS.
+    pub fn with_apple_vision_subprocess() -> Self {
+        Self {
+            #[cfg(target_os = "macos")]
+            apple: apple_vision::AppleVisionOcr::new_subprocess(),
+            pure_rust: pure_rust::PureRustOcr::default(),
+            franken: franken_ocr::FrankenOcr::default(),
+        }
+    }
+
+    /// Shuts down the macOS Apple Vision helper subprocess (non-blocking if a request is in-flight).
+    pub fn shutdown_apple_vision_worker(&self) {
+        #[cfg(target_os = "macos")]
+        self.apple.shutdown_worker();
+    }
+
+    /// Drops any in-memory cached ONNX model weights and shuts down the macOS Vision helper
+    /// subprocess (e.g. when switching backends, finishing capture, or after idle timeout).
     pub fn clear_cached_models(&self) {
+        #[cfg(target_os = "macos")]
+        self.apple.shutdown_worker();
         self.pure_rust.clear_cache();
     }
 

@@ -27,21 +27,43 @@ opt-level = 1
 opt-level = 2
 
 [profile.release]
-opt-level = "z"
+opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
 
-# Keep hot pixel-processing crates at full speed while shrinking heavy ML/UI dependencies.
-[profile.release.package.seepui-capture]
-opt-level = 3
+# Keep UI / CPU renderer (`cpui`, `cpui-render`, `seepui-app`) at full `opt-level = 3`
+# for silky-smooth dragging, and only size-optimize giant cold ML/codec dependencies.
+[profile.release.package.tract-core]
+opt-level = "z"
 
-[profile.release.package.seepui-editor]
-opt-level = 3
+[profile.release.package.tract-onnx]
+opt-level = "z"
 
-[profile.release.package.seepui-core]
-opt-level = 3
+[profile.release.package.tract-hir]
+opt-level = "z"
+
+[profile.release.package.tract-nnef]
+opt-level = "z"
+
+[profile.release.package.tract-extra]
+opt-level = "z"
+
+[profile.release.package.tract-transformers]
+opt-level = "z"
+
+[profile.release.package.tract-onnx-opl]
+opt-level = "z"
+
+[profile.release.package.tract-data]
+opt-level = "z"
+
+[profile.release.package.rav1e]
+opt-level = "z"
+
+[profile.release.package.exr]
+opt-level = "z"
 
 [workspace.dependencies]
 # Internal crates

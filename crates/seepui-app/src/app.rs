@@ -1953,11 +1953,6 @@ impl SeePuiApp {
         let capture_hdr = self.state.config.capture_hdr;
         let (raw_windows, captured_monitors): (Vec<WindowTarget>, Vec<_>) =
             std::thread::scope(|scope| {
-                let win_handle = scope.spawn(|| {
-                    seepui_capture::platform::default_capturer()
-                        .list_windows()
-                        .unwrap_or_default()
-                });
                 let mon_handles: Vec<_> = monitors
                     .iter()
                     .map(|mon| {
@@ -1968,7 +1963,15 @@ impl SeePuiApp {
                         })
                     })
                     .collect();
-                let wins = win_handle.join().unwrap_or_default();
+                // Enumerate windows on THIS (UI) thread while the monitor captures run in
+                // parallel. On Windows, `xcap::Window::all()` calls `GetWindowText*` on visible
+                // `WS_EX_TOOLWINDOW` windows before skipping our own process — including winit's
+                // UI-thread event-target window. For a window owned by this process that sends a
+                // synchronous `WM_GETTEXT` to the UI thread, which would deadlock if the UI thread
+                // were blocked joining a worker running this call.
+                let wins = seepui_capture::platform::default_capturer()
+                    .list_windows()
+                    .unwrap_or_default();
                 let imgs = mon_handles
                     .into_iter()
                     .map(|h| {

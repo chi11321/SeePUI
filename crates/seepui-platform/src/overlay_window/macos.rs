@@ -204,6 +204,10 @@ pub fn promote_capture_toolbar_window(title: &str) -> bool {
     true
 }
 
+pub fn sync_capture_toolbar_owner(_toolbar_title: &str, _owner_overlay_title: Option<&str>) -> bool {
+    true
+}
+
 pub fn set_capture_ime_window_level(
     overlay_titles: &[String],
     toolbar_title: Option<&str>,

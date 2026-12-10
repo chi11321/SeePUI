@@ -12,7 +12,7 @@ use seepui_editor::{
 };
 use seepui_ocr::OcrSelection;
 
-use crate::app::SeePuiApp;
+use crate::app::{CAPTURE_TOOLBAR_TITLE, SeePuiApp};
 use crate::icons::LucideIcon;
 use crate::shortcut_ui::shortcut_triggered;
 use crate::state::{
@@ -561,6 +561,7 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
 
     // During live scrolling capture, frozen overlays dismiss immediately so the real desktop is live.
     if is_scrolling {
+        seepui_platform::sync_capture_toolbar_owner(CAPTURE_TOOLBAR_TITLE, None);
         ui.close_window();
         return;
     }
@@ -569,6 +570,7 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
     // screenshot aligns 1:1 with the physical display without vertical squash or offset.
     if let Some(session) = app.state.active_capture.as_mut() {
         let make_key = session.active_monitor_id == monitor_id;
+        let mut just_promoted = false;
         if let Some(mon) = session.monitor_mut(monitor_id) {
             if !mon.overlay_promoted {
                 let b = mon.monitor_bounds;
@@ -582,8 +584,19 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
                     make_key,
                 ) {
                     mon.overlay_promoted = true;
+                    just_promoted = true;
                 }
             }
+        }
+        if just_promoted
+            && session.stage == CaptureStage::Editing
+            && !session.is_scroll_active()
+            && session.toolbar_promoted
+        {
+            seepui_platform::sync_capture_toolbar_owner(
+                CAPTURE_TOOLBAR_TITLE,
+                Some(&capture_overlay_title(session.active_monitor_id)),
+            );
         }
         if session.monitor(monitor_id).is_some_and(|m| m.overlay_promoted) {
             session.mark_first_painted();
@@ -649,6 +662,19 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
                 session.active_monitor_id = monitor_id;
             }
         }
+    }
+
+    if (pointer_pressed || pointer_secondary)
+        && app
+            .state
+            .active_capture
+            .as_ref()
+            .is_some_and(|s| s.stage == CaptureStage::Editing && !s.is_scroll_active())
+    {
+        seepui_platform::sync_capture_toolbar_owner(
+            CAPTURE_TOOLBAR_TITLE,
+            Some(&capture_overlay_title(monitor_id)),
+        );
     }
 
     let (stage, is_active_monitor, canvas_revision, img_w, img_h, is_stitched) = {

@@ -552,6 +552,7 @@ impl SeePuiApp {
     /// live scroll auxiliary window BEFORE CPUI submits a closing blank frame, completely eliminating
     /// 1-frame close flashes on Enter/Esc/Confirm/Close/Pin/Save.
     pub fn hide_all_capture_windows_immediately(&self) {
+        seepui_platform::sync_capture_toolbar_owner(CAPTURE_TOOLBAR_TITLE, None);
         seepui_platform::hide_window_by_title(CAPTURE_TOOLBAR_TITLE);
         seepui_platform::hide_window_by_title(SCROLL_FRAME_TITLE);
         seepui_platform::hide_window_by_title(SCROLL_PREVIEW_TITLE);
@@ -670,6 +671,7 @@ impl SeePuiApp {
             self.finish_capture_session(restore_settings);
             return;
         }
+        seepui_platform::sync_capture_toolbar_owner(CAPTURE_TOOLBAR_TITLE, None);
         seepui_platform::hide_window_by_title(CAPTURE_TOOLBAR_TITLE);
         seepui_platform::hide_window_by_title(SCROLL_FRAME_TITLE);
         seepui_platform::hide_window_by_title(SCROLL_PREVIEW_TITLE);
@@ -987,6 +989,16 @@ impl SeePuiApp {
                     session.toolbar_promoted = false;
                 }
                 seepui_platform::promote_capture_toolbar_window(CAPTURE_TOOLBAR_TITLE);
+                let owner_title = self
+                    .state
+                    .active_capture
+                    .as_ref()
+                    .filter(|s| !s.is_scroll_active())
+                    .map(|s| capture_overlay_title(s.active_monitor_id));
+                seepui_platform::sync_capture_toolbar_owner(
+                    CAPTURE_TOOLBAR_TITLE,
+                    owner_title.as_deref(),
+                );
                 self.wake_now();
                 false
             }
@@ -1559,6 +1571,8 @@ impl SeePuiApp {
         session.text_draft = None;
         session.toolbar_promoted = false;
 
+        // Detach toolbar ownership before hiding/closing overlays so Windows keeps the toolbar alive.
+        seepui_platform::sync_capture_toolbar_owner(CAPTURE_TOOLBAR_TITLE, None);
         // Immediately hide all frozen monitor overlays so entering live scroll has zero close flash.
         for &mon_id in &self.active_overlay_monitors {
             seepui_platform::hide_window_by_title(&capture_overlay_title(mon_id));
@@ -3034,6 +3048,7 @@ impl App for SeePuiApp {
 
         // Ensure ALL monitor overlays, floating toolbar, and scroll auxiliary windows close together when a session ends.
         if std::mem::take(&mut self.pending_close_capture) || self.state.active_capture.is_none() {
+            seepui_platform::sync_capture_toolbar_owner(CAPTURE_TOOLBAR_TITLE, None);
             if app.windows().contains(&capture_toolbar_window()) {
                 app.close_window(capture_toolbar_window());
             }
@@ -3111,6 +3126,8 @@ impl App for SeePuiApp {
                     ls.auto_scroll_down = false;
                 }
 
+                // Detach toolbar ownership before closing overlays so Windows never cascade-destroys toolbar.
+                seepui_platform::sync_capture_toolbar_owner(CAPTURE_TOOLBAR_TITLE, None);
                 // Close frozen monitor overlays immediately so the desktop underneath is live & scrollable.
                 for mon in &session.monitors {
                     let win = capture_overlay_window(mon.monitor_id);
@@ -3252,6 +3269,10 @@ impl App for SeePuiApp {
             {
                 let win = capture_overlay_window(mon_id);
                 if app.windows().contains(&win) {
+                    seepui_platform::sync_capture_toolbar_owner(
+                        CAPTURE_TOOLBAR_TITLE,
+                        Some(&capture_overlay_title(mon_id)),
+                    );
                     app.focus_window(win);
                 }
             }

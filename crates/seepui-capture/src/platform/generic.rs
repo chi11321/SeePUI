@@ -79,6 +79,8 @@ impl ScreenCapturer for GenericCapturer {
 pub struct FastRegionCapturer {
     #[cfg(all(feature = "xcap-backend", target_os = "macos"))]
     macos_cg_rect: Option<objc2_core_foundation::CGRect>,
+    #[cfg(all(feature = "xcap-backend", target_os = "windows"))]
+    windows_abs_rect: Option<(i32, i32, i32, i32)>,
     #[cfg(feature = "xcap-backend")]
     monitor: Option<xcap::Monitor>,
     #[cfg(feature = "xcap-backend")]
@@ -115,9 +117,23 @@ impl FastRegionCapturer {
                 let macos_cg_rect = crate::platform::macos::macos_monitor_subrect_cg(
                     monitor_id, req_x, req_y, req_w, req_h,
                 );
+                #[cfg(target_os = "windows")]
+                let windows_abs_rect = monitor
+                    .x()
+                    .ok()
+                    .zip(monitor.y().ok())
+                    .and_then(|(mx, my)| {
+                        let ax = mx.checked_add(i32::try_from(req_x).ok()?)?;
+                        let ay = my.checked_add(i32::try_from(req_y).ok()?)?;
+                        let aw = i32::try_from(req_w).ok()?;
+                        let ah = i32::try_from(req_h).ok()?;
+                        (aw > 0 && ah > 0).then_some((ax, ay, aw, ah))
+                    });
                 Ok(Self {
                     #[cfg(target_os = "macos")]
                     macos_cg_rect,
+                    #[cfg(target_os = "windows")]
+                    windows_abs_rect,
                     monitor: Some(monitor),
                     req_x,
                     req_y,
@@ -144,6 +160,14 @@ impl FastRegionCapturer {
             if let Some(cg_rect) = self.macos_cg_rect {
                 if let Ok(img) =
                     crate::platform::macos::macos_fast_capture_cg_rect(cg_rect, self.sub_crop)
+                {
+                    return Ok(img);
+                }
+            }
+            #[cfg(target_os = "windows")]
+            if let Some((ax, ay, aw, ah)) = self.windows_abs_rect {
+                if let Ok(img) =
+                    crate::platform::windows_gdi::windows_fast_capture_region(ax, ay, aw, ah)
                 {
                     return Ok(img);
                 }

@@ -10,6 +10,8 @@ pub mod macos_ax;
 #[cfg(target_os = "macos")]
 pub mod macos_hdr;
 #[cfg(target_os = "windows")]
+pub mod windows_gdi;
+#[cfg(target_os = "windows")]
 pub mod windows_uia;
 
 use seepui_core::Rect;

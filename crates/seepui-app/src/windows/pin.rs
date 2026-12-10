@@ -489,6 +489,7 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
                     pin.hud_notice = Some((t!("pin-copied").to_string(), Instant::now()));
                 }
                 app.state.status_message = t!("status-copied-image").to_string();
+                app.schedule_memory_trim();
             }
         }
     }

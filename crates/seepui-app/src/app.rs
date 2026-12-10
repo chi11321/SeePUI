@@ -38,7 +38,7 @@ pub const CAPTURE_TOOLBAR_TITLE: &str = "SeePUI Toolbar";
 pub const SCROLL_FRAME_TITLE: &str = "SeePUI Scroll Frame";
 pub const SCROLL_PREVIEW_TITLE: &str = "SeePUI Scroll Preview";
 const SAVE_DIALOG_ID: &str = "seepui-save-capture";
-const OCR_MODEL_IDLE_EVICT_AFTER: Duration = Duration::from_secs(300);
+const OCR_MODEL_IDLE_EVICT_AFTER: Duration = Duration::from_secs(45);
 
 /// Result of an asynchronous background History thumbnail decode + downscale.
 struct HistoryThumbResult {
@@ -2577,6 +2577,7 @@ impl App for SeePuiApp {
             if self.copy_png_to_clipboard(ui, png, None) {
                 self.state.status_message = t!("status-copied-image").to_string();
             }
+            self.schedule_memory_trim();
         }
         let current = ui.window();
         if current == Window::MAIN {
@@ -2630,7 +2631,7 @@ impl App for SeePuiApp {
             }
         }
 
-        // Release cached local ONNX OCR sessions after prolonged inactivity so idle RSS stays low.
+        // Release cached local ONNX OCR sessions after idle timeout so Windows/Linux RSS stays low.
         if self.pending_ocr_rx.is_none()
             && self
                 .last_ocr_used_at
@@ -2639,6 +2640,7 @@ impl App for SeePuiApp {
             self.ocr_router.clear_cached_models();
             self.last_ocr_used_at = None;
             seepui_platform::release_unused_memory();
+            self.schedule_memory_trim();
         }
 
         // Drain asynchronously decoded History thumbnails without blocking the UI thread.
@@ -2853,6 +2855,9 @@ impl App for SeePuiApp {
             Some(Ok(msg)) => {
                 self.pending_ocr_rx = None;
                 self.last_ocr_used_at = Some(Instant::now());
+                // Ensure `update()` wakes after the idle window even while resident in the tray so
+                // Windows/Linux ONNX weights are actually evicted instead of waiting for user input.
+                self.schedule_wake(OCR_MODEL_IDLE_EVICT_AFTER + Duration::from_secs(1));
                 if let Some(session) = self.state.active_capture.as_mut() {
                     let pending_rect = session.ocr_pending_rect.take();
                     let was_silent = std::mem::replace(&mut session.ocr_silent_pending, false);

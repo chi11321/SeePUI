@@ -13,7 +13,7 @@ path = "src/main.rs"
 [package.metadata.bundle]
 name = "SeePUI"
 identifier = "dev.seepui.app"
-icon = ["assets/brand/app-icon.icns", "assets/brand/app-icon.png"]
+icon = ["crates/seepui-app/assets/brand/app-icon.icns", "crates/seepui-app/assets/brand/app-icon.png"]
 copyright = "Copyright © 2026 ch1ll321"
 category = "Utility"
 short_description = "Cross-platform screenshot, scrolling capture, annotation, OCR, and pin tool."
@@ -21,7 +21,7 @@ long_description = "SeePUI is a lightweight cross-platform desktop screenshot, b
 
 [package.metadata.bundle.osx]
 minimum_system_version = "12.3"
-info_plist_exts = ["Info.plist.ext"]
+info_plist_exts = ["crates/seepui-app/Info.plist.ext"]
 
 [dependencies]
 cpui.workspace = true

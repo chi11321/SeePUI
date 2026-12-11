@@ -368,6 +368,7 @@ pub(crate) fn apply_undo(app: &mut SeePuiApp) {
         }
     }
     if selection_changed {
+        leave_ocr_for_new_selection(app);
         app.maybe_start_silent_ocr();
     }
     app.sync_capture_ime_window_level();
@@ -397,7 +398,21 @@ pub(crate) fn apply_redo(app: &mut SeePuiApp) {
         }
     }
     if selection_changed {
+        leave_ocr_for_new_selection(app);
         app.maybe_start_silent_ocr();
+    }
+}
+
+/// OCR mode shows the text of the area it read; once undo or redo moves the selection away from
+/// it, leave OCR mode as Esc would.
+fn leave_ocr_for_new_selection(app: &mut SeePuiApp) {
+    let stale = app
+        .state
+        .active_capture
+        .as_ref()
+        .is_some_and(|s| s.ocr_mode && s.ocr_result_rect != s.selection_rect);
+    if stale {
+        app.exit_ocr_mode();
     }
 }
 

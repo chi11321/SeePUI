@@ -3,6 +3,7 @@
 
 pub mod autostart;
 pub mod clipboard;
+pub mod file_dialog;
 pub mod hotkey;
 pub mod modifiers;
 pub mod overlay_window;
@@ -10,6 +11,8 @@ pub mod tray;
 
 pub use autostart::{is_autostart_enabled, set_autostart_enabled};
 pub use clipboard::{ClipboardError, ClipboardService};
+#[cfg(target_os = "windows")]
+pub use file_dialog::save_file_dialog_blocking;
 pub use hotkey::{GlobalHotkeyService, HotkeyAction};
 pub use modifiers::{
     LiveModifiers, current_modifiers, current_pressed_shortcut_key, open_directory, open_url,

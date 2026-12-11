@@ -335,38 +335,82 @@ pub(crate) fn handle_capture_shortcuts(app: &mut SeePuiApp, ui: &mut Ui<'_>) -> 
 }
 
 pub(crate) fn apply_undo(app: &mut SeePuiApp) {
+    let mut selection_changed = false;
     if let Some(session) = app.state.active_capture.as_mut() {
+        // The live scroll frame owns the selection, and the stitched result replaces the document.
+        if session.is_scroll_active() {
+            return;
+        }
         if let Some(draft) = session.text_draft.take() {
             commit_text_draft(session, draft);
         }
         let had_baked = has_mosaic_annotation(session);
-        if session.document.undo() {
-            if let Some(sel_id) = session.selected_annotation {
-                if session.document.annotation(sel_id).is_none() {
-                    session.selected_annotation = None;
-                }
-            }
-            if had_baked || has_mosaic_annotation(session) {
-                session.refresh_mosaic_layer();
+        let selection_before = session.selection_rect;
+        if session.document.undo(&mut session.selection_rect) {
+            if session.selection_rect != selection_before {
+                selection_changed = true;
+                after_selection_change(session);
+                snap_toolbar_to_selection(session);
             } else {
-                session.bump_revision();
+                if let Some(sel_id) = session.selected_annotation {
+                    if session.document.annotation(sel_id).is_none() {
+                        session.selected_annotation = None;
+                    }
+                }
+                if had_baked || has_mosaic_annotation(session) {
+                    session.refresh_mosaic_layer();
+                } else {
+                    session.bump_revision();
+                }
+                // A restored tiled watermark may carry an older selection's bounds.
+                sync_tiled_watermark_bounds(session);
             }
         }
+    }
+    if selection_changed {
+        app.maybe_start_silent_ocr();
     }
     app.sync_capture_ime_window_level();
 }
 
 pub(crate) fn apply_redo(app: &mut SeePuiApp) {
+    let mut selection_changed = false;
     if let Some(session) = app.state.active_capture.as_mut() {
+        if session.is_scroll_active() {
+            return;
+        }
         let had_baked = has_mosaic_annotation(session);
-        if session.document.redo() {
-            if had_baked || has_mosaic_annotation(session) {
-                session.refresh_mosaic_layer();
+        let selection_before = session.selection_rect;
+        if session.document.redo(&mut session.selection_rect) {
+            if session.selection_rect != selection_before {
+                selection_changed = true;
+                after_selection_change(session);
+                snap_toolbar_to_selection(session);
             } else {
-                session.bump_revision();
+                if had_baked || has_mosaic_annotation(session) {
+                    session.refresh_mosaic_layer();
+                } else {
+                    session.bump_revision();
+                }
+                sync_tiled_watermark_bounds(session);
             }
         }
     }
+    if selection_changed {
+        app.maybe_start_silent_ocr();
+    }
+}
+
+/// Follow-up work once the selection has settled on a new rect (drag released, undo, redo):
+/// re-fit tiled watermarks, drop OCR results for the old area and repaint the clipped canvas.
+fn after_selection_change(session: &mut CaptureSession) {
+    sync_tiled_watermark_bounds(session);
+    if session.ocr_result_rect != session.selection_rect {
+        session.ocr_result = None;
+        session.ocr_result_rect = None;
+        session.ocr_selection.clear();
+    }
+    session.bump_revision();
 }
 
 /// Ensures at least one tiled watermark annotation exists across `selection_rect` (or the full canvas).
@@ -2295,6 +2339,8 @@ fn handle_canvas_pointer(
             let mut live_mosaic_seg: Option<(Point, Point, f32, u32)> = None;
             let mut selection_changed = false;
             let mut selection_moved_live = false;
+            // Selection rect when the move / resize started, for its single undo entry.
+            let mut selection_drag_origin: Option<CoreRect> = None;
             let mut finish_interaction = false;
             let mut dirty_canvas = false;
 
@@ -2347,6 +2393,7 @@ fn handle_canvas_pointer(
                     }
                     if pointer_released || !pointer_down {
                         selection_changed = session.selection_rect != Some(*orig_rect);
+                        selection_drag_origin = Some(*orig_rect);
                         finish_interaction = true;
                     }
                 }
@@ -2372,6 +2419,7 @@ fn handle_canvas_pointer(
                     }
                     if pointer_released || !pointer_down {
                         selection_changed = session.selection_rect != Some(*orig_rect);
+                        selection_drag_origin = Some(*orig_rect);
                         finish_interaction = true;
                     }
                 }
@@ -2518,12 +2566,11 @@ fn handle_canvas_pointer(
                 snap_toolbar_to_selection(session);
             }
             if selection_changed {
-                sync_tiled_watermark_bounds(session);
-                if session.ocr_result_rect != session.selection_rect {
-                    session.ocr_result = None;
-                    session.ocr_result_rect = None;
-                    session.ocr_selection.clear();
+                if let (Some(before), Some(after)) = (selection_drag_origin, session.selection_rect)
+                {
+                    session.document.record_selection_change(before, after);
                 }
+                after_selection_change(session);
             }
             if let Some(draft) = commit_draft {
                 commit_drawing_draft(session, draft);

@@ -30,15 +30,45 @@ fn main() -> Result<(), cpui::Error> {
     let config = AppConfig::load_or_default(AppConfig::default_path());
     i18n::install(&config.language);
 
-    let open_main_on_startup = std::env::args()
-        .skip(1)
-        .any(|arg| arg == "--show" || arg == "--settings");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let open_main_on_startup = opens_settings_on_launch(&args, config.show_settings_on_launch);
 
     let app = SeePuiApp::new(config, open_main_on_startup);
 
-    // Run resident in the background by default; pass `--show` / `--settings` to open the Settings window immediately.
     let options = Options::new("SeePUI")
         .app_id("dev.seepui.app")
         .icon(icons::render_app_icon_bitmap(64));
     cpui::run_in_background(options, app)
+}
+
+/// Whether this launch opens the Settings window or stays in the tray. `--show` / `--settings`
+/// always open it; a login launch (`--autostart`) always stays in the tray; any other launch
+/// follows the "Show Settings on launch" setting.
+fn opens_settings_on_launch(args: &[String], show_settings_on_launch: bool) -> bool {
+    if args.iter().any(|arg| arg == "--show" || arg == "--settings") {
+        return true;
+    }
+    if args.iter().any(|arg| arg == seepui_platform::AUTOSTART_ARG) {
+        return false;
+    }
+    show_settings_on_launch
+}
+
+#[cfg(test)]
+mod tests {
+    use super::opens_settings_on_launch;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn launch_flags_and_setting_decide_whether_settings_opens() {
+        assert!(!opens_settings_on_launch(&args(&[]), false));
+        assert!(opens_settings_on_launch(&args(&[]), true));
+        assert!(!opens_settings_on_launch(&args(&["--autostart"]), true));
+        assert!(opens_settings_on_launch(&args(&["--show"]), false));
+        assert!(opens_settings_on_launch(&args(&["--settings"]), false));
+        assert!(opens_settings_on_launch(&args(&["--autostart", "--show"]), false));
+    }
 }

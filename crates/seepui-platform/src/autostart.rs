@@ -1,9 +1,13 @@
 //! Cross-platform login autostart management (macOS LaunchAgent, Windows HKCU Run, Linux XDG autostart).
 //!
-//! Always launches the SeePUI executable silently without `--show`, so on system login only the
-//! background screenshot service + status bar / tray icon start without popping up the main window.
+//! Every login entry launches the SeePUI executable with [`AUTOSTART_ARG`], so on system login only
+//! the background screenshot service + status bar / tray icon start, even when the user has asked
+//! for the Settings window on a manual launch.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Argument the login entry passes, telling SeePUI it was started by the OS at login.
+pub const AUTOSTART_ARG: &str = "--autostart";
 
 /// Returns whether SeePUI is currently registered to launch silently at OS login.
 pub fn is_autostart_enabled() -> bool {
@@ -41,11 +45,68 @@ fn current_executable() -> Result<PathBuf, String> {
     std::env::current_exe().map_err(|e| format!("failed to resolve current executable: {e}"))
 }
 
+/// The `HKCU\...\Run` value: the quoted executable path followed by [`AUTOSTART_ARG`].
+#[cfg(any(target_os = "windows", test))]
+fn windows_run_command(exe: &Path) -> String {
+    format!("\"{}\" {AUTOSTART_ARG}", exe.display())
+}
+
+/// The LaunchAgent plist that starts `exe` with [`AUTOSTART_ARG`] at login.
+#[cfg(any(target_os = "macos", test))]
+fn macos_launch_agent_plist(label: &str, exe: &Path) -> String {
+    fn xml_escape(s: &str) -> String {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&apos;")
+    }
+    let exe_escaped = xml_escape(&exe.to_string_lossy());
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>{label}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{exe_escaped}</string>
+        <string>{AUTOSTART_ARG}</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <false/>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+</dict>
+</plist>
+"#
+    )
+}
+
+/// The XDG autostart desktop entry that starts `exe` with [`AUTOSTART_ARG`] at login.
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+fn linux_desktop_entry(exe: &Path) -> String {
+    format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Version=1.0\n\
+         Name=SeePUI\n\
+         Comment=Screenshot, annotation, OCR, and pin service\n\
+         Exec=\"{}\" {AUTOSTART_ARG}\n\
+         Terminal=false\n\
+         X-GNOME-Autostart-enabled=true\n",
+        exe.display()
+    )
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use std::path::PathBuf;
 
-    use super::current_executable;
+    use super::{current_executable, macos_launch_agent_plist};
 
     const LABEL: &str = "dev.seepui.app";
 
@@ -55,14 +116,6 @@ mod macos {
             .join("Library")
             .join("LaunchAgents")
             .join(format!("{LABEL}.plist")))
-    }
-
-    fn xml_escape(s: &str) -> String {
-        s.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-            .replace('"', "&quot;")
-            .replace('\'', "&apos;")
     }
 
     pub fn is_enabled() -> bool {
@@ -80,35 +133,12 @@ mod macos {
         }
 
         let exe = current_executable()?;
-        let exe_escaped = xml_escape(&exe.to_string_lossy());
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("failed to create LaunchAgents directory: {e}"))?;
         }
 
-        // Launch without `--show` so SeePUI starts silently in the menu bar with global hotkeys active.
-        let plist = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>{LABEL}</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>{exe_escaped}</string>
-    </array>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <false/>
-    <key>ProcessType</key>
-    <string>Interactive</string>
-</dict>
-</plist>
-"#
-        );
-
+        let plist = macos_launch_agent_plist(LABEL, &exe);
         std::fs::write(&path, plist)
             .map_err(|e| format!("failed to write LaunchAgent plist: {e}"))?;
         Ok(())
@@ -123,7 +153,7 @@ mod windows_impl {
     };
     use windows::core::PCWSTR;
 
-    use super::current_executable;
+    use super::{current_executable, windows_run_command};
 
     const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
     const VALUE_NAME: &str = "SeePUI";
@@ -179,8 +209,7 @@ mod windows_impl {
         // Resolve the executable before opening the registry key so error paths never leak handles.
         let wide_cmd = if enabled {
             let exe = current_executable()?;
-            // Quoted path without `--show` launches silently in the tray.
-            Some(to_wide(&format!("\"{}\"", exe.display())))
+            Some(to_wide(&windows_run_command(&exe)))
         } else {
             None
         };
@@ -222,7 +251,7 @@ mod windows_impl {
 mod linux {
     use std::path::PathBuf;
 
-    use super::current_executable;
+    use super::{current_executable, linux_desktop_entry};
 
     fn desktop_entry_path() -> Result<PathBuf, String> {
         if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
@@ -257,19 +286,33 @@ mod linux {
                 .map_err(|e| format!("failed to create autostart directory: {e}"))?;
         }
 
-        let content = format!(
-            "[Desktop Entry]\n\
-             Type=Application\n\
-             Version=1.0\n\
-             Name=SeePUI\n\
-             Comment=Screenshot, annotation, OCR, and pin service\n\
-             Exec=\"{}\"\n\
-             Terminal=false\n\
-             X-GNOME-Autostart-enabled=true\n",
-            exe.display()
-        );
+        let content = linux_desktop_entry(&exe);
         std::fs::write(&path, content)
             .map_err(|e| format!("failed to write autostart desktop entry: {e}"))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    #[test]
+    fn every_login_entry_passes_the_autostart_argument() {
+        let exe = Path::new("/Apps/See & PUI/SeePUI");
+
+        assert_eq!(
+            windows_run_command(exe),
+            format!("\"{}\" --autostart", exe.display())
+        );
+
+        let plist = macos_launch_agent_plist("dev.seepui.app", exe);
+        assert!(plist.contains("<string>/Apps/See &amp; PUI/SeePUI</string>"));
+        assert!(plist.contains("<string>--autostart</string>"));
+
+        let entry = linux_desktop_entry(exe);
+        assert!(entry.contains("\nExec=\"/Apps/See & PUI/SeePUI\" --autostart\n"));
     }
 }

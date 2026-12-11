@@ -125,6 +125,12 @@ impl SeePuiApp {
     pub fn new(mut config: AppConfig, open_main_on_startup: bool) -> Self {
         seepui_capture::cleanup_stale_scroll_temp_files();
         config.launch_at_login = seepui_platform::is_autostart_enabled();
+        // Rewrite the login entry so ones written by older versions gain `--autostart` (and a moved
+        // executable is followed). Debug builds leave it alone so `cargo run` never points the
+        // user's login entry at a target/debug binary.
+        if config.launch_at_login && !cfg!(debug_assertions) {
+            let _ = seepui_platform::set_autostart_enabled(true);
+        }
         let (history_action_tx, history_action_rx) = channel();
         Self {
             state: AppState::new(config),

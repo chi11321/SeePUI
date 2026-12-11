@@ -9,7 +9,7 @@ pub mod modifiers;
 pub mod overlay_window;
 pub mod tray;
 
-pub use autostart::{is_autostart_enabled, set_autostart_enabled};
+pub use autostart::{AUTOSTART_ARG, is_autostart_enabled, set_autostart_enabled};
 pub use clipboard::{ClipboardError, ClipboardService};
 #[cfg(target_os = "windows")]
 pub use file_dialog::save_file_dialog_blocking;

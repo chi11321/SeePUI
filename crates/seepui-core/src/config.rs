@@ -88,6 +88,9 @@ pub struct AppConfig {
     pub stay_in_background: bool,
     /// Launch SeePUI silently at OS login (background capture service + tray icon, no main window).
     pub launch_at_login: bool,
+    /// Open the Settings window when SeePUI is started by hand. Login autostart always stays in
+    /// the tray, whatever this says.
+    pub show_settings_on_launch: bool,
     /// Preferred image format when saving screenshots (`png`, `jpeg`, `webp`, `bmp`, `tiff`).
     pub image_format: ScreenshotFormat,
     /// JPEG compression quality (`50..=100`, default `92`) used when `image_format == Jpeg`.
@@ -106,6 +109,7 @@ impl Default for AppConfig {
             language: "system".into(),
             stay_in_background: true,
             launch_at_login: false,
+            show_settings_on_launch: false,
             image_format: ScreenshotFormat::Png,
             jpeg_quality: 92,
             capture_hdr: true,
@@ -366,6 +370,7 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.language = "zh-CN".into();
         cfg.launch_at_login = true;
+        cfg.show_settings_on_launch = true;
         cfg.image_format = ScreenshotFormat::Webp;
         cfg.jpeg_quality = 85;
         cfg.capture_hdr = true;
@@ -396,6 +401,20 @@ mod tests {
         assert!(toml_path.exists());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn show_settings_on_launch_defaults_off_and_old_files_still_load() {
+        assert!(!AppConfig::default().show_settings_on_launch);
+
+        // A config written before the field existed keeps its values and gets the default.
+        let old: AppConfig = toml::from_str(
+            "language = \"zh-CN\"\nstay_in_background = true\nlaunch_at_login = true\n",
+        )
+        .unwrap();
+        assert_eq!(old.language, "zh-CN");
+        assert!(old.launch_at_login);
+        assert!(!old.show_settings_on_launch);
     }
 
     #[test]

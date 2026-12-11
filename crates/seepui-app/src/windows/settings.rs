@@ -453,6 +453,14 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                                 t!("settings-launch-at-login-desc"),
                                                 muted,
                                             );
+
+                                            render_switch_with_desc(
+                                                ui,
+                                                &mut app.state.config.show_settings_on_launch,
+                                                t!("settings-show-on-launch"),
+                                                t!("settings-show-on-launch-desc"),
+                                                muted,
+                                            );
                                         });
 
                                         render_section_header(ui, t!("settings-update-section"));

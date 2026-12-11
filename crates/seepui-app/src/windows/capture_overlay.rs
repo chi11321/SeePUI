@@ -1184,7 +1184,18 @@ fn render_selection_overlays(
     } else {
         y0 + 6.0
     };
-    ui.overlay(Place::At(badge_x.round(), badge_y.round()))
+    selection_badge(
+        ui,
+        badge_x.round(),
+        badge_y.round(),
+        badge_text,
+        border_color,
+    );
+}
+
+/// Draws the dark selection-size badge (e.g. "1280 × 720 · Safari") with its top-left at `(x, y)`.
+fn selection_badge(ui: &mut Ui<'_>, x: f32, y: f32, text: String, border_color: Color) {
+    ui.overlay(Place::At(x, y))
         .style(
             Style::row()
                 .px(8)
@@ -1193,10 +1204,10 @@ fn render_selection_overlays(
                 .bg(Color::hex(0x0f172a).alpha(0.88))
                 .border(1.0, border_color.alpha(0.55)),
         )
-        .text_color(Color::hex(0xf8fafc))
-        .text_size(12)
         .children(|ui| {
-            ui.text(badge_text);
+            // Colour and size go on the Text itself: CPUI overlays drop inherited text styles, so
+            // set on the overlay they fell back to the theme foreground (near-black in light mode).
+            ui.text(text).text_color(Color::hex(0xf8fafc)).text_size(12);
         });
 }
 
@@ -2803,5 +2814,51 @@ fn snap_point(tool: ToolKind, start: Point, current: Point, shift: bool) -> Poin
             Point::new(start.x + side * dx.signum(), start.y + side * dy.signum())
         }
         _ => current,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cpui::{App, Color, Context, Offscreen, Theme, Ui};
+
+    use super::selection_badge;
+
+    struct BadgeApp;
+
+    impl App for BadgeApp {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            selection_badge(
+                ui,
+                4.0,
+                4.0,
+                "1280 × 720".to_string(),
+                Color::hex(0x0f172a),
+            );
+        }
+    }
+
+    /// The badge text must stay light on its dark background even when the system theme is light
+    /// (it used to fall back to the light theme's near-black foreground).
+    #[test]
+    fn selection_badge_text_is_light_in_light_theme() {
+        let mut target = Offscreen::new_transparent(160.0, 40.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(Theme::light());
+        ctx.frame(&mut target, &mut BadgeApp);
+        let snap = target.snapshot();
+        // The darkest colour channel of the whitest pixel: high only for near-white text, and
+        // independent of the snapshot's channel order.
+        let whitest = snap
+            .pixels
+            .iter()
+            .map(|px| {
+                let (a, b, c) = (px & 0xff, (px >> 8) & 0xff, (px >> 16) & 0xff);
+                a.min(b).min(c)
+            })
+            .max()
+            .unwrap_or(0);
+        assert!(
+            whitest > 200,
+            "expected near-white badge text, whitest pixel's darkest channel was {whitest}"
+        );
     }
 }

@@ -642,6 +642,9 @@ pub struct CaptureSession {
     /// Top-left logical screen coordinates of the main toolbar pill (kept stationary on bar toggle/flip).
     pub toolbar_main_origin_tl: Option<(f32, f32)>,
     pub toolbar_extra_top: f32,
+    /// Set once the user drags the toolbar by hand; it then stops following the selection for
+    /// the rest of this capture.
+    pub toolbar_user_moved: bool,
     pub color_picker_open: bool,
     pub color_picker_hex: String,
     pub color_picker_hsv: (f32, f32, f32),
@@ -724,6 +727,7 @@ impl CaptureSession {
             toolbar_secondary_above: false,
             toolbar_main_origin_tl: None,
             toolbar_extra_top: 0.0,
+            toolbar_user_moved: false,
             color_picker_open: false,
             color_picker_hex: "#EF4444".to_owned(),
             color_picker_hsv: (0.0, 0.72, 0.94),
@@ -842,6 +846,7 @@ impl CaptureSession {
             self.toolbar_had_secondary = false;
             self.toolbar_main_origin_tl = None;
             self.toolbar_secondary_above = false;
+            self.toolbar_user_moved = false;
             self.ime_window_level_active = false;
             self.ocr_result = None;
             self.ocr_result_rect = None;
@@ -927,6 +932,7 @@ impl CaptureSession {
         self.toolbar_promoted = false;
         self.toolbar_had_secondary = false;
         self.toolbar_main_origin_tl = None;
+        self.toolbar_user_moved = false;
         self.ime_window_level_active = false;
         self.bump_revision();
     }

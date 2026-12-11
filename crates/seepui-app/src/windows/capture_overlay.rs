@@ -27,7 +27,7 @@ use self::paint::{
 };
 pub use self::toolbar::{
     TOOLBAR_HEIGHT_SINGLE, TOOLBAR_PILL_HEIGHT, TOOLBAR_PILL_WIDTH, TOOLBAR_SECONDARY_HEIGHT,
-    TOOLBAR_WIDTH, TOOLTIP_PAD_TOP, TOOLTIP_PAD_X, render_toolbar,
+    TOOLBAR_WIDTH, TOOLTIP_PAD_TOP, TOOLTIP_PAD_X, render_toolbar, snap_toolbar_to_selection,
 };
 
 /// Base tag for per-monitor custom canvas painting (`CAPTURE_CANVAS_TAG_BASE + mon_idx`).
@@ -2268,6 +2268,7 @@ fn handle_canvas_pointer(
             let mut commit_ann_edit: Option<(AnnotationId, Annotation)> = None;
             let mut live_mosaic_seg: Option<(Point, Point, f32, u32)> = None;
             let mut selection_changed = false;
+            let mut selection_moved_live = false;
             let mut finish_interaction = false;
             let mut dirty_canvas = false;
 
@@ -2315,6 +2316,7 @@ fn handle_canvas_pointer(
                         let moved = CoreRect::new(new_x, new_y, orig_rect.width, orig_rect.height);
                         if session.selection_rect != Some(moved) {
                             session.selection_rect = Some(moved);
+                            selection_moved_live = true;
                         }
                     }
                     if pointer_released || !pointer_down {
@@ -2339,6 +2341,7 @@ fn handle_canvas_pointer(
                         );
                         if session.selection_rect != Some(resized) {
                             session.selection_rect = Some(resized);
+                            selection_moved_live = true;
                         }
                     }
                     if pointer_released || !pointer_down {
@@ -2472,6 +2475,9 @@ fn handle_canvas_pointer(
             }
             if finish_interaction {
                 session.interaction = CanvasInteraction::Idle;
+            }
+            if selection_moved_live {
+                snap_toolbar_to_selection(session);
             }
             if selection_changed {
                 sync_tiled_watermark_bounds(session);

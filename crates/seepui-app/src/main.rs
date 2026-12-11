@@ -11,6 +11,7 @@ mod windows;
 
 use cpui::Options;
 use seepui_core::AppConfig;
+use seepui_platform::InstanceRole;
 
 use crate::app::SeePuiApp;
 
@@ -26,14 +27,27 @@ fn main() -> Result<(), cpui::Error> {
         return Ok(());
     }
 
+    let args: Vec<String> = std::env::args().skip(1).collect();
+
+    // One SeePUI per session: a later launch asks the running one to show Settings and exits. A
+    // login launch that finds SeePUI already running exits quietly.
+    let instance = match seepui_platform::single_instance::acquire() {
+        InstanceRole::Primary(guard) => guard,
+        InstanceRole::Secondary => {
+            if !args.iter().any(|arg| arg == seepui_platform::AUTOSTART_ARG) {
+                seepui_platform::single_instance::notify_primary_show();
+            }
+            return Ok(());
+        }
+    };
+
     seepui_platform::set_process_name("SeePUI");
     let config = AppConfig::load_or_default(AppConfig::default_path());
     i18n::install(&config.language);
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let open_main_on_startup = opens_settings_on_launch(&args, config.show_settings_on_launch);
 
-    let app = SeePuiApp::new(config, open_main_on_startup);
+    let app = SeePuiApp::new(config, open_main_on_startup, instance);
 
     let options = Options::new("SeePUI")
         .app_id("dev.seepui.app")

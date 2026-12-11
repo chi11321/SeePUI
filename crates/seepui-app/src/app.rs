@@ -72,6 +72,10 @@ pub struct SeePuiApp {
     tray_service: Option<DesktopTrayService>,
     tray_rx: Option<Receiver<TrayCommand>>,
     tray_init_attempted: bool,
+    /// This process's single-instance claim; its listener starts on the first `update`.
+    instance_guard: Option<seepui_platform::InstanceGuard>,
+    /// "Show Settings" requests from later launches of SeePUI.
+    instance_rx: Option<Receiver<()>>,
     waker: Option<Waker>,
     open_main_on_startup: bool,
     /// Tracks whether the macOS Dock icon is currently shown (`Regular`) vs hidden (`Accessory`).
@@ -122,7 +126,11 @@ pub struct SeePuiApp {
 }
 
 impl SeePuiApp {
-    pub fn new(mut config: AppConfig, open_main_on_startup: bool) -> Self {
+    pub fn new(
+        mut config: AppConfig,
+        open_main_on_startup: bool,
+        instance_guard: seepui_platform::InstanceGuard,
+    ) -> Self {
         seepui_capture::cleanup_stale_scroll_temp_files();
         config.launch_at_login = seepui_platform::is_autostart_enabled();
         // Rewrite the login entry so ones written by older versions gain `--autostart` (and a moved
@@ -148,6 +156,8 @@ impl SeePuiApp {
             tray_service: None,
             tray_rx: None,
             tray_init_attempted: false,
+            instance_guard: Some(instance_guard),
+            instance_rx: None,
             waker: None,
             open_main_on_startup,
             dock_icon_visible: None,
@@ -2863,6 +2873,19 @@ impl App for SeePuiApp {
             }
         }
 
+        // Listen for later launches of SeePUI asking this instance to show Settings.
+        if self.instance_rx.is_none() {
+            if let Some(guard) = self.instance_guard.as_mut() {
+                let (tx, rx) = channel();
+                let waker = app.waker();
+                guard.listen(move || {
+                    let _ = tx.send(());
+                    waker.wake();
+                });
+                self.instance_rx = Some(rx);
+            }
+        }
+
         // Keep OS global hotkeys synchronized with Settings, and suspend them while recording a new shortcut.
         if let Some(service) = self.hotkey_service.as_mut() {
             if self.state.settings_form.recording_hotkey.is_some() {
@@ -3418,11 +3441,19 @@ impl App for SeePuiApp {
             opened_foreground_window = true;
         }
 
-        let pending_cmds: Vec<TrayCommand> = self
+        let mut pending_cmds: Vec<TrayCommand> = self
             .tray_rx
             .as_ref()
             .map(|rx| rx.try_iter().collect())
             .unwrap_or_default();
+        // A second launch of SeePUI opens Settings here, the same way the tray item does.
+        if self
+            .instance_rx
+            .as_ref()
+            .is_some_and(|rx| rx.try_iter().count() > 0)
+        {
+            pending_cmds.push(TrayCommand::OpenSettings);
+        }
 
         for cmd in pending_cmds {
             match cmd {

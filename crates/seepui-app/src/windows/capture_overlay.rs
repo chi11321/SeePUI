@@ -2015,18 +2015,32 @@ fn handle_canvas_pointer(
             let active_tool = session.document.active_tool;
             let is_freehand_tool = matches!(active_tool, ToolKind::Brush | ToolKind::Highlighter);
             let hit_tol_img = (7.0 / avg_scale).max(4.0);
+            // Drawing and annotation editing stay inside the selection: everything outside it is
+            // cropped away on Copy / Save / Pin, and annotations there are not shown.
+            let selection = session.selection_rect;
+            let inside_selection = |p: Point| selection.is_none_or(|sel| sel.contains(p));
+            let clamp_to_selection = |p: Point| match selection {
+                Some(sel) => Point::new(p.x.max(sel.x).min(sel.right()), p.y.max(sel.y).min(sel.bottom())),
+                None => p,
+            };
 
             // Update hover cursor when idle.
             if matches!(session.interaction, CanvasInteraction::Idle) {
                 if let Some((px, py)) = pointer {
                     let pt_img = to_img((px, py));
+                    let hover_inside = inside_selection(pt_img);
                     if session.ocr_mode {
                         ui.set_cursor(CursorIcon::Text);
-                    } else if let Some(handle) =
-                        selected_annotation_handle_at(session, img_rect, scale_x, scale_y, px, py)
+                    } else if active_tool != ToolKind::Select && !hover_inside {
+                        ui.set_cursor(CursorIcon::Default);
+                    } else if let Some(handle) = selected_annotation_handle_at(
+                        session, img_rect, scale_x, scale_y, px, py,
+                    )
+                    .filter(|_| hover_inside)
                     {
                         ui.set_cursor(cursor_for_annotation_handle(handle));
-                    } else if !is_freehand_tool
+                    } else if hover_inside
+                        && !is_freehand_tool
                         && session
                             .document
                             .hit_test_annotation(pt_img, hit_tol_img)
@@ -2113,8 +2127,10 @@ fn handle_canvas_pointer(
                     return CanvasAction::None;
                 }
 
+                let pressed_inside = inside_selection(pt_img);
+
                 // A. Check control handles of the currently selected annotation first (works in any tool!).
-                if let Some(sel_id) = session.selected_annotation {
+                if let Some(sel_id) = session.selected_annotation.filter(|_| pressed_inside) {
                     if let Some(ann) = session.document.annotation(sel_id).cloned() {
                         if let Some(handle) = hit_test_annotation_handle(
                             &ann, img_rect, scale_x, scale_y, ptr.0, ptr.1,
@@ -2131,7 +2147,11 @@ fn handle_canvas_pointer(
                 }
 
                 // B. Check hitting an existing annotation for secondary editing (move / restyle / re-type text).
-                let hit_ann = session.document.hit_test_annotation(pt_img, hit_tol_img);
+                let hit_ann = if pressed_inside {
+                    session.document.hit_test_annotation(pt_img, hit_tol_img)
+                } else {
+                    None
+                };
                 let allow_grab_hit = match hit_ann {
                     Some(hit_id) => {
                         !is_freehand_tool || session.selected_annotation == Some(hit_id)
@@ -2179,6 +2199,12 @@ fn handle_canvas_pointer(
                 // C. Nothing hit on an existing annotation -> clear selection and perform tool/crop action.
                 if session.selected_annotation.take().is_some() {
                     session.bump_revision();
+                }
+
+                // Drawing tools do nothing outside the selection (crop mode still resizes it from
+                // its handles, which straddle the edge).
+                if active_tool != ToolKind::Select && !pressed_inside {
+                    return CanvasAction::None;
                 }
 
                 if active_tool == ToolKind::Select {
@@ -2425,7 +2451,13 @@ fn handle_canvas_pointer(
                 CanvasInteraction::Drawing(draft) => {
                     ui.set_cursor(CursorIcon::Crosshair);
                     if pointer_down {
-                        let snapped = snap_point(draft.tool, draft.start, pt_img, shift_held);
+                        // Strokes and shapes dragged past the selection stop at its edge.
+                        let snapped = clamp_to_selection(snap_point(
+                            draft.tool,
+                            draft.start,
+                            clamp_to_selection(pt_img),
+                            shift_held,
+                        ));
                         if matches!(draft.tool, ToolKind::Brush | ToolKind::Highlighter) {
                             if draft
                                 .points
@@ -2477,6 +2509,12 @@ fn handle_canvas_pointer(
                 session.interaction = CanvasInteraction::Idle;
             }
             if selection_moved_live {
+                // The canvas clips annotations to the selection, so it must repaint as it moves.
+                if !session.document.annotations().is_empty()
+                    || session.mosaic_baked_image.is_some()
+                {
+                    session.bump_revision();
+                }
                 snap_toolbar_to_selection(session);
             }
             if selection_changed {

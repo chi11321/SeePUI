@@ -154,8 +154,10 @@ pub fn paint_custom(app: &mut SeePuiApp, tag: u32, frame: &mut Frame<'_>, rect: 
     let is_active_editing =
         session.stage == CaptureStage::Editing && session.active_monitor_id == mon.monitor_id;
     let is_stitched = is_active_editing && session.is_stitched_image;
+    // The editing document's unannotated image; the baked Mosaic/Highlighter/Watermark layer is
+    // drawn over it below, clipped to the selection.
     let img: &seepui_core::RgbaImage = if is_active_editing {
-        session.display_image()
+        session.document.base_image()
     } else {
         &mon.image
     };
@@ -170,25 +172,23 @@ pub fn paint_custom(app: &mut SeePuiApp, tag: u32, frame: &mut Frame<'_>, rect: 
         frame.rect(rect, Color::hex(0x141416));
     }
 
-    // 1. Base screenshot + baked Mosaic/Highlighter/Watermark layer (fast 1:1 physical blit when dimensions match).
-    let dpr = frame.scale().max(1.0);
-    let target_w = (img_rect.w * dpr).round().max(1.0) as u32;
-    let target_h = (img_rect.h * dpr).round().max(1.0) as u32;
-    if target_w.abs_diff(img.width()) <= 2 && target_h.abs_diff(img.height()) <= 2 {
-        frame.pixels(
-            (img_rect.x, img_rect.y),
-            img.width(),
-            img.height(),
-            img.as_bytes(),
-            rect,
-        );
-    } else {
-        frame.pixels_scaled(img_rect, img.width(), img.height(), img.as_bytes(), rect);
-    }
+    // 1. Base screenshot (fast 1:1 physical blit when dimensions match).
+    blit_image(frame, img, img_rect, rect);
 
     // Non-active monitors only render their frozen desktop screenshot underneath the scrim.
     if !is_active_editing {
         return;
+    }
+
+    // Annotations only show inside the selection, matching what Copy / Save / Pin export.
+    let sel_clip = session
+        .selection_rect
+        .map(|sel| intersect_rect(map_rect(sel, img_rect, scale_x, scale_y), rect))
+        .unwrap_or(rect);
+
+    // 1b. Baked Mosaic/Highlighter/Watermark layer over the base image, inside the selection only.
+    if let Some(baked) = session.mosaic_baked_image.as_ref() {
+        blit_image(frame, baked, img_rect, sel_clip);
     }
 
     let editing_text_id = session.text_draft.as_ref().and_then(|d| d.editing_id);
@@ -211,25 +211,25 @@ pub fn paint_custom(app: &mut SeePuiApp, tag: u32, frame: &mut Frame<'_>, rect: 
             img_rect,
             scale_x,
             scale_y,
-            rect,
+            sel_clip,
         );
     }
 
     // 3. Live annotation preview while dragging a new shape.
     if let CanvasInteraction::Drawing(draft) = &session.interaction {
-        paint_drawing_draft(frame, draft, img_rect, scale_x, scale_y, rect);
+        paint_drawing_draft(frame, draft, img_rect, scale_x, scale_y, sel_clip);
     }
 
     // 4. Direct on-image text editing (zero popup box — rendered straight on the screenshot with live IME & caret).
     if let Some(draft) = &session.text_draft {
-        paint_text_draft(frame, draft, img_rect, scale_x, scale_y, rect);
+        paint_text_draft(frame, draft, img_rect, scale_x, scale_y, sel_clip);
     }
 
     // 5. Secondary-editing selection outline & draggable handles for the selected annotation.
     if session.text_draft.is_none() && !session.is_scroll_active() && !session.ocr_mode {
         if let Some(sel_id) = session.selected_annotation {
             if let Some(ann) = session.document.annotation(sel_id) {
-                paint_selected_annotation_chrome(frame, ann, img_rect, scale_x, scale_y, rect);
+                paint_selected_annotation_chrome(frame, ann, img_rect, scale_x, scale_y, sel_clip);
             }
         }
     }
@@ -256,6 +256,34 @@ pub fn paint_custom(app: &mut SeePuiApp, tag: u32, frame: &mut Frame<'_>, rect: 
             }
         }
     }
+}
+
+/// Blits `img` into `img_rect`, clipped to `clip`: a 1:1 physical copy when the sizes match the
+/// display's pixel density, otherwise a scaled draw.
+fn blit_image(frame: &mut Frame<'_>, img: &seepui_core::RgbaImage, img_rect: Rect, clip: Rect) {
+    let dpr = frame.scale().max(1.0);
+    let target_w = (img_rect.w * dpr).round().max(1.0) as u32;
+    let target_h = (img_rect.h * dpr).round().max(1.0) as u32;
+    if target_w.abs_diff(img.width()) <= 2 && target_h.abs_diff(img.height()) <= 2 {
+        frame.pixels(
+            (img_rect.x, img_rect.y),
+            img.width(),
+            img.height(),
+            img.as_bytes(),
+            clip,
+        );
+    } else {
+        frame.pixels_scaled(img_rect, img.width(), img.height(), img.as_bytes(), clip);
+    }
+}
+
+/// Overlap of `a` and `b`; zero-sized when they do not overlap.
+fn intersect_rect(a: Rect, b: Rect) -> Rect {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = (a.x + a.w).min(b.x + b.w);
+    let y1 = (a.y + a.h).min(b.y + b.h);
+    Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
 }
 
 fn paint_arrow(

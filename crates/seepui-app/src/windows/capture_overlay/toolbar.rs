@@ -10,7 +10,7 @@ use crate::app::{CAPTURE_TOOLBAR_TITLE, SeePuiApp};
 use crate::state::capture_overlay_title;
 use crate::icons::LucideIcon;
 use crate::shortcut_ui::format_shortcut_hint;
-use crate::state::{CaptureStage, ToolbarDragState};
+use crate::state::{CaptureSession, CaptureStage, ToolbarDragState};
 
 use super::paint::to_cpui_color;
 use super::{
@@ -862,6 +862,38 @@ fn render_secondary_ocr_bar(
     out
 }
 
+/// Moves the floating toolbar back next to the selection after the selection moved, was resized
+/// or was restored by undo/redo, using the same placement as when the toolbar first opened.
+///
+/// Does nothing once the user has dragged the toolbar by hand (`toolbar_user_moved`), before the
+/// toolbar window is shown, or during scroll capture. The secondary bar's above/below side is left
+/// to the toolbar's own render pass, which re-checks it against the new position.
+pub fn snap_toolbar_to_selection(session: &mut CaptureSession) {
+    if session.toolbar_user_moved || !session.toolbar_promoted || session.is_scroll_active() {
+        return;
+    }
+    let (win_w, win_h) = session.toolbar_last_size;
+    let pill_w = (win_w - TOOLTIP_PAD_X * 2.0).max(1.0);
+    let ((main_x, main_y), _) = session.compute_toolbar_initial_layout(
+        pill_w,
+        TOOLBAR_PILL_HEIGHT,
+        TOOLBAR_SECONDARY_HEIGHT,
+    );
+    if session.toolbar_main_origin_tl == Some((main_x, main_y)) {
+        return;
+    }
+    session.toolbar_main_origin_tl = Some((main_x, main_y));
+    let win_x = (main_x - TOOLTIP_PAD_X).round();
+    let win_y = (main_y - session.toolbar_extra_top - TOOLTIP_PAD_TOP).round();
+    seepui_platform::set_window_frame_top_left(
+        CAPTURE_TOOLBAR_TITLE,
+        f64::from(win_x),
+        f64::from(win_y),
+        f64::from(win_w),
+        f64::from(win_h),
+    );
+}
+
 /// Renders the dedicated borderless transparent floating toolbar window (`capture_toolbar_window`).
 ///
 /// - Includes generous transparent top/bottom/side headroom (`TOOLTIP_PAD_*`) so CPUI tooltips
@@ -939,6 +971,8 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                     session.toolbar_drag = None;
                     // Sync main-pill screen origin after drag ends so secondary bar flip uses live position.
                     if drag.moving {
+                        // A hand-placed toolbar stays put instead of following the selection.
+                        session.toolbar_user_moved = true;
                         if let Some((wx, wy, _, _)) =
                             seepui_platform::get_window_frame_top_left(CAPTURE_TOOLBAR_TITLE)
                         {

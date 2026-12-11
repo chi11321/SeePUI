@@ -6,8 +6,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cpui::{
-    App, AppControl, Bitmap, ClipboardImage, FileDialog, FileDialogOutcome, Frame, Options, Rect,
-    Ui, Waker, Window, t,
+    App, AppControl, Bitmap, ClipboardImage, FileDialogOutcome, Frame, Options, Rect, Ui, Waker,
+    Window, t,
 };
 use seepui_capture::{
     CaptureError, FastRegionCapturer, ScreenCapturer, ScrollStitchConfig, ScrollStitchOutcome,
@@ -72,6 +72,10 @@ pub struct SeePuiApp {
     tray_service: Option<DesktopTrayService>,
     tray_rx: Option<Receiver<TrayCommand>>,
     tray_init_attempted: bool,
+    /// This process's single-instance claim; its listener starts on the first `update`.
+    instance_guard: Option<seepui_platform::InstanceGuard>,
+    /// "Show Settings" requests from later launches of SeePUI.
+    instance_rx: Option<Receiver<()>>,
     waker: Option<Waker>,
     open_main_on_startup: bool,
     /// Tracks whether the macOS Dock icon is currently shown (`Regular`) vs hidden (`Accessory`).
@@ -99,6 +103,8 @@ pub struct SeePuiApp {
     pending_save_history_png: Option<Vec<u8>>,
     /// History action type for the pending Save dialog (`Save` vs `Scroll`).
     pending_save_action: HistoryAction,
+    /// Result of the native Save dialog running on a worker thread (Windows), drained by `update()`.
+    save_dialog_rx: Option<Receiver<Option<PathBuf>>>,
     /// Single background worker request queue for asynchronous History thumbnail decoding.
     history_thumb_req_tx: Option<Sender<(u64, u64, PathBuf)>>,
     /// Background worker result queue for asynchronous History thumbnail decoding.
@@ -120,9 +126,19 @@ pub struct SeePuiApp {
 }
 
 impl SeePuiApp {
-    pub fn new(mut config: AppConfig, open_main_on_startup: bool) -> Self {
+    pub fn new(
+        mut config: AppConfig,
+        open_main_on_startup: bool,
+        instance_guard: seepui_platform::InstanceGuard,
+    ) -> Self {
         seepui_capture::cleanup_stale_scroll_temp_files();
         config.launch_at_login = seepui_platform::is_autostart_enabled();
+        // Rewrite the login entry so ones written by older versions gain `--autostart` (and a moved
+        // executable is followed). Debug builds leave it alone so `cargo run` never points the
+        // user's login entry at a target/debug binary.
+        if config.launch_at_login && !cfg!(debug_assertions) {
+            let _ = seepui_platform::set_autostart_enabled(true);
+        }
         let (history_action_tx, history_action_rx) = channel();
         Self {
             state: AppState::new(config),
@@ -140,6 +156,8 @@ impl SeePuiApp {
             tray_service: None,
             tray_rx: None,
             tray_init_attempted: false,
+            instance_guard: Some(instance_guard),
+            instance_rx: None,
             waker: None,
             open_main_on_startup,
             dock_icon_visible: None,
@@ -155,6 +173,7 @@ impl SeePuiApp {
             pending_save_format: ScreenshotFormat::Png,
             pending_save_history_png: None,
             pending_save_action: HistoryAction::Save,
+            save_dialog_rx: None,
             history_thumb_req_tx: None,
             history_thumb_res_rx: None,
             history_thumb_gen: Arc::new(AtomicU64::new(0)),
@@ -847,12 +866,49 @@ impl SeePuiApp {
         self.hide_all_capture_windows_immediately();
         seepui_platform::release_unused_memory();
         let (filter_name, filter_exts) = format.dialog_filter();
+        // CPUI hands its dialog result to a frame of the hidden toolbar, which Windows never
+        // repaints, so on Windows the dialog runs on a worker and `update()` finishes the save.
+        #[cfg(target_os = "windows")]
+        self.spawn_save_dialog(default_screenshot_filename(format), filter_name, filter_exts);
+        #[cfg(not(target_os = "windows"))]
         ui.show_file_dialog(
             SAVE_DIALOG_ID,
-            FileDialog::save_file()
+            cpui::FileDialog::save_file()
                 .file_name(default_screenshot_filename(format))
                 .filter(filter_name, filter_exts),
         );
+    }
+
+    /// Runs the native Save dialog on a named worker thread; the chosen path (or `None` on cancel)
+    /// comes back through `save_dialog_rx` and `update()` hands it to [`Self::complete_pending_save`].
+    #[cfg(target_os = "windows")]
+    fn spawn_save_dialog(
+        &mut self,
+        default_name: String,
+        filter_name: &'static str,
+        filter_exts: &'static [&'static str],
+    ) {
+        let (tx, rx) = channel();
+        let waker = self.waker.clone();
+        let spawned = std::thread::Builder::new()
+            .name("seepui-save-dialog".into())
+            .spawn(move || {
+                let chosen = seepui_platform::save_file_dialog_blocking(
+                    &default_name,
+                    filter_name,
+                    filter_exts,
+                );
+                let _ = tx.send(chosen);
+                if let Some(w) = waker.as_ref() {
+                    w.wake();
+                }
+            });
+        if spawned.is_ok() {
+            self.save_dialog_rx = Some(rx);
+        } else {
+            // No dialog could be shown: restore the capture windows as if it were cancelled.
+            self.complete_pending_save(None);
+        }
     }
 
     /// Flattens, crops, and saves the active screenshot (direct save or native Save dialog).
@@ -953,106 +1009,116 @@ impl SeePuiApp {
     /// Polls CPUI's native Save FileDialog outcome while `pending_save_bytes` is awaiting completion.
     ///
     /// Returns `true` if the toolbar should skip normal rendering this frame (dialog still open or
-    /// save completed and closed the session).
+    /// save completed and closed the session). On Windows the dialog runs on a worker thread
+    /// instead (see [`Self::spawn_save_dialog`]), so CPUI never reports an outcome here.
     pub fn handle_pending_save_dialog(&mut self, ui: &mut Ui<'_>) -> bool {
         match ui.file_dialog_outcome(SAVE_DIALOG_ID) {
-            Some(FileDialogOutcome::Chosen(paths)) => {
-                let bytes = self.pending_save_bytes.take();
-                let history_png = self.pending_save_history_png.take();
-                let (w, h) = self.pending_save_dims;
-                let format = self.pending_save_format;
-                let action = self.pending_save_action;
-                self.clear_pending_save();
-                if let (Some(bytes), Some(raw_path)) = (bytes, paths.first()) {
-                    let target = if raw_path.extension().is_none() {
-                        raw_path.with_extension(format.extension())
-                    } else {
-                        raw_path.clone()
-                    };
-                    match std::fs::write(&target, &bytes) {
-                        Ok(()) => {
-                            self.state.status_message =
-                                t!("status-saved-image", path = target.display().to_string())
-                                    .to_string();
-                            if w > 0 && h > 0 {
-                                let hist_bytes = history_png.as_deref().unwrap_or(&bytes);
-                                self.record_history_png(w, h, hist_bytes, action, Some(target));
-                            }
-                        }
-                        Err(err) => {
-                            self.state.status_message =
-                                t!("status-save-failed", error = err.to_string()).to_string();
-                        }
-                    }
-                }
-                self.finish_capture_session(true);
+            Some(FileDialogOutcome::Chosen(paths)) if !paths.is_empty() => {
+                self.complete_pending_save(paths.first().cloned());
                 ui.close_window();
                 true
             }
             Some(_) => {
-                self.clear_pending_save();
-                seepui_platform::release_unused_memory();
-                // Restore hidden overlays & toolbar cleanly so user annotations/scroll progress stay intact.
-                seepui_platform::activate_app_for_capture();
-                if let Some(session) = self.state.active_capture.as_mut() {
-                    if let Some(ls) = session.live_scroll.as_mut() {
-                        ls.pause_flag.store(false, Ordering::Relaxed);
-                        let r = ls.region_logical;
-                        let outset = windows::scroll_capture::SCROLL_FRAME_OUTSET;
-                        seepui_platform::promote_scroll_frame_window(
-                            SCROLL_FRAME_TITLE,
-                            f64::from(r.x - outset),
-                            f64::from(r.y - outset),
-                            f64::from((r.width + outset * 2.0).max(16.0)),
-                            f64::from((r.height + outset * 2.0).max(16.0)),
-                        );
-                        if ls.show_preview {
-                            let (px, py, pw, ph) =
-                                windows::scroll_capture::compute_preview_window_rect(
-                                    ls.region_logical,
-                                    ls.monitor_bounds,
-                                );
-                            seepui_platform::promote_scroll_auxiliary_window(
-                                SCROLL_PREVIEW_TITLE,
-                                f64::from(px),
-                                f64::from(py),
-                                f64::from(pw),
-                                f64::from(ph),
-                            );
-                        }
-                    } else {
-                        let active_id = session.active_monitor_id;
-                        for mon in &session.monitors {
-                            let b = mon.monitor_bounds;
-                            seepui_platform::promote_capture_overlay_window(
-                                &capture_overlay_title(mon.monitor_id),
-                                f64::from(b.x),
-                                f64::from(b.y),
-                                f64::from(b.width),
-                                f64::from(b.height),
-                                mon.monitor_id == active_id,
-                            );
-                        }
-                        session.ime_window_level_active = false;
-                    }
-                    session.toolbar_promoted = false;
-                }
-                seepui_platform::promote_capture_toolbar_window(CAPTURE_TOOLBAR_TITLE);
-                let owner_title = self
-                    .state
-                    .active_capture
-                    .as_ref()
-                    .filter(|s| !s.is_scroll_active())
-                    .map(|s| capture_overlay_title(s.active_monitor_id));
-                seepui_platform::sync_capture_toolbar_owner(
-                    CAPTURE_TOOLBAR_TITLE,
-                    owner_title.as_deref(),
-                );
-                self.wake_now();
+                self.complete_pending_save(None);
                 false
             }
             None => self.pending_save_bytes.is_some(),
         }
+    }
+
+    /// Finishes a Save whose native dialog has closed. With a `chosen` path, writes the pending
+    /// bytes (adding the format's extension when the name has none), records History and ends the
+    /// capture session, returning `true`. With `None` (cancelled), restores the hidden overlays,
+    /// toolbar and scroll windows so annotations and scroll progress stay intact, returning `false`.
+    fn complete_pending_save(&mut self, chosen: Option<PathBuf>) -> bool {
+        let Some(raw_path) = chosen else {
+            self.clear_pending_save();
+            seepui_platform::release_unused_memory();
+            // Restore hidden overlays & toolbar cleanly so user annotations/scroll progress stay intact.
+            seepui_platform::activate_app_for_capture();
+            if let Some(session) = self.state.active_capture.as_mut() {
+                if let Some(ls) = session.live_scroll.as_mut() {
+                    ls.pause_flag.store(false, Ordering::Relaxed);
+                    let r = ls.region_logical;
+                    let outset = windows::scroll_capture::SCROLL_FRAME_OUTSET;
+                    seepui_platform::promote_scroll_frame_window(
+                        SCROLL_FRAME_TITLE,
+                        f64::from(r.x - outset),
+                        f64::from(r.y - outset),
+                        f64::from((r.width + outset * 2.0).max(16.0)),
+                        f64::from((r.height + outset * 2.0).max(16.0)),
+                    );
+                    if ls.show_preview {
+                        let (px, py, pw, ph) = windows::scroll_capture::compute_preview_window_rect(
+                            ls.region_logical,
+                            ls.monitor_bounds,
+                        );
+                        seepui_platform::promote_scroll_auxiliary_window(
+                            SCROLL_PREVIEW_TITLE,
+                            f64::from(px),
+                            f64::from(py),
+                            f64::from(pw),
+                            f64::from(ph),
+                        );
+                    }
+                } else {
+                    let active_id = session.active_monitor_id;
+                    for mon in &session.monitors {
+                        let b = mon.monitor_bounds;
+                        seepui_platform::promote_capture_overlay_window(
+                            &capture_overlay_title(mon.monitor_id),
+                            f64::from(b.x),
+                            f64::from(b.y),
+                            f64::from(b.width),
+                            f64::from(b.height),
+                            mon.monitor_id == active_id,
+                        );
+                    }
+                    session.ime_window_level_active = false;
+                }
+                session.toolbar_promoted = false;
+            }
+            seepui_platform::promote_capture_toolbar_window(CAPTURE_TOOLBAR_TITLE);
+            let owner_title = self
+                .state
+                .active_capture
+                .as_ref()
+                .filter(|s| !s.is_scroll_active())
+                .map(|s| capture_overlay_title(s.active_monitor_id));
+            seepui_platform::sync_capture_toolbar_owner(CAPTURE_TOOLBAR_TITLE, owner_title.as_deref());
+            self.wake_now();
+            return false;
+        };
+
+        let bytes = self.pending_save_bytes.take();
+        let history_png = self.pending_save_history_png.take();
+        let (w, h) = self.pending_save_dims;
+        let format = self.pending_save_format;
+        let action = self.pending_save_action;
+        self.clear_pending_save();
+        if let Some(bytes) = bytes {
+            let target = if raw_path.extension().is_none() {
+                raw_path.with_extension(format.extension())
+            } else {
+                raw_path
+            };
+            match std::fs::write(&target, &bytes) {
+                Ok(()) => {
+                    self.state.status_message =
+                        t!("status-saved-image", path = target.display().to_string()).to_string();
+                    if w > 0 && h > 0 {
+                        let hist_bytes = history_png.as_deref().unwrap_or(&bytes);
+                        self.record_history_png(w, h, hist_bytes, action, Some(target));
+                    }
+                }
+                Err(err) => {
+                    self.state.status_message =
+                        t!("status-save-failed", error = err.to_string()).to_string();
+                }
+            }
+        }
+        self.finish_capture_session(true);
+        true
     }
 
     /// Starts high-FPS `snapit`-style live scrolling capture:
@@ -2745,6 +2811,25 @@ impl App for SeePuiApp {
             }
         }
 
+        // Finish a Save whose native dialog ran on a worker thread (Windows). A finished save sets
+        // `pending_close_capture`, which closes every capture window further down this pass.
+        let save_outcome = self.save_dialog_rx.as_ref().map(Receiver::try_recv);
+        match save_outcome {
+            Some(Ok(chosen)) => {
+                self.save_dialog_rx = None;
+                if self.pending_save_bytes.is_some() {
+                    self.complete_pending_save(chosen);
+                }
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.save_dialog_rx = None;
+                if self.pending_save_bytes.is_some() {
+                    self.complete_pending_save(None);
+                }
+            }
+            Some(Err(TryRecvError::Empty)) | None => {}
+        }
+
         // Keep macOS overlay/toolbar window levels below IME candidate layer (20) while typing text/watermark.
         self.sync_capture_ime_window_level();
 
@@ -2785,6 +2870,19 @@ impl App for SeePuiApp {
                 Err(err) => {
                     self.state.status_message = t!("status-hotkey-error", error = err).to_string();
                 }
+            }
+        }
+
+        // Listen for later launches of SeePUI asking this instance to show Settings.
+        if self.instance_rx.is_none() {
+            if let Some(guard) = self.instance_guard.as_mut() {
+                let (tx, rx) = channel();
+                let waker = app.waker();
+                guard.listen(move || {
+                    let _ = tx.send(());
+                    waker.wake();
+                });
+                self.instance_rx = Some(rx);
             }
         }
 
@@ -3343,11 +3441,19 @@ impl App for SeePuiApp {
             opened_foreground_window = true;
         }
 
-        let pending_cmds: Vec<TrayCommand> = self
+        let mut pending_cmds: Vec<TrayCommand> = self
             .tray_rx
             .as_ref()
             .map(|rx| rx.try_iter().collect())
             .unwrap_or_default();
+        // A second launch of SeePUI opens Settings here, the same way the tray item does.
+        if self
+            .instance_rx
+            .as_ref()
+            .is_some_and(|rx| rx.try_iter().count() > 0)
+        {
+            pending_cmds.push(TrayCommand::OpenSettings);
+        }
 
         for cmd in pending_cmds {
             match cmd {

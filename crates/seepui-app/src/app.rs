@@ -2189,15 +2189,24 @@ impl SeePuiApp {
         };
 
         let capture_hdr = self.state.config.capture_hdr;
+        // Query per-display HDR capability on the UI/main thread before spawning worker threads
+        // (macOS `NSScreen` EDR headroom must be read on the main thread).
+        let monitor_plans: Vec<(u32, bool)> = monitors
+            .iter()
+            .map(|mon| {
+                let want_hdr =
+                    capture_hdr && seepui_capture::platform::monitor_supports_hdr(mon.id);
+                (mon.id, want_hdr)
+            })
+            .collect();
         let (raw_windows, captured_monitors): (Vec<WindowTarget>, Vec<_>) =
             std::thread::scope(|scope| {
-                let mon_handles: Vec<_> = monitors
+                let mon_handles: Vec<_> = monitor_plans
                     .iter()
-                    .map(|mon| {
-                        let mon_id = mon.id;
+                    .map(|&(mon_id, want_hdr)| {
                         scope.spawn(move || {
                             seepui_capture::platform::default_capturer()
-                                .capture_monitor_with_options(mon_id, capture_hdr)
+                                .capture_monitor_with_options(mon_id, want_hdr)
                         })
                     })
                     .collect();

@@ -1,10 +1,10 @@
 //! Native macOS HDR screenshot capture via ScreenCaptureKit (`SCScreenshotManager`, macOS 15+)
 //! + CoreGraphics (`CGBitmapContext` in Extended Linear ITU-R BT.2020).
 //!
-//! Runtime-safe across all macOS versions: checks `NSScreen` EDR headroom in <0.05ms before ever
-//! invoking ScreenCaptureKit (so SDR desktop captures stay instant), dynamically checks macOS 15
-//! HDR selector availability, inspects `CGImage::content_headroom`, and avoids redundant fallback
-//! re-captures when the captured frame turns out to be SDR.
+//! Runtime-safe across all macOS versions: checks per-display `NSScreen` EDR headroom in <0.05ms
+//! before ever invoking ScreenCaptureKit (so SDR displays stay instant), dynamically checks macOS 15
+//! HDR selector availability, requests `kCGColorSpaceITUR_2100_PQ` so `captureImage` preserves
+//! extended dynamic range, and avoids redundant fallback re-captures when a frame turns out SDR.
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -19,7 +19,8 @@ use objc2_app_kit::NSScreen;
 use objc2_core_foundation::{CFRetained, CGRect, CGSize};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGBitmapInfo, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo,
-    CGImageByteOrderInfo, kCGColorSpaceExtendedLinearITUR_2020, kCGColorSpaceSRGB,
+    CGImageByteOrderInfo, kCGColorSpaceExtendedLinearITUR_2020, kCGColorSpaceITUR_2100_PQ,
+    kCGColorSpaceSRGB,
 };
 use objc2_foundation::{NSArray, NSError};
 use objc2_screen_capture_kit::{
@@ -52,22 +53,24 @@ pub fn try_capture_monitor_hdr(monitor_id: u32) -> Result<Option<RgbaImage>> {
 }
 
 fn try_capture_monitor_hdr_inner(monitor_id: u32) -> Result<Option<RgbaImage>> {
-    // Ultra-fast AppKit EDR pre-check: on macOS, `maximumExtendedDynamicRangeColorComponentValue`
-    // is `1.0` whenever no HDR content is currently composited on screen (even on XDR MacBook Pros),
-    // and rises > 1.0 only while HDR video/photos/content are actually displayed. Skipping ScreenCaptureKit
-    // when EDR is inactive avoids ~200ms+ of IPC/compositor latency on ordinary SDR screenshots.
-    if !any_screen_has_active_edr() {
+    // Ultra-fast AppKit EDR pre-check when called on the main thread: skip ScreenCaptureKit on
+    // SDR-only displays (avoiding ~150ms of IPC/compositor latency). Off the main thread, callers
+    // such as `prepare_capture_session` should pre-check `monitor_supports_hdr(monitor_id)` on the
+    // UI thread before spawning worker threads.
+    if !monitor_supports_hdr(monitor_id) {
         return Ok(None);
     }
 
-    // Runtime check for macOS 14+ SCScreenshotManager and macOS 15+ captureDynamicRange selector.
+    // Runtime check for macOS 14+ SCScreenshotManager and macOS 15+ HDR configuration selectors.
     if AnyClass::get(c"SCScreenshotManager").is_none() {
         return Ok(None);
     }
 
     let config = unsafe { SCStreamConfiguration::new() };
-    let supports_hdr: bool =
-        unsafe { msg_send![&*config, respondsToSelector: sel!(setCaptureDynamicRange:)] };
+    let supports_hdr: bool = unsafe {
+        msg_send![&*config, respondsToSelector: sel!(setCaptureDynamicRange:)]
+            && msg_send![&*config, respondsToSelector: sel!(setColorSpaceName:)]
+    };
     if !supports_hdr {
         return Ok(None);
     }
@@ -147,7 +150,11 @@ fn try_capture_monitor_hdr_inner(monitor_id: u32) -> Result<Option<RgbaImage>> {
         )
     };
 
-    // Configure native Retina physical resolution + HDR Local Display dynamic range.
+    // Configure native Retina physical resolution + canonical HDR dynamic range in ITU-R BT.2100 PQ.
+    // Explicitly setting `kCGColorSpaceITUR_2100_PQ` is critical on macOS 15+: leaving `colorSpaceName`
+    // unset (or using extended linear P3/sRGB) causes `SCScreenshotManager::captureImage` to tag the
+    // returned `CGImage` with a non-extended display ICC profile (`content_headroom == 1.0`) and clamp
+    // pixel values to SDR during `CGContext::draw_image`.
     let logical_w = unsafe { display.width() }.max(1) as usize;
     let logical_h = unsafe { display.height() }.max(1) as usize;
     let scale = display_pixel_scale(monitor_id, logical_w);
@@ -158,9 +165,10 @@ fn try_capture_monitor_hdr_inner(monitor_id: u32) -> Result<Option<RgbaImage>> {
         config.setWidth(phys_w);
         config.setHeight(phys_h);
         config.setShowsCursor(false);
-        config.setCaptureDynamicRange(SCCaptureDynamicRange::HDRLocalDisplay);
-        // FourCC 'RGhA' = kCVPixelFormatType_64RGBAHalf (16-bit half-float RGBA preserving EDR values > 1.0).
+        config.setCaptureDynamicRange(SCCaptureDynamicRange::HDRCanonicalDisplay);
+        // FourCC 'RGhA' = kCVPixelFormatType_64RGBAHalf (16-bit half-float RGBA).
         config.setPixelFormat(u32::from_be_bytes(*b"RGhA"));
+        config.setColorSpaceName(kCGColorSpaceITUR_2100_PQ);
     }
 
     let (img_tx, img_rx) = mpsc::sync_channel::<std::result::Result<SendCgImage, String>>(1);
@@ -246,35 +254,58 @@ fn try_capture_monitor_hdr_inner(monitor_id: u32) -> Result<Option<RgbaImage>> {
     // Check if the frame actually contains any super-white HDR luminance (> 1.02) or if the display
     // simply had EDR enabled without HDR pixels on screen.
     let mut peak = 0.0_f32;
-    for chunk in linear_rgba.chunks_exact(16) {
-        // Sample every 4th pixel for an ultra-fast peak scan (<1ms on 4K).
+    for chunk in linear_rgba.chunks_exact(4) {
         peak = peak.max(chunk[0]).max(chunk[1]).max(chunk[2]);
     }
     if peak <= 1.02 {
         let img = HdrImage::sdr_from_linear_rec2020_f32(width, height, &linear_rgba, true)?;
         return Ok(Some(img));
     }
-    let detected_headroom = headroom.max(peak);
+    // Use the actual measured frame peak for SDR canvas tone-mapping rather than the fixed PQ
+    // container headroom (~4.93x), while the 16-bit PQ PNG itself encodes absolute BT.2408 luminance.
+    let detected_headroom = peak.clamp(1.0, 16.0);
 
     let img =
         HdrImage::from_linear_rec2020_f32(width, height, &linear_rgba, detected_headroom, true)?;
     Ok(Some(img))
 }
 
-/// Returns `true` when at least one connected macOS screen currently has active EDR headroom > 1.01.
-/// Off the main thread, returns `true` conservatively so background callers can still probe SCKit.
-fn any_screen_has_active_edr() -> bool {
+fn screen_display_id(screen: &NSScreen) -> Option<u32> {
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::NSString;
+
+    let dict: *mut AnyObject = unsafe { msg_send![screen, deviceDescription] };
+    if dict.is_null() {
+        return None;
+    }
+    let key = NSString::from_str("NSScreenNumber");
+    let num: *mut AnyObject = unsafe { msg_send![dict, objectForKey: &*key] };
+    if num.is_null() {
+        return None;
+    }
+    let id: u32 = unsafe { msg_send![num, unsignedIntValue] };
+    Some(id)
+}
+
+/// Returns `true` when `monitor_id` supports HDR (potential or active EDR headroom > 1.01).
+///
+/// Inspects `NSScreen` directly when called on the macOS main thread. Off the main thread, returns
+/// `true` conservatively so background callers can still probe ScreenCaptureKit.
+pub fn monitor_supports_hdr(monitor_id: u32) -> bool {
     let Some(mtm) = MainThreadMarker::new() else {
         return true;
     };
-    let screens = NSScreen::screens(mtm);
-    for i in 0..screens.count() {
-        let screen = screens.objectAtIndex(i);
-        if screen.maximumExtendedDynamicRangeColorComponentValue() > 1.01 {
-            return true;
+    autoreleasepool(|_| {
+        let screens = NSScreen::screens(mtm);
+        for i in 0..screens.count() {
+            let screen = screens.objectAtIndex(i);
+            if screen_display_id(&screen) == Some(monitor_id) {
+                return screen.maximumPotentialExtendedDynamicRangeColorComponentValue() > 1.01
+                    || screen.maximumExtendedDynamicRangeColorComponentValue() > 1.01;
+            }
         }
-    }
-    false
+        false
+    })
 }
 
 /// Fast hardware-accelerated ColorSync conversion from `CGImage` directly into 8-bit sRGB RGBA.
@@ -321,15 +352,23 @@ fn cg_image_to_sdr_rgba(cg_image: &CGImage, width: u32, height: u32) -> Result<R
 fn display_pixel_scale(monitor_id: u32, logical_w: usize) -> f64 {
     if let Some(mtm) = MainThreadMarker::new() {
         let screens = NSScreen::screens(mtm);
+        let mut fallback_by_width = None;
         for i in 0..screens.count() {
             let screen = screens.objectAtIndex(i);
-            let frame = screen.frame();
-            if (frame.size.width.round() as usize) == logical_w {
-                let factor = screen.backingScaleFactor();
-                if factor >= 1.0 {
-                    return factor;
-                }
+            let factor = screen.backingScaleFactor();
+            if factor < 1.0 {
+                continue;
             }
+            if screen_display_id(&screen) == Some(monitor_id) {
+                return factor;
+            }
+            let frame = screen.frame();
+            if fallback_by_width.is_none() && (frame.size.width.round() as usize) == logical_w {
+                fallback_by_width = Some(factor);
+            }
+        }
+        if let Some(factor) = fallback_by_width {
+            return factor;
         }
     }
     #[cfg(feature = "xcap-backend")]

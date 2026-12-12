@@ -43,6 +43,22 @@ pub fn request_screen_capture_permission() -> bool {
     }
 }
 
+/// Returns whether `monitor_id` supports HDR capture on the current OS/display.
+///
+/// On macOS this inspects the display's `NSScreen` EDR capability when called on the main thread
+/// so SDR-only monitors skip ScreenCaptureKit overhead.
+pub fn monitor_supports_hdr(monitor_id: u32) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos_hdr::monitor_supports_hdr(monitor_id)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = monitor_id;
+        false
+    }
+}
+
 /// Returns whether the current process holds OS Accessibility / UI Automation capability for
 /// webpage HTML tag & UI element smart selection.
 ///

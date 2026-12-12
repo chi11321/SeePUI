@@ -1,10 +1,21 @@
 //! Native macOS HDR screenshot capture via ScreenCaptureKit (`SCScreenshotManager`, macOS 15+)
 //! + CoreGraphics (`CGBitmapContext` in Extended Linear ITU-R BT.2020).
 //!
-//! Runtime-safe across all macOS versions: checks per-display `NSScreen` EDR headroom in <0.05ms
+//! Runtime-safe across all macOS versions: checks per-display `NSScreen` EDR capability in <0.05ms
 //! before ever invoking ScreenCaptureKit (so SDR displays stay instant), dynamically checks macOS 15
-//! HDR selector availability, requests `kCGColorSpaceITUR_2100_PQ` so `captureImage` preserves
-//! extended dynamic range, and avoids redundant fallback re-captures when a frame turns out SDR.
+//! HDR selector availability, configures the capture exactly like Apple's
+//! `SCStreamConfigurationPresetCaptureHDRScreenshotCanonicalDisplay` (`RGhA` + Extended Display P3)
+//! so `captureImage` preserves extended dynamic range without darkening SDR white, and avoids
+//! redundant fallback re-captures when a frame turns out SDR.
+//!
+//! Note that requesting an HDR dynamic range while the display is not currently in EDR mode makes
+//! the window compositor enter EDR globally, which visibly changes the brightness/contrast of the
+//! whole screen on non-XDR panels. We therefore only take the HDR path when a display reports
+//! actual reference rendering capability (a nonzero
+//! `maximumReferenceExtendedDynamicRangeColorComponentValue`) or already active EDR headroom
+//! (a `maximumExtendedDynamicRangeColorComponentValue` above 1.01). Plain SDR LCDs report a
+//! *potential* EDR of `2.0` on Apple Silicon even though they can never render super-white content,
+//! so that value alone must not enable HDR capture.
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -14,18 +25,18 @@ use std::time::Duration;
 use block2::RcBlock;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyClass;
-use objc2::{AnyThread, MainThreadMarker, msg_send, sel};
+use objc2::{AnyThread, ClassType, MainThreadMarker, msg_send, sel};
 use objc2_app_kit::NSScreen;
 use objc2_core_foundation::{CFRetained, CGRect, CGSize};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGBitmapInfo, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo,
-    CGImageByteOrderInfo, kCGColorSpaceExtendedLinearITUR_2020, kCGColorSpaceITUR_2100_PQ,
+    CGImageByteOrderInfo, kCGColorSpaceExtendedDisplayP3, kCGColorSpaceExtendedLinearITUR_2020,
     kCGColorSpaceSRGB,
 };
 use objc2_foundation::{NSArray, NSError};
 use objc2_screen_capture_kit::{
     SCCaptureDynamicRange, SCContentFilter, SCDisplay, SCScreenshotManager, SCShareableContent,
-    SCStreamConfiguration, SCWindow,
+    SCStreamConfiguration, SCStreamConfigurationPreset, SCWindow,
 };
 use seepui_core::{HdrImage, RgbaImage};
 
@@ -66,14 +77,34 @@ fn try_capture_monitor_hdr_inner(monitor_id: u32) -> Result<Option<RgbaImage>> {
         return Ok(None);
     }
 
-    let config = unsafe { SCStreamConfiguration::new() };
+    let probe_config = unsafe { SCStreamConfiguration::new() };
     let supports_hdr: bool = unsafe {
-        msg_send![&*config, respondsToSelector: sel!(setCaptureDynamicRange:)]
-            && msg_send![&*config, respondsToSelector: sel!(setColorSpaceName:)]
+        msg_send![&*probe_config, respondsToSelector: sel!(setCaptureDynamicRange:)]
+            && msg_send![&*probe_config, respondsToSelector: sel!(setColorSpaceName:)]
     };
     if !supports_hdr {
         return Ok(None);
     }
+
+    // Mirror Apple's `SCStreamConfigurationPresetCaptureHDRScreenshotCanonicalDisplay` exactly:
+    // `SCCaptureDynamicRangeHDRCanonicalDisplay` + `RGhA` (16-bit half-float) +
+    // `kCGColorSpaceExtendedDisplayP3`. Using `kCGColorSpaceITUR_2100_PQ` here (as the previous
+    // implementation did) tags SDR desktop pixels with a PQ transfer curve, so the subsequent
+    // `ExtendedLinearITUR_2020` conversion collapses SDR white to ~0.04 and exports a near-black PNG.
+    // The preset factory only exists on macOS 15+, so fall back to an equivalent manual config.
+    let config = unsafe {
+        if SCStreamConfiguration::class().responds_to(sel!(streamConfigurationWithPreset:)) {
+            SCStreamConfiguration::streamConfigurationWithPreset(
+                SCStreamConfigurationPreset::CaptureHDRScreenshotCanonicalDisplay,
+            )
+        } else {
+            probe_config.setCaptureDynamicRange(SCCaptureDynamicRange::HDRCanonicalDisplay);
+            // FourCC 'RGhA' = kCVPixelFormatType_64RGBAHalf (16-bit half-float RGBA).
+            probe_config.setPixelFormat(u32::from_be_bytes(*b"RGhA"));
+            probe_config.setColorSpaceName(kCGColorSpaceExtendedDisplayP3);
+            probe_config
+        }
+    };
 
     // Fetch SCShareableContent asynchronously with a bounded timeout so we never hang the UI.
     let (sc_tx, sc_rx) = mpsc::sync_channel::<std::result::Result<SendShareableContent, String>>(1);
@@ -150,11 +181,8 @@ fn try_capture_monitor_hdr_inner(monitor_id: u32) -> Result<Option<RgbaImage>> {
         )
     };
 
-    // Configure native Retina physical resolution + canonical HDR dynamic range in ITU-R BT.2100 PQ.
-    // Explicitly setting `kCGColorSpaceITUR_2100_PQ` is critical on macOS 15+: leaving `colorSpaceName`
-    // unset (or using extended linear P3/sRGB) causes `SCScreenshotManager::captureImage` to tag the
-    // returned `CGImage` with a non-extended display ICC profile (`content_headroom == 1.0`) and clamp
-    // pixel values to SDR during `CGContext::draw_image`.
+    // Configure native Retina physical resolution; dynamic range / pixel format / color space come
+    // from Apple's HDR screenshot preset (see above) so `captureImage` preserves EDR values > 1.0.
     let logical_w = unsafe { display.width() }.max(1) as usize;
     let logical_h = unsafe { display.height() }.max(1) as usize;
     let scale = display_pixel_scale(monitor_id, logical_w);
@@ -165,10 +193,6 @@ fn try_capture_monitor_hdr_inner(monitor_id: u32) -> Result<Option<RgbaImage>> {
         config.setWidth(phys_w);
         config.setHeight(phys_h);
         config.setShowsCursor(false);
-        config.setCaptureDynamicRange(SCCaptureDynamicRange::HDRCanonicalDisplay);
-        // FourCC 'RGhA' = kCVPixelFormatType_64RGBAHalf (16-bit half-float RGBA).
-        config.setPixelFormat(u32::from_be_bytes(*b"RGhA"));
-        config.setColorSpaceName(kCGColorSpaceITUR_2100_PQ);
     }
 
     let (img_tx, img_rx) = mpsc::sync_channel::<std::result::Result<SendCgImage, String>>(1);
@@ -287,7 +311,24 @@ fn screen_display_id(screen: &NSScreen) -> Option<u32> {
     Some(id)
 }
 
-/// Returns `true` when `monitor_id` supports HDR (potential or active EDR headroom > 1.01).
+/// Decides whether a display's EDR capabilities justify HDR capture, given its
+/// `(maximumExtended, maximumPotential, maximumReference)` extended-dynamic-range values.
+///
+/// Only *reference* rendering capability or *already active* EDR headroom qualifies. The potential
+/// value is ignored on purpose: Apple Silicon Macs report `2.0` for plain SDR LCD panels, so trusting
+/// it would send every screenshot through the HDR path and force global EDR compositing.
+fn edr_capability_is_hdr(max_edr: f64, max_reference_edr: f64) -> bool {
+    max_reference_edr > 0.0 || max_edr > 1.01
+}
+
+/// Returns `true` when `monitor_id` can actually render extended-range content, i.e. it is an
+/// XDR/reference panel (`maximumReferenceExtendedDynamicRangeColorComponentValue > 0.0`) or its EDR
+/// headroom is already active (`maximumExtendedDynamicRangeColorComponentValue > 1.01`).
+///
+/// `maximumPotentialExtendedDynamicRangeColorComponentValue` is deliberately *not* considered: every
+/// Apple Silicon Mac reports a potential EDR of `2.0` even for a plain SDR LCD (`Color LCD`, no
+/// reference EDR), which would route every screenshot through ScreenCaptureKit HDR capture and force
+/// the window compositor into global EDR mode (visible brightness/contrast shifts plus dim exports).
 ///
 /// Inspects `NSScreen` directly when called on the macOS main thread. Off the main thread, returns
 /// `true` conservatively so background callers can still probe ScreenCaptureKit.
@@ -300,8 +341,10 @@ pub fn monitor_supports_hdr(monitor_id: u32) -> bool {
         for i in 0..screens.count() {
             let screen = screens.objectAtIndex(i);
             if screen_display_id(&screen) == Some(monitor_id) {
-                return screen.maximumPotentialExtendedDynamicRangeColorComponentValue() > 1.01
-                    || screen.maximumExtendedDynamicRangeColorComponentValue() > 1.01;
+                return edr_capability_is_hdr(
+                    f64::from(screen.maximumExtendedDynamicRangeColorComponentValue()),
+                    f64::from(screen.maximumReferenceExtendedDynamicRangeColorComponentValue()),
+                );
             }
         }
         false
@@ -385,4 +428,29 @@ fn display_pixel_scale(monitor_id: u32, logical_w: usize) -> f64 {
     }
     let _ = monitor_id;
     2.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::edr_capability_is_hdr;
+
+    #[test]
+    fn plain_apple_silicon_sdr_lcd_is_not_hdr() {
+        // Built-in non-XDR Retina LCD reporting `maxEDR = 1.0`, `maxPotentialEDR = 2.0`,
+        // `maxReferenceEDR = 0.0`. The potential value must not enable HDR capture.
+        assert!(!edr_capability_is_hdr(1.0, 0.0));
+    }
+
+    #[test]
+    fn xdr_reference_panel_is_hdr() {
+        // XDR displays expose a nonzero reference EDR even when no HDR content is on screen.
+        assert!(edr_capability_is_hdr(1.0, 1.6));
+        assert!(edr_capability_is_hdr(1.0, 0.4));
+    }
+
+    #[test]
+    fn already_active_edr_is_hdr() {
+        // HDR content is currently composited, so headroom is already > 1.01.
+        assert!(edr_capability_is_hdr(1.8, 0.0));
+    }
 }

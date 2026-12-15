@@ -4,6 +4,7 @@ app-subtitle = 截图、标注、OCR与钉住
 # 系统菜单与状态栏托盘
 menu-capture = 开始截图
 menu-pin-clipboard = 钉住剪贴板
+menu-code-image = 剪贴板生成代码图片
 menu-settings = 设置…
 menu-about = 关于SeePUI
 menu-quit = 退出SeePUI
@@ -128,6 +129,7 @@ settings-pick-dir = 选择
 
 settings-hotkey-capture = 截图
 settings-hotkey-pin = 钉住剪贴板
+settings-hotkey-code-image = 剪贴板生成代码图片
 
 settings-ocr-backend = 识别引擎
 settings-ocr-backend-auto = 自动
@@ -211,3 +213,38 @@ settings-toolbar-placeholder-enable = 将工具拖动到此处以启用
 settings-toolbar-placeholder-disable = 将工具拖动到此处以禁用
 settings-toolbar-icon-size = 图标大小
 settings-toolbar-drop-remove = 拖到此处移除
+# Code Image
+code-image-language-title = 选择语言
+code-image-language-desc = 未能自动识别代码语言，请手动选择后生成代码图片。
+code-image-language-field = 语言
+code-image-language-confirm = 生成图片
+code-image-clipboard-empty = 剪贴板中没有可转换的文本
+code-image-failed = 生成代码图片失败：{ $error }
+status-code-image-created = 代码图片：{ $language }
+
+# Code Image settings tab
+settings-tab-code-image = 代码图片
+settings-code-image-font-section = 字体与排版
+settings-code-image-font = 字体
+settings-code-image-font-default = 系统等宽字体
+settings-code-image-line-numbers = 行号
+settings-code-image-line-numbers-desc = 在代码旁显示行号栏
+settings-code-image-theme-section = 配色主题
+settings-code-image-theme = 主题
+settings-code-image-colors-section = 自定义颜色
+settings-code-image-colors-desc = 保持某个颜色不变即继承当前主题的颜色
+settings-code-image-colors-reset = 重置颜色
+settings-code-image-color-background = 背景
+settings-code-image-color-title-bar = 标题栏
+settings-code-image-color-text = 文本
+settings-code-image-color-keyword = 关键字
+settings-code-image-color-type = 类型
+settings-code-image-color-constant = 常量
+settings-code-image-color-string = 字符串
+settings-code-image-color-number = 数字
+settings-code-image-color-comment = 注释
+settings-code-image-color-function = 函数
+settings-code-image-color-property = 属性
+settings-code-image-color-operator = 运算符
+settings-code-image-color-attribute = 特性 / 注解
+settings-code-image-reset = 重置代码图片设置

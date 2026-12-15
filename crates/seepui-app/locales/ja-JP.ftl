@@ -4,6 +4,7 @@ app-subtitle = スクリーンショット、注釈、OCR、ピン留め
 # システムメニューとトレイ
 menu-capture = キャプチャ開始
 menu-pin-clipboard = クリップボードをピン留め
+menu-code-image = クリップボードからコード画像
 menu-settings = 設定…
 menu-about = SeePUIについて
 menu-quit = SeePUIを終了
@@ -128,6 +129,7 @@ settings-pick-dir = 選択
 
 settings-hotkey-capture = キャプチャ
 settings-hotkey-pin = クリップボードをピン留め
+settings-hotkey-code-image = クリップボードからコード画像
 
 settings-ocr-backend = 認識エンジン
 settings-ocr-backend-auto = 自動
@@ -211,3 +213,38 @@ settings-toolbar-placeholder-enable = ここにツールをドラッグして有
 settings-toolbar-placeholder-disable = ここにツールをドラッグして無効化
 settings-toolbar-icon-size = アイコンサイズ
 settings-toolbar-drop-remove = ここへドラッグして削除
+# Code Image
+code-image-language-title = 言語を選択
+code-image-language-desc = 言語を自動判別できませんでした。言語を選択してコード画像を生成してください。
+code-image-language-field = 言語
+code-image-language-confirm = 画像を生成
+code-image-clipboard-empty = クリップボードに変換できるテキストがありません
+code-image-failed = コード画像の生成に失敗しました：{ $error }
+status-code-image-created = コード画像：{ $language }
+
+# Code Image settings tab
+settings-tab-code-image = コード画像
+settings-code-image-font-section = フォントとレイアウト
+settings-code-image-font = フォント
+settings-code-image-font-default = システム等幅フォント
+settings-code-image-line-numbers = 行番号
+settings-code-image-line-numbers-desc = コードの横に行番号を表示する
+settings-code-image-theme-section = 配色テーマ
+settings-code-image-theme = テーマ
+settings-code-image-colors-section = カスタムカラー
+settings-code-image-colors-desc = 変更しない色はテーマの色を継承します
+settings-code-image-colors-reset = 色をリセット
+settings-code-image-color-background = 背景
+settings-code-image-color-title-bar = タイトルバー
+settings-code-image-color-text = テキスト
+settings-code-image-color-keyword = キーワード
+settings-code-image-color-type = 型
+settings-code-image-color-constant = 定数
+settings-code-image-color-string = 文字列
+settings-code-image-color-number = 数値
+settings-code-image-color-comment = コメント
+settings-code-image-color-function = 関数
+settings-code-image-color-property = プロパティ
+settings-code-image-color-operator = 演算子
+settings-code-image-color-attribute = 属性 / アノテーション
+settings-code-image-reset = コード画像設定をリセット

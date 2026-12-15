@@ -52,6 +52,28 @@ pub fn about_window() -> Window {
     Window::named("about")
 }
 
+/// Language picker dialog shown when clipboard code language auto-detection fails.
+pub fn code_image_language_window() -> Window {
+    Window::named("code-image-language")
+}
+
+/// Pending clipboard snippet awaiting a manual language choice in the picker window.
+pub struct PendingCodeImage {
+    /// Raw clipboard text captured when the hotkey fired.
+    pub source: String,
+    /// Language currently highlighted in the picker.
+    pub language: seepui_codeimage::Language,
+}
+
+impl PendingCodeImage {
+    pub fn new(source: String) -> Self {
+        Self {
+            source,
+            language: seepui_codeimage::Language::Rust,
+        }
+    }
+}
+
 /// Progress of the manual "Check for updates" action shown in Settings → General.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum UpdateStatus {
@@ -74,6 +96,7 @@ pub enum SettingsTab {
     General,
     Hotkeys,
     Toolbar,
+    CodeImage,
     Ocr,
 }
 
@@ -81,6 +104,7 @@ pub enum SettingsTab {
 pub enum HotkeyField {
     Capture,
     Pin,
+    CodeImage,
     ToolRect,
     ToolLine,
     ToolEllipse,
@@ -1080,6 +1104,7 @@ pub struct AppState {
     pub settings_form: SettingsFormState,
     pub active_capture: Option<CaptureSession>,
     pub pins: BTreeMap<u64, PinWindowState>,
+    pub pending_code_image: Option<PendingCodeImage>,
     pub next_pin_id: u64,
     pub history_dir: PathBuf,
     pub history: HistoryStore,
@@ -1100,6 +1125,7 @@ impl AppState {
             settings_form,
             active_capture: None,
             pins: BTreeMap::new(),
+            pending_code_image: None,
             next_pin_id: 1,
             history_dir,
             history,

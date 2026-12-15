@@ -4,6 +4,7 @@ app-subtitle = Cattura schermo, annotazioni, OCR e fissaggio
 # Menu di sistema e barra di stato
 menu-capture = Cattura
 menu-pin-clipboard = Fissa appunti
+menu-code-image = Immagine di codice dagli appunti
 menu-settings = Impostazioni…
 menu-about = Informazioni su SeePUI
 menu-quit = Esci da SeePUI
@@ -128,6 +129,7 @@ settings-pick-dir = Sfoglia
 
 settings-hotkey-capture = Cattura
 settings-hotkey-pin = Fissa appunti
+settings-hotkey-code-image = Immagine di codice dagli appunti
 
 settings-ocr-backend = Motore
 settings-ocr-backend-auto = Automatico
@@ -211,3 +213,38 @@ settings-toolbar-placeholder-enable = Trascina gli strumenti qui per attivare
 settings-toolbar-placeholder-disable = Trascina gli strumenti qui per disattivare
 settings-toolbar-icon-size = Dimensione icona
 settings-toolbar-drop-remove = Trascina qui per rimuovere
+# Code Image
+code-image-language-title = Scegli linguaggio
+code-image-language-desc = Impossibile rilevare automaticamente il linguaggio. Scegline uno per generare l'immagine di codice.
+code-image-language-field = Linguaggio
+code-image-language-confirm = Crea immagine
+code-image-clipboard-empty = Gli appunti non contengono testo da convertire
+code-image-failed = Creazione immagine di codice non riuscita: { $error }
+status-code-image-created = Immagine di codice: { $language }
+
+# Code Image settings tab
+settings-tab-code-image = Immagine di codice
+settings-code-image-font-section = Tipografia e layout
+settings-code-image-font = Carattere
+settings-code-image-font-default = Monospace di sistema
+settings-code-image-line-numbers = Numeri di riga
+settings-code-image-line-numbers-desc = Mostra una colonna di numeri accanto al codice
+settings-code-image-theme-section = Tema colori
+settings-code-image-theme = Tema
+settings-code-image-colors-section = Colori personalizzati
+settings-code-image-colors-desc = Un colore non modificato eredita quello del tema
+settings-code-image-colors-reset = Reimposta colori
+settings-code-image-color-background = Sfondo
+settings-code-image-color-title-bar = Barra del titolo
+settings-code-image-color-text = Testo
+settings-code-image-color-keyword = Parola chiave
+settings-code-image-color-type = Tipo
+settings-code-image-color-constant = Costante
+settings-code-image-color-string = Stringa
+settings-code-image-color-number = Numero
+settings-code-image-color-comment = Commento
+settings-code-image-color-function = Funzione
+settings-code-image-color-property = Proprietà
+settings-code-image-color-operator = Operatore
+settings-code-image-color-attribute = Attributo / annotazione
+settings-code-image-reset = Reimposta impostazioni immagine di codice

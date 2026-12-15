@@ -88,11 +88,13 @@ pub enum LucideIcon {
     FolderOpen,
     // Toolbar settings tab
     SquareScissors,
+    // Code Image settings tab
+    SquareCode,
 }
 
 impl LucideIcon {
     #[cfg(test)]
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::Minus,
         Self::Circle,
         Self::Square,
@@ -121,6 +123,7 @@ impl LucideIcon {
         Self::Trash2,
         Self::FolderOpen,
         Self::SquareScissors,
+        Self::SquareCode,
     ];
 
     pub const fn svg(self) -> &'static str {
@@ -153,6 +156,7 @@ impl LucideIcon {
             Self::Trash2 => include_str!("../assets/icons/trash-2.svg"),
             Self::FolderOpen => include_str!("../assets/icons/folder-open.svg"),
             Self::SquareScissors => include_str!("../assets/icons/square-scissors.svg"),
+            Self::SquareCode => include_str!("../assets/icons/square-code.svg"),
         }
     }
 }

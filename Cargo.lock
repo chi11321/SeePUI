@@ -4604,6 +4604,7 @@ dependencies = [
  "embed-resource",
  "resvg",
  "seepui-capture",
+ "seepui-codeimage",
  "seepui-core",
  "seepui-editor",
  "seepui-ocr",
@@ -4629,6 +4630,16 @@ dependencies = [
  "windows",
  "x11rb",
  "xcap",
+]
+
+[[package]]
+name = "seepui-codeimage"
+version = "0.0.2"
+dependencies = [
+ "cpui-render",
+ "seepui-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

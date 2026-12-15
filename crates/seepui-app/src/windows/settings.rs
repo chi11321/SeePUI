@@ -49,6 +49,7 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
     let icon_hotkeys = app.icons.get(LucideIcon::Keyboard, fg);
     let icon_ocr = app.icons.get(LucideIcon::ScanText, fg);
     let icon_toolbar = app.icons.get(LucideIcon::SquareScissors, fg);
+    let icon_code_image = app.icons.get(LucideIcon::SquareCode, fg);
     let icon_reset = app.icons.get(LucideIcon::RotateCcw, fg);
     let icon_clear = app.icons.get(LucideIcon::X, muted);
     let icon_copy = app.icons.get(LucideIcon::Copy, fg);
@@ -205,6 +206,12 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                     t!("settings-tab-toolbar"),
                                 )
                                 .icon(&icon_toolbar);
+                                ui.sidebar_item(
+                                    &mut app.state.settings_tab,
+                                    SettingsTab::CodeImage,
+                                    t!("settings-tab-code-image"),
+                                )
+                                .icon(&icon_code_image);
                                 ui.sidebar_item(
                                     &mut app.state.settings_tab,
                                     SettingsTab::Ocr,
@@ -699,6 +706,15 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                                 HotkeyField::Pin,
                                                 false,
                                             );
+                                            ui.separator();
+                                            render_hotkey_row(
+                                                ui,
+                                                t!("settings-hotkey-code-image"),
+                                                &mut app.state.config.hotkeys.code_image,
+                                                &mut app.state.settings_form.recording_hotkey,
+                                                HotkeyField::CodeImage,
+                                                false,
+                                            );
                                         });
 
                                         render_section_header(
@@ -834,6 +850,13 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                     }
                                     SettingsTab::Toolbar => {
                                         render_toolbar_tab(ui, app, muted);
+                                    }
+                                    SettingsTab::CodeImage => {
+                                        render_code_image_tab(
+                                            ui,
+                                            &mut app.state.config.code_image,
+                                            muted,
+                                        );
                                     }
                                     SettingsTab::Ocr => {
                                         render_section_header(
@@ -2788,4 +2811,190 @@ fn render_toolbar_tab(ui: &mut Ui<'_>, app: &mut SeePuiApp, muted: Color) {
     ui.local_mut("toolbar-tab-anim", ToolbarTabAnim::default, |s| {
         *s = anim;
     });
+}
+
+/// Renders the dedicated Code Image settings tab: typography, theme selection, and per-token
+/// color overrides (defaults to the GitHub Dark highlighter theme).
+fn render_code_image_tab(
+    ui: &mut Ui<'_>,
+    cfg: &mut seepui_core::CodeImageConfig,
+    muted: Color,
+) {
+    use seepui_codeimage::{CodeTheme, Palette};
+
+    let to_cpui = |c: seepui_core::RgbaColor| Color {
+        r: f32::from(c.r) / 255.0,
+        g: f32::from(c.g) / 255.0,
+        b: f32::from(c.b) / 255.0,
+        a: 1.0,
+    };
+    let from_cpui = |c: Color| {
+        seepui_core::RgbaColor::rgb(
+            (c.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (c.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (c.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+        )
+    };
+
+    render_section_header(ui, t!("settings-code-image-font-section"));
+
+    ui.container(Style::column().w_fill().p(14).rounded(12).gap(12))
+        .bg_surface()
+        .bordered()
+        .children(|ui| {
+            // Monospaced font family picker (System mono + installed monospaced families).
+            let mono_families = seepui_codeimage::installed_monospace_families();
+            let mut font_options: Vec<(String, String)> =
+                vec![(String::new(), t!("settings-code-image-font-default").to_string())];
+            for family in mono_families {
+                font_options.push((family.clone(), family.clone()));
+            }
+            if !cfg.font_family.is_empty()
+                && !mono_families.iter().any(|f| f == &cfg.font_family)
+            {
+                font_options.push((cfg.font_family.clone(), cfg.font_family.clone()));
+            }
+            ui.container(Style::row().w_fill().items_center().gap(12))
+                .children(|ui| {
+                    ui.text(t!("settings-code-image-font"));
+                    ui.spacer();
+                    ui.combobox(&mut cfg.font_family, &font_options).w(220);
+                });
+
+
+            ui.separator();
+
+            render_switch_with_desc(
+                ui,
+                &mut cfg.line_numbers,
+                t!("settings-code-image-line-numbers"),
+                t!("settings-code-image-line-numbers-desc"),
+                muted,
+            );
+        });
+
+    render_section_header(ui, t!("settings-code-image-theme-section"));
+
+    ui.container(Style::column().w_fill().p(14).rounded(12).gap(12))
+        .bg_surface()
+        .bordered()
+        .children(|ui| {
+            let theme_options: Vec<(String, String)> = CodeTheme::ALL
+                .iter()
+                .map(|t| (t.id().to_string(), t.display_name().to_string()))
+                .collect();
+            let mut theme_id = CodeTheme::parse(&cfg.theme).id().to_string();
+            ui.container(Style::row().w_fill().items_center().gap(12))
+                .children(|ui| {
+                    ui.text(t!("settings-code-image-theme"));
+                    ui.spacer();
+                    ui.select(&mut theme_id, &theme_options);
+                });
+            cfg.theme = theme_id;
+        });
+
+    render_section_header(ui, t!("settings-code-image-colors-section"));
+
+    ui.container(Style::column().w_fill().p(14).rounded(12).gap(10))
+        .bg_surface()
+        .bordered()
+        .children(|ui| {
+            ui.container(Style::row().w_fill())
+                .text_size(12)
+                .text_color(muted)
+                .children(|ui| {
+                    ui.text(t!("settings-code-image-colors-desc"));
+                });
+
+            let base = Palette::for_theme(CodeTheme::parse(&cfg.theme));
+            let rows: [(&str, &mut String, seepui_core::RgbaColor); 13] = [
+                (
+                    "settings-code-image-color-background",
+                    &mut cfg.colors.background,
+                    base.background,
+                ),
+                (
+                    "settings-code-image-color-title-bar",
+                    &mut cfg.colors.title_bar,
+                    base.title_bar,
+                ),
+                (
+                    "settings-code-image-color-text",
+                    &mut cfg.colors.text,
+                    base.text,
+                ),
+                (
+                    "settings-code-image-color-keyword",
+                    &mut cfg.colors.keyword,
+                    base.keyword,
+                ),
+                (
+                    "settings-code-image-color-type",
+                    &mut cfg.colors.type_color,
+                    base.type_color,
+                ),
+                (
+                    "settings-code-image-color-constant",
+                    &mut cfg.colors.constant,
+                    base.constant,
+                ),
+                (
+                    "settings-code-image-color-string",
+                    &mut cfg.colors.string,
+                    base.string,
+                ),
+                (
+                    "settings-code-image-color-number",
+                    &mut cfg.colors.number,
+                    base.number,
+                ),
+                (
+                    "settings-code-image-color-comment",
+                    &mut cfg.colors.comment,
+                    base.comment,
+                ),
+                (
+                    "settings-code-image-color-function",
+                    &mut cfg.colors.function,
+                    base.function,
+                ),
+                (
+                    "settings-code-image-color-property",
+                    &mut cfg.colors.property,
+                    base.property,
+                ),
+                (
+                    "settings-code-image-color-operator",
+                    &mut cfg.colors.operator,
+                    base.operator,
+                ),
+                (
+                    "settings-code-image-color-attribute",
+                    &mut cfg.colors.attribute,
+                    base.attribute,
+                ),
+            ];
+            for (label_key, slot, fallback) in rows {
+                let current = Palette::parse_hex(slot).unwrap_or(fallback);
+                let mut cpui_color = to_cpui(current);
+                ui.container(Style::row().w_fill().items_center().gap(12))
+                    .children(|ui| {
+                        ui.text(t!(label_key));
+                        ui.spacer();
+                        if ui.color_picker(&mut cpui_color).changed() {
+                            *slot = Palette::hex_string(from_cpui(cpui_color));
+                        }
+                    });
+            }
+
+            ui.separator();
+            if ui
+                .button(t!("settings-code-image-colors-reset"))
+                .ghost()
+                .small()
+                .clicked()
+            {
+                cfg.colors = seepui_core::CodeImageColors::default();
+            }
+        });
 }

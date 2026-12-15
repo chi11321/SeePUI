@@ -204,6 +204,15 @@ settings-update-available = 새 버전 { $version }을(를) 사용할 수 있습
 settings-update-download = 다운로드
 settings-update-failed = 업데이트 확인 실패: { $error }
 
+# Toolbar settings tab
+settings-tab-toolbar = 툴바
+settings-toolbar-enabled-section = 활성화된 도구
+settings-toolbar-available-section = 모든 도구
+settings-toolbar-hint = 두 영역 사이에서 아이콘을 드래그하여 활성화, 비활성화 또는 순서를 변경하세요. 클릭으로도 전환할 수 있습니다.
+settings-toolbar-placeholder-enable = 도구를 여기로 드래그하여 활성화
+settings-toolbar-placeholder-disable = 도구를 여기로 드래그하여 비활성화
+settings-toolbar-icon-size = 아이콘 크기
+settings-toolbar-drop-remove = 여기로 드래그하여 제거
 # Code Image
 code-image-language-title = 언어 선택
 code-image-language-desc = 언어를 자동으로 감지하지 못했습니다. 언어를 선택하여 코드 이미지를 생성하세요.

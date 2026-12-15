@@ -204,6 +204,15 @@ settings-update-available = 新しいバージョン { $version } がありま�
 settings-update-download = ダウンロード
 settings-update-failed = アップデートの確認に失敗しました：{ $error }
 
+# Toolbar settings tab
+settings-tab-toolbar = ツールバー
+settings-toolbar-enabled-section = 有効なツール
+settings-toolbar-available-section = すべてのツール
+settings-toolbar-hint = 2 つの領域の間でアイコンをドラッグして有効化・無効化・並べ替えできます。クリックで切り替えも可能です。
+settings-toolbar-placeholder-enable = ここにツールをドラッグして有効化
+settings-toolbar-placeholder-disable = ここにツールをドラッグして無効化
+settings-toolbar-icon-size = アイコンサイズ
+settings-toolbar-drop-remove = ここへドラッグして削除
 # Code Image
 code-image-language-title = 言語を選択
 code-image-language-desc = 言語を自動判別できませんでした。言語を選択してコード画像を生成してください。

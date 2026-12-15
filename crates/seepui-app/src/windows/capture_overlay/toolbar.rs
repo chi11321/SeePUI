@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use cpui::{Color, ColorStop, CursorIcon, GradientShape, Rect, Style, Ui, t};
-use seepui_core::RgbaColor;
+use seepui_core::{RgbaColor, ToolbarConfig, ToolbarItem};
 use seepui_editor::{
     Annotation, AnnotationShape, ToolKind, ToolStyle, arrow_head_length_for_stroke,
 };
@@ -24,22 +24,9 @@ pub const TOOLTIP_PAD_TOP: f32 = 36.0;
 pub const TOOLTIP_PAD_BOTTOM: f32 = 36.0;
 pub const TOOLTIP_PAD_X: f32 = 16.0;
 
-/// Intrinsic pill dimensions (excluding transparent tooltip headroom).
-pub const TOOLBAR_PILL_WIDTH: f32 = 680.0;
-pub const TOOLBAR_PILL_HEIGHT: f32 = 46.0;
 pub const TOOLBAR_SECONDARY_HEIGHT: f32 = 44.0;
 pub const TOOLBAR_ROW_GAP: f32 = 6.0;
 const COLOR_PICKER_PANEL_HEIGHT: f32 = 186.0;
-
-/// Default initial window size (pill + transparent tooltip breathing room).
-pub const TOOLBAR_WIDTH: f32 = TOOLBAR_PILL_WIDTH + TOOLTIP_PAD_X * 2.0;
-pub const TOOLBAR_HEIGHT_SINGLE: f32 = TOOLBAR_PILL_HEIGHT + TOOLTIP_PAD_TOP + TOOLTIP_PAD_BOTTOM;
-#[allow(dead_code)]
-pub const TOOLBAR_HEIGHT_DOUBLE: f32 = TOOLBAR_PILL_HEIGHT
-    + TOOLBAR_ROW_GAP
-    + TOOLBAR_SECONDARY_HEIGHT
-    + TOOLTIP_PAD_TOP
-    + TOOLTIP_PAD_BOTTOM;
 
 /// 9 curated high-contrast colors that fit neatly inside the compact floating toolbar window.
 const SWATCH_PALETTE: [RgbaColor; 9] = [
@@ -103,6 +90,15 @@ struct ToolbarActions {
     pin: bool,
     close: bool,
     confirm: bool,
+}
+
+struct ToolbarButtonSpec {
+    item: ToolbarItem,
+    bmp: cpui::Bitmap,
+    tip: String,
+    selected: bool,
+    disabled: bool,
+    primary: bool,
 }
 
 #[derive(Default)]
@@ -199,16 +195,130 @@ fn tool_label(tool: ToolKind) -> String {
     }
 }
 
+/// Computes the square icon-button cell size for a custom toolbar icon size. The cell follows the
+/// icon size so smaller icons yield smaller buttons (with a sensible minimum tap size).
+pub fn toolbar_cell_size(icon_px: f32, _control_height: f32) -> f32 {
+    (icon_px + 16.0).max(26.0).round()
+}
+
+/// Computes the main toolbar pill height for a custom toolbar icon size.
+pub fn toolbar_pill_height(icon_px: f32, control_height: f32) -> f32 {
+    (toolbar_cell_size(icon_px, control_height) + 14.0).ceil()
+}
+
+fn count_enabled_seats(items: &[ToolbarItem], is_stitched: bool) -> (f32, f32) {
+    let mut seats = 0.0f32;
+    let mut separators = 0.0f32;
+    let mut prev_group: Option<u8> = None;
+    for item in items {
+        if *item == ToolbarItem::Scroll && is_stitched {
+            continue;
+        }
+        let group = item.group();
+        if let Some(prev) = prev_group {
+            if prev != group {
+                separators += 1.0;
+            }
+        }
+        prev_group = Some(group);
+        seats += 1.0;
+    }
+    (seats, separators)
+}
+
 /// Computes the exact logical width of the main toolbar pill (including the drag grip icon,
-/// all icon buttons, separators, gaps, padding, and borders) for the active theme scale.
-fn compute_toolbar_pill_width(control_height: f32, is_stitched: bool) -> f32 {
-    let btn_count = if is_stitched { 16.0 } else { 17.0 };
+/// enabled icon buttons, group separators, gaps, padding, and borders).
+fn compute_toolbar_pill_width(
+    control_height: f32,
+    icon_px: f32,
+    items: &[ToolbarItem],
+    is_stitched: bool,
+) -> f32 {
+    let cell = toolbar_cell_size(icon_px, control_height);
+    let (btn_count, seps) = count_enabled_seats(items, is_stitched);
     let grip_w = 24.0; // px(4) * 2 + 16px icon
-    let seps_w = 2.0; // two 1px vertical separators
-    let item_count = btn_count + 1.0 + 2.0;
-    let gaps_w = (item_count - 1.0) * 4.0;
+    let item_count = btn_count + 1.0 + seps;
+    let gaps_w = (item_count - 1.0).max(0.0) * 4.0;
     let chrome_w = 2.0 + 16.0 + 4.0; // border(2) + px(8)*2 + safety margin
-    (grip_w + btn_count * control_height + seps_w + gaps_w + chrome_w).ceil()
+    (grip_w + btn_count * cell + seps + gaps_w + chrome_w).ceil()
+}
+
+/// Returns `(pill_w, pill_h, window_w, window_h)` for the floating toolbar window opened for a
+/// capture session, sized from the customized toolbar configuration.
+pub fn toolbar_window_metrics(
+    config: &ToolbarConfig,
+    control_height: f32,
+    is_stitched: bool,
+) -> (f32, f32, f32, f32) {
+    let icon_px = config.icon_px();
+    let pill_w = compute_toolbar_pill_width(control_height, icon_px, &config.items, is_stitched);
+    let pill_h = toolbar_pill_height(icon_px, control_height);
+    (
+        pill_w,
+        pill_h,
+        pill_w + TOOLTIP_PAD_X * 2.0,
+        pill_h + TOOLTIP_PAD_TOP + TOOLTIP_PAD_BOTTOM,
+    )
+}
+
+/// Maps a configurable toolbar item back to its drawing tool, when it is one.
+fn toolbar_item_tool(item: ToolbarItem) -> Option<ToolKind> {
+    match item {
+        ToolbarItem::Rectangle => Some(ToolKind::Rectangle),
+        ToolbarItem::Line => Some(ToolKind::Line),
+        ToolbarItem::Ellipse => Some(ToolKind::Ellipse),
+        ToolbarItem::Arrow => Some(ToolKind::Arrow),
+        ToolbarItem::Brush => Some(ToolKind::Brush),
+        ToolbarItem::Highlighter => Some(ToolKind::Highlighter),
+        ToolbarItem::Mosaic => Some(ToolKind::Mosaic),
+        ToolbarItem::Text => Some(ToolKind::Text),
+        ToolbarItem::Watermark => Some(ToolKind::Watermark),
+        _ => None,
+    }
+}
+
+/// Renders one toolbar icon button with a configurable icon size, ghost/primary look and hover
+/// highlight, showing `tip` as its tooltip.
+fn toolbar_icon_button(
+    ui: &mut Ui<'_>,
+    bmp: &cpui::Bitmap,
+    icon_px: f32,
+    cell: f32,
+    active: bool,
+    disabled: bool,
+    theme: &cpui::Theme,
+    tip: &str,
+) -> cpui::Response {
+    let hover_bg = if active {
+        theme.accent_hover
+    } else {
+        theme.muted
+    };
+    // Fade from the hover color's own hue at zero alpha: easing from transparent black to gray
+    // would pass through a dark tint on the way in.
+    let bg = if active {
+        theme.accent
+    } else {
+        hover_bg.alpha(0.0)
+    };
+    let mut container = ui
+        .container(
+            Style::row()
+                .w(cell)
+                .h(cell)
+                .center()
+                .rounded(theme.radius)
+                .bg(bg)
+                .opacity(if disabled { 0.4 } else { 1.0 }),
+        );
+    if !disabled {
+        container = container.hover(move |style| style.bg(hover_bg));
+    }
+    let (_, resp) = container.children_with_response(|ui| {
+        ui.image(bmp).size(icon_px, icon_px);
+    });
+    ui.tooltip(&resp, tip);
+    resp
 }
 
 /// Renders the secondary tool-options bar (stacked dynamically ABOVE or BELOW the main toolbar pill).
@@ -876,7 +986,7 @@ pub fn snap_toolbar_to_selection(session: &mut CaptureSession) {
     let pill_w = (win_w - TOOLTIP_PAD_X * 2.0).max(1.0);
     let ((main_x, main_y), _) = session.compute_toolbar_initial_layout(
         pill_w,
-        TOOLBAR_PILL_HEIGHT,
+        session.toolbar_pill_h,
         TOOLBAR_SECONDARY_HEIGHT,
     );
     if session.toolbar_main_origin_tl == Some((main_x, main_y)) {
@@ -1118,10 +1228,11 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
     let active_fg = theme.accent_foreground;
     let accent = theme.accent;
     let warning_color = theme.warning;
+    let toolbar_cfg = app.state.config.toolbar.clone();
+    let icon_px = toolbar_cfg.icon_px();
+    let icon_cell = toolbar_cell_size(icon_px, theme.control_height);
 
-    let main_pill_h = (theme.control_height + 14.0)
-        .ceil()
-        .max(TOOLBAR_PILL_HEIGHT);
+    let main_pill_h = toolbar_pill_height(icon_px, theme.control_height);
     let secondary_pill_h = TOOLBAR_SECONDARY_HEIGHT;
     let has_secondary = !scroll_active && (ocr_mode || style_bar_tool.supports_thickness());
     let color_picker_visible = has_secondary
@@ -1177,19 +1288,9 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
     let base_pill_w = if scroll_active {
         556.0
     } else {
-        compute_toolbar_pill_width(theme.control_height, is_stitched)
+        compute_toolbar_pill_width(theme.control_height, icon_px, &toolbar_cfg.items, is_stitched)
     };
     let target_h = main_pill_h + extra_stack_h + TOOLTIP_PAD_TOP + TOOLTIP_PAD_BOTTOM;
-
-    let tool_icons: Vec<(ToolKind, cpui::Bitmap, bool)> = ToolKind::ALL_DRAWING
-        .into_iter()
-        .map(|tool| {
-            let selected = !ocr_mode && !scroll_active && active_tool == tool;
-            let tint = if selected { active_fg } else { fg };
-            let bmp = app.icons.get(lucide_for_tool(tool), tint);
-            (tool, bmp, selected)
-        })
-        .collect();
 
     let icon_grip = app.icons.get(LucideIcon::GripVertical, muted_fg);
     let icon_undo = app.icons.get(
@@ -1242,6 +1343,124 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
     let icon_confirm = app.icons.get(LucideIcon::Check, active_fg);
 
     let tool_hk = app.state.config.hotkeys.tools.clone();
+    let undo_hk = if cfg!(target_os = "macos") {
+        "Cmd+Z"
+    } else {
+        "Ctrl+Z"
+    };
+    let redo_hk = if cfg!(target_os = "macos") {
+        "Cmd+Shift+Z"
+    } else {
+        "Ctrl+Shift+Z"
+    };
+    let mut toolbar_specs: Vec<ToolbarButtonSpec> = Vec::new();
+    for item in &toolbar_cfg.items {
+        let spec = match item {
+            ToolbarItem::Scroll if is_stitched => continue,
+            ToolbarItem::Rectangle
+            | ToolbarItem::Line
+            | ToolbarItem::Ellipse
+            | ToolbarItem::Arrow
+            | ToolbarItem::Brush
+            | ToolbarItem::Highlighter
+            | ToolbarItem::Mosaic
+            | ToolbarItem::Text
+            | ToolbarItem::Watermark => {
+                let Some(tool) = toolbar_item_tool(*item) else {
+                    continue;
+                };
+                let selected = !ocr_mode && !scroll_active && active_tool == tool;
+                let tint = if selected { active_fg } else { fg };
+                let bmp = app.icons.get(lucide_for_tool(tool), tint);
+                let label = tool_label(tool);
+                let hk_spec = match tool {
+                    ToolKind::Rectangle => tool_hk.rect.as_str(),
+                    ToolKind::Line => tool_hk.line.as_str(),
+                    ToolKind::Ellipse => tool_hk.ellipse.as_str(),
+                    ToolKind::Arrow => tool_hk.arrow.as_str(),
+                    ToolKind::Brush => tool_hk.brush.as_str(),
+                    ToolKind::Highlighter => tool_hk.highlighter.as_str(),
+                    ToolKind::Mosaic => tool_hk.mosaic.as_str(),
+                    ToolKind::Text => tool_hk.text.as_str(),
+                    ToolKind::Watermark => tool_hk.watermark.as_str(),
+                    ToolKind::Select => "",
+                };
+                ToolbarButtonSpec {
+                    item: *item,
+                    bmp,
+                    tip: with_shortcut_tip(&label, hk_spec),
+                    selected,
+                    disabled: false,
+                    primary: selected,
+                }
+            }
+            ToolbarItem::Undo => ToolbarButtonSpec {
+                item: *item,
+                bmp: icon_undo.clone(),
+                tip: with_shortcut_tip(&t!("action-undo").to_string(), undo_hk),
+                selected: false,
+                disabled: !can_undo,
+                primary: false,
+            },
+            ToolbarItem::Redo => ToolbarButtonSpec {
+                item: *item,
+                bmp: icon_redo.clone(),
+                tip: with_shortcut_tip(&t!("action-redo").to_string(), redo_hk),
+                selected: false,
+                disabled: !can_redo,
+                primary: false,
+            },
+            ToolbarItem::Scroll => ToolbarButtonSpec {
+                item: *item,
+                bmp: icon_scroll.clone(),
+                tip: with_shortcut_tip(&t!("action-scroll").to_string(), &tool_hk.scroll),
+                selected: scroll_active,
+                disabled: false,
+                primary: false,
+            },
+            ToolbarItem::Ocr => ToolbarButtonSpec {
+                item: *item,
+                bmp: icon_ocr.clone(),
+                tip: with_shortcut_tip(&t!("action-ocr").to_string(), &tool_hk.ocr),
+                selected: false,
+                disabled: false,
+                primary: ocr_mode,
+            },
+            ToolbarItem::Save => ToolbarButtonSpec {
+                item: *item,
+                bmp: icon_save.clone(),
+                tip: with_shortcut_tip(&t!("action-save").to_string(), &tool_hk.save),
+                selected: false,
+                disabled: false,
+                primary: false,
+            },
+            ToolbarItem::Pin => ToolbarButtonSpec {
+                item: *item,
+                bmp: icon_pin.clone(),
+                tip: with_shortcut_tip(&t!("action-pin").to_string(), &tool_hk.pin),
+                selected: false,
+                disabled: false,
+                primary: false,
+            },
+            ToolbarItem::Close => ToolbarButtonSpec {
+                item: *item,
+                bmp: icon_close.clone(),
+                tip: t!("action-close").to_string(),
+                selected: false,
+                disabled: false,
+                primary: false,
+            },
+            ToolbarItem::Confirm => ToolbarButtonSpec {
+                item: *item,
+                bmp: icon_confirm.clone(),
+                tip: t!("action-confirm").to_string(),
+                selected: false,
+                disabled: false,
+                primary: true,
+            },
+        };
+        toolbar_specs.push(spec);
+    }
     let mut actions = ToolbarActions::default();
     let mut updated_color: Option<RgbaColor> = None;
     let mut updated_color_from_preset = false;
@@ -1574,176 +1793,56 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                     });
             }
 
-            for (tool, bmp, selected) in &tool_icons {
-                let label = tool_label(*tool);
-                let hk_spec = match *tool {
-                    ToolKind::Rectangle => tool_hk.rect.as_str(),
-                    ToolKind::Line => tool_hk.line.as_str(),
-                    ToolKind::Ellipse => tool_hk.ellipse.as_str(),
-                    ToolKind::Arrow => tool_hk.arrow.as_str(),
-                    ToolKind::Brush => tool_hk.brush.as_str(),
-                    ToolKind::Highlighter => tool_hk.highlighter.as_str(),
-                    ToolKind::Mosaic => tool_hk.mosaic.as_str(),
-                    ToolKind::Text => tool_hk.text.as_str(),
-                    ToolKind::Watermark => tool_hk.watermark.as_str(),
-                    ToolKind::Select => "",
-                };
-                let tip = with_shortcut_tip(&label, hk_spec);
-                let btn = ui.button(&label).icon(bmp).icon_only().tooltip(&tip);
-                let resp = if *selected {
-                    btn.primary()
-                } else {
-                    btn.ghost()
+            let mut prev_group: Option<u8> = None;
+            for spec in &toolbar_specs {
+                let group = spec.item.group();
+                if let Some(prev) = prev_group {
+                    if prev != group {
+                        ui.vertical_separator();
+                    }
                 }
-                .response();
+                prev_group = Some(group);
+
+                let resp = toolbar_icon_button(
+                    ui,
+                    &spec.bmp,
+                    icon_px,
+                    icon_cell,
+                    spec.primary || spec.selected,
+                    spec.disabled,
+                    &theme,
+                    &spec.tip,
+                );
                 if resp.hovered() {
                     any_btn_hovered = true;
                 }
-                if resp.clicked() {
-                    actions.selected_tool = Some(*tool);
+                if !spec.disabled && resp.clicked() {
+                    match spec.item {
+                        ToolbarItem::Rectangle => {
+                            actions.selected_tool = Some(ToolKind::Rectangle)
+                        }
+                        ToolbarItem::Line => actions.selected_tool = Some(ToolKind::Line),
+                        ToolbarItem::Ellipse => actions.selected_tool = Some(ToolKind::Ellipse),
+                        ToolbarItem::Arrow => actions.selected_tool = Some(ToolKind::Arrow),
+                        ToolbarItem::Brush => actions.selected_tool = Some(ToolKind::Brush),
+                        ToolbarItem::Highlighter => {
+                            actions.selected_tool = Some(ToolKind::Highlighter)
+                        }
+                        ToolbarItem::Mosaic => actions.selected_tool = Some(ToolKind::Mosaic),
+                        ToolbarItem::Text => actions.selected_tool = Some(ToolKind::Text),
+                        ToolbarItem::Watermark => {
+                            actions.selected_tool = Some(ToolKind::Watermark)
+                        }
+                        ToolbarItem::Undo => actions.undo = true,
+                        ToolbarItem::Redo => actions.redo = true,
+                        ToolbarItem::Scroll => actions.scroll_toggle = true,
+                        ToolbarItem::Ocr => actions.ocr = true,
+                        ToolbarItem::Save => actions.save = true,
+                        ToolbarItem::Pin => actions.pin = true,
+                        ToolbarItem::Close => actions.close = true,
+                        ToolbarItem::Confirm => actions.confirm = true,
+                    }
                 }
-            }
-
-            ui.vertical_separator();
-
-            let undo_hk = if cfg!(target_os = "macos") {
-                "Cmd+Z"
-            } else {
-                "Ctrl+Z"
-            };
-            let redo_hk = if cfg!(target_os = "macos") {
-                "Cmd+Shift+Z"
-            } else {
-                "Ctrl+Shift+Z"
-            };
-            let undo_tip = with_shortcut_tip(&t!("action-undo").to_string(), undo_hk);
-            let redo_tip = with_shortcut_tip(&t!("action-redo").to_string(), redo_hk);
-
-            let undo_resp = ui
-                .button(t!("action-undo"))
-                .icon(&icon_undo)
-                .icon_only()
-                .ghost()
-                .disabled(!can_undo)
-                .tooltip(&undo_tip)
-                .response();
-            if undo_resp.hovered() {
-                any_btn_hovered = true;
-            }
-            if can_undo && undo_resp.clicked() {
-                actions.undo = true;
-            }
-
-            let redo_resp = ui
-                .button(t!("action-redo"))
-                .icon(&icon_redo)
-                .icon_only()
-                .ghost()
-                .disabled(!can_redo)
-                .tooltip(&redo_tip)
-                .response();
-            if redo_resp.hovered() {
-                any_btn_hovered = true;
-            }
-            if can_redo && redo_resp.clicked() {
-                actions.redo = true;
-            }
-
-            ui.vertical_separator();
-
-            if !is_stitched {
-                let scroll_tip =
-                    with_shortcut_tip(&t!("action-scroll").to_string(), &tool_hk.scroll);
-                let scroll_resp = ui
-                    .button(t!("action-scroll"))
-                    .icon(&icon_scroll)
-                    .icon_only()
-                    .ghost()
-                    .tooltip(&scroll_tip)
-                    .response();
-                if scroll_resp.hovered() {
-                    any_btn_hovered = true;
-                }
-                if scroll_resp.clicked() {
-                    actions.scroll_toggle = true;
-                }
-            }
-
-            let ocr_tip = with_shortcut_tip(&t!("action-ocr").to_string(), &tool_hk.ocr);
-            let ocr_btn = ui
-                .button(t!("action-ocr"))
-                .icon(&icon_ocr)
-                .icon_only()
-                .tooltip(&ocr_tip);
-            let ocr_resp = if ocr_mode {
-                ocr_btn.primary()
-            } else {
-                ocr_btn.ghost()
-            }
-            .response();
-            if ocr_resp.hovered() {
-                any_btn_hovered = true;
-            }
-            if ocr_resp.clicked() {
-                actions.ocr = true;
-            }
-
-            let save_tip = with_shortcut_tip(&t!("action-save").to_string(), &tool_hk.save);
-            let save_resp = ui
-                .button(t!("action-save"))
-                .icon(&icon_save)
-                .icon_only()
-                .ghost()
-                .tooltip(&save_tip)
-                .response();
-            if save_resp.hovered() {
-                any_btn_hovered = true;
-            }
-            if save_resp.clicked() {
-                actions.save = true;
-            }
-
-            let pin_tip = with_shortcut_tip(&t!("action-pin").to_string(), &tool_hk.pin);
-            let pin_resp = ui
-                .button(t!("action-pin"))
-                .icon(&icon_pin)
-                .icon_only()
-                .ghost()
-                .tooltip(&pin_tip)
-                .response();
-            if pin_resp.hovered() {
-                any_btn_hovered = true;
-            }
-            if pin_resp.clicked() {
-                actions.pin = true;
-            }
-
-            let close_resp = ui
-                .button(t!("action-close"))
-                .icon(&icon_close)
-                .icon_only()
-                .ghost()
-                .tooltip(t!("action-close"))
-                .response();
-            if close_resp.hovered() {
-                any_btn_hovered = true;
-            }
-            if close_resp.clicked() {
-                actions.close = true;
-            }
-
-            let confirm_resp = ui
-                .button(t!("action-confirm"))
-                .icon(&icon_confirm)
-                .icon_only()
-                .primary()
-                .tooltip(t!("action-confirm"))
-                .response();
-            if confirm_resp.hovered() {
-                any_btn_hovered = true;
-            }
-            if confirm_resp.clicked() {
-                actions.confirm = true;
             }
         };
 
@@ -2228,5 +2327,53 @@ fn with_shortcut_tip(label: &str, spec: &str) -> String {
         label.to_owned()
     } else {
         format!("{label}({hint})")
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toolbar_width_follows_enabled_items_and_icon_size() {
+        let all = compute_toolbar_pill_width(32.0, 16.0, &ToolbarItem::ALL, false);
+        let few = compute_toolbar_pill_width(
+            32.0,
+            16.0,
+            &[ToolbarItem::Rectangle, ToolbarItem::Save],
+            false,
+        );
+        assert!(few < all);
+        let big = compute_toolbar_pill_width(32.0, 26.0, &ToolbarItem::ALL, false);
+        assert!(big > all);
+        // Scroll is dropped for stitched captures, so the pill gets narrower.
+        let stitched = compute_toolbar_pill_width(32.0, 16.0, &ToolbarItem::ALL, true);
+        assert!(stitched < all);
+        // Empty config yields just the grip + chrome width.
+        let empty = compute_toolbar_pill_width(32.0, 16.0, &[], false);
+        assert!(empty > 0.0 && empty < few);
+    }
+
+    #[test]
+    fn toolbar_window_metrics_include_tooltip_padding() {
+        let (pill_w, pill_h, win_w, win_h) = toolbar_window_metrics(
+            &ToolbarConfig::default(),
+            32.0,
+            false,
+        );
+        assert_eq!(win_w, pill_w + TOOLTIP_PAD_X * 2.0);
+        assert_eq!(win_h, pill_h + TOOLTIP_PAD_TOP + TOOLTIP_PAD_BOTTOM);
+    }
+
+    #[test]
+    fn every_drawing_item_maps_to_a_tool() {
+        for item in ToolbarItem::ALL {
+            if item.is_drawing() {
+                assert!(toolbar_item_tool(item).is_some(), "{item:?}");
+            } else {
+                assert!(toolbar_item_tool(item).is_none(), "{item:?}");
+            }
+        }
     }
 }

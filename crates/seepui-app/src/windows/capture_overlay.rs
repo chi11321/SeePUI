@@ -26,8 +26,8 @@ use self::paint::{
     image_display_rect, map_rect, text_draft_caret_rect, to_cpui_color,
 };
 pub use self::toolbar::{
-    TOOLBAR_HEIGHT_SINGLE, TOOLBAR_PILL_HEIGHT, TOOLBAR_PILL_WIDTH, TOOLBAR_SECONDARY_HEIGHT,
-    TOOLBAR_WIDTH, TOOLTIP_PAD_TOP, TOOLTIP_PAD_X, render_toolbar, snap_toolbar_to_selection,
+    TOOLBAR_SECONDARY_HEIGHT, TOOLTIP_PAD_TOP, TOOLTIP_PAD_X, render_toolbar,
+    snap_toolbar_to_selection, toolbar_window_metrics,
 };
 
 /// Base tag for per-monitor custom canvas painting (`CAPTURE_CANVAS_TAG_BASE + mon_idx`).
@@ -1014,6 +1014,11 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
     }
 
     if entered_editing {
+        if app.state.config.toolbar.is_disabled() {
+            // No toolbar tools enabled: copy the selection straight to the clipboard.
+            app.copy_active_capture_and_finish(ui);
+            return;
+        }
         app.maybe_start_silent_ocr();
         // Wake `App::update` immediately so the separate native floating toolbar window opens right away.
         app.wake_now();

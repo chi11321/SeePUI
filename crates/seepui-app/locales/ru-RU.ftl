@@ -204,6 +204,15 @@ settings-update-available = Доступна новая версия { $version 
 settings-update-download = Скачать
 settings-update-failed = Не удалось проверить обновления: { $error }
 
+# Toolbar settings tab
+settings-tab-toolbar = Панель инструментов
+settings-toolbar-enabled-section = Включённые инструменты
+settings-toolbar-available-section = Все инструменты
+settings-toolbar-hint = Перетаскивайте значки между областями, чтобы включить, отключить или изменить их порядок. Щелчок переключает состояние.
+settings-toolbar-placeholder-enable = Перетащите инструменты сюда, чтобы включить
+settings-toolbar-placeholder-disable = Перетащите инструменты сюда, чтобы отключить
+settings-toolbar-icon-size = Размер значка
+settings-toolbar-drop-remove = Перетащите сюда, чтобы удалить
 # Code Image
 code-image-language-title = Выберите язык
 code-image-language-desc = Не удалось определить язык автоматически. Выберите язык, чтобы создать изображение кода.

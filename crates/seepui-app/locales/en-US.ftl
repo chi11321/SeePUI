@@ -204,6 +204,15 @@ settings-update-available = New version { $version } is available
 settings-update-download = Download
 settings-update-failed = Update check failed: { $error }
 
+# Toolbar settings tab
+settings-tab-toolbar = Toolbar
+settings-toolbar-enabled-section = Enabled Tools
+settings-toolbar-available-section = Available Tools
+settings-toolbar-hint = Drag icons between the two areas to enable, disable, or reorder them. Click an icon to toggle it.
+settings-toolbar-placeholder-enable = Drag tools here to enable
+settings-toolbar-placeholder-disable = Drag tools here to disable
+settings-toolbar-icon-size = Icon size
+settings-toolbar-drop-remove = Drag here to remove
 # Code Image
 code-image-language-title = Choose Language
 code-image-language-desc = Could not detect the language automatically. Pick one to render the code image.

@@ -9,7 +9,7 @@ mod text_raster;
 mod update;
 mod windows;
 
-use cpui::Options;
+use cpui::{Color, Options, Theme};
 use seepui_core::AppConfig;
 use seepui_platform::InstanceRole;
 
@@ -51,8 +51,28 @@ fn main() -> Result<(), cpui::Error> {
 
     let options = Options::new("SeePUI")
         .app_id("dev.seepui.app")
+        .themes(seepui_light_theme(), seepui_dark_theme())
         .icon(icons::render_app_icon_bitmap(64));
     cpui::run_in_background(options, app)
+}
+
+/// Light theme kept close to CPUI 0.2 colors: white text on the success/warning fills.
+fn seepui_light_theme() -> Theme {
+    Theme {
+        success_foreground: Color::hex(0xffffff),
+        warning_foreground: Color::hex(0xffffff),
+        ..Theme::light()
+    }
+}
+
+/// Dark theme kept close to CPUI 0.2 colors: white text on accent/danger fills (CPUI 0.3 switched
+/// these to black, which turned e.g. the switch knob dark when toggled on).
+fn seepui_dark_theme() -> Theme {
+    Theme {
+        accent_foreground: Color::hex(0xffffff),
+        danger_foreground: Color::hex(0xffffff),
+        ..Theme::dark()
+    }
 }
 
 /// Whether this launch opens the Settings window or stays in the tray. `--show` / `--settings`

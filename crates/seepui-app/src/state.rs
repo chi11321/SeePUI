@@ -95,6 +95,7 @@ pub enum SettingsTab {
     History,
     General,
     Hotkeys,
+    Toolbar,
     CodeImage,
     Ocr,
 }
@@ -659,6 +660,8 @@ pub struct CaptureSession {
     pub toolbar_drag: Option<ToolbarDragState>,
     /// Last applied logical size `(w, h)` of the floating toolbar window (including tooltip headroom).
     pub toolbar_last_size: (f32, f32),
+    /// Logical height of the main toolbar pill for this session's icon size.
+    pub toolbar_pill_h: f32,
     /// Whether the secondary tool/OCR options bar was rendered in the previous frame.
     pub toolbar_had_secondary: bool,
     /// Whether the secondary tool/OCR bar is currently stacked ABOVE the main bar.
@@ -747,6 +750,7 @@ impl CaptureSession {
             toolbar_promoted: false,
             toolbar_drag: None,
             toolbar_last_size: (704.0, 118.0),
+            toolbar_pill_h: 46.0,
             toolbar_had_secondary: false,
             toolbar_secondary_above: false,
             toolbar_main_origin_tl: None,

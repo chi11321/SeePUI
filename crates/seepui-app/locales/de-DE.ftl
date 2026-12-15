@@ -204,6 +204,15 @@ settings-update-available = Neue Version { $version } verfügbar
 settings-update-download = Herunterladen
 settings-update-failed = Update-Prüfung fehlgeschlagen: { $error }
 
+# Toolbar settings tab
+settings-tab-toolbar = Symbolleiste
+settings-toolbar-enabled-section = Aktive Werkzeuge
+settings-toolbar-available-section = Alle Werkzeuge
+settings-toolbar-hint = Ziehe Symbole zwischen den Bereichen, um sie zu aktivieren, zu deaktivieren oder umzusortieren. Klicken schaltet ebenfalls um.
+settings-toolbar-placeholder-enable = Werkzeuge hierher ziehen zum Aktivieren
+settings-toolbar-placeholder-disable = Werkzeuge hierher ziehen zum Deaktivieren
+settings-toolbar-icon-size = Symbolgröße
+settings-toolbar-drop-remove = Zum Entfernen hierher ziehen
 # Code Image
 code-image-language-title = Sprache wählen
 code-image-language-desc = Die Sprache konnte nicht automatisch erkannt werden. Wähle eine, um das Code-Bild zu erzeugen.

@@ -11,7 +11,7 @@ pub mod image;
 pub use color::RgbaColor;
 pub use config::{
     AppConfig, CodeImageColors, CodeImageConfig, HotkeyConfig, OcrConfig, ScreenshotFormat,
-    ToolHotkeyConfig,
+    ToolHotkeyConfig, ToolbarConfig, ToolbarItem,
 };
 pub use error::{CoreError, Result};
 pub use geometry::{NormalizedRect, Point, Quad, Rect, Size};

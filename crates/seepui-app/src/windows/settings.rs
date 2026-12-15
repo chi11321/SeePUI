@@ -175,25 +175,28 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
 
                         ui.container(Style::column().w_fill().h_fill().px(10).pb(12).gap(4))
                             .children(|ui| {
-                                ui.sidebar_label(t!("app-title"));
+                                let brand_size = theme.font_size + 2.0;
+                                let brand_icon = app.icons.brand((brand_size * 2.0).round() as u32);
+                                ui.container(
+                                    Style::row()
+                                        .w_fill()
+                                        .px(8)
+                                        .pt(8)
+                                        .pb(4)
+                                        .gap(8)
+                                        .items_center(),
+                                )
+                                .font_bold()
+                                .children(|ui| {
+                                    ui.image(&brand_icon).size(brand_size, brand_size);
+                                    ui.text(t!("app-title")).text_size(theme.font_size);
+                                });
                                 ui.sidebar_item(
                                     &mut app.state.settings_tab,
                                     SettingsTab::Capture,
                                     t!("settings-tab-capture"),
                                 )
                                 .icon(&icon_capture);
-                                ui.sidebar_item(
-                                    &mut app.state.settings_tab,
-                                    SettingsTab::History,
-                                    t!("settings-tab-history"),
-                                )
-                                .icon(&icon_history);
-                                ui.sidebar_item(
-                                    &mut app.state.settings_tab,
-                                    SettingsTab::General,
-                                    t!("settings-tab-general"),
-                                )
-                                .icon(&icon_general);
                                 ui.sidebar_item(
                                     &mut app.state.settings_tab,
                                     SettingsTab::Hotkeys,
@@ -220,7 +223,18 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                     )
                                     .icon(&icon_ocr);
                                 }
-
+                                ui.sidebar_item(
+                                    &mut app.state.settings_tab,
+                                    SettingsTab::History,
+                                    t!("settings-tab-history"),
+                                )
+                                .icon(&icon_history);
+                                ui.sidebar_item(
+                                    &mut app.state.settings_tab,
+                                    SettingsTab::General,
+                                    t!("settings-tab-general"),
+                                )
+                                .icon(&icon_general);
                                 ui.spacer();
 
                                 if !app.state.pins.is_empty() {
@@ -494,29 +508,31 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                             ui.container(
                                                 Style::row().w_fill().items_center().gap(12),
                                             )
-                                            .children(|ui| {
-                                                ui.text(t!(
-                                                    "settings-update-current",
-                                                    version = env!("CARGO_PKG_VERSION")
-                                                ));
-                                                ui.spacer();
-                                                if !checking
-                                                    && ui
-                                                        .button(t!("settings-update-check"))
-                                                        .small()
-                                                        .clicked()
-                                                {
-                                                    check_update_requested = true;
-                                                }
-                                            });
+                                            .children(
+                                                |ui| {
+                                                    ui.text(t!(
+                                                        "settings-update-current",
+                                                        version = env!("CARGO_PKG_VERSION")
+                                                    ));
+                                                    ui.spacer();
+                                                    if !checking
+                                                        && ui
+                                                            .button(t!("settings-update-check"))
+                                                            .small()
+                                                            .clicked()
+                                                    {
+                                                        check_update_requested = true;
+                                                    }
+                                                },
+                                            );
                                             let status_line = match &app.state.update_status {
                                                 UpdateStatus::Idle => None,
                                                 UpdateStatus::Checking => {
                                                     Some(t!("settings-update-checking").to_string())
                                                 }
-                                                UpdateStatus::UpToDate => {
-                                                    Some(t!("settings-update-up-to-date").to_string())
-                                                }
+                                                UpdateStatus::UpToDate => Some(
+                                                    t!("settings-update-up-to-date").to_string(),
+                                                ),
                                                 UpdateStatus::Available { version, .. } => Some(
                                                     t!(
                                                         "settings-update-available",
@@ -571,20 +587,18 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                                         )
                                                     })
                                                     .collect();
-                                            let mut fmt_str = app
-                                                .state
-                                                .config
-                                                .image_format
-                                                .as_str()
-                                                .to_owned();
+                                            let mut fmt_str =
+                                                app.state.config.image_format.as_str().to_owned();
                                             ui.container(
                                                 Style::row().w_fill().items_center().gap(12),
                                             )
-                                            .children(|ui| {
-                                                ui.text(t!("settings-save-format"));
-                                                ui.spacer();
-                                                ui.select(&mut fmt_str, &format_options);
-                                            });
+                                            .children(
+                                                |ui| {
+                                                    ui.text(t!("settings-save-format"));
+                                                    ui.spacer();
+                                                    ui.select(&mut fmt_str, &format_options);
+                                                },
+                                            );
                                             app.state.config.image_format =
                                                 ScreenshotFormat::parse(&fmt_str);
 
@@ -2844,11 +2858,7 @@ fn render_toolbar_tab(ui: &mut Ui<'_>, app: &mut SeePuiApp, muted: Color) {
 
 /// Renders the dedicated Code Image settings tab: typography, theme selection, and per-token
 /// color overrides (defaults to the GitHub Dark highlighter theme).
-fn render_code_image_tab(
-    ui: &mut Ui<'_>,
-    cfg: &mut seepui_core::CodeImageConfig,
-    muted: Color,
-) {
+fn render_code_image_tab(ui: &mut Ui<'_>, cfg: &mut seepui_core::CodeImageConfig, muted: Color) {
     use seepui_codeimage::{CodeTheme, Palette};
 
     let to_cpui = |c: seepui_core::RgbaColor| Color {
@@ -2873,14 +2883,14 @@ fn render_code_image_tab(
         .children(|ui| {
             // Monospaced font family picker (System mono + installed monospaced families).
             let mono_families = seepui_codeimage::installed_monospace_families();
-            let mut font_options: Vec<(String, String)> =
-                vec![(String::new(), t!("settings-code-image-font-default").to_string())];
+            let mut font_options: Vec<(String, String)> = vec![(
+                String::new(),
+                t!("settings-code-image-font-default").to_string(),
+            )];
             for family in mono_families {
                 font_options.push((family.clone(), family.clone()));
             }
-            if !cfg.font_family.is_empty()
-                && !mono_families.iter().any(|f| f == &cfg.font_family)
-            {
+            if !cfg.font_family.is_empty() && !mono_families.iter().any(|f| f == &cfg.font_family) {
                 font_options.push((cfg.font_family.clone(), cfg.font_family.clone()));
             }
             ui.container(Style::row().w_fill().items_center().gap(12))
@@ -2889,7 +2899,6 @@ fn render_code_image_tab(
                     ui.spacer();
                     ui.combobox(&mut cfg.font_family, &font_options).w(220);
                 });
-
 
             ui.separator();
 

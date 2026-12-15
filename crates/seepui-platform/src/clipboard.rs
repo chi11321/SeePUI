@@ -109,4 +109,23 @@ impl ClipboardService {
             Ok(None)
         }
     }
+
+    /// Reads plain text from the system clipboard. Returns `Ok(None)` when the clipboard has
+    /// no text payload (e.g. it holds an image instead).
+    pub fn read_text(&self) -> Result<Option<String>, ClipboardError> {
+        #[cfg(feature = "os-clipboard")]
+        {
+            let mut cb = arboard::Clipboard::new()
+                .map_err(|e| ClipboardError::Unavailable(e.to_string()))?;
+            match cb.get_text() {
+                Ok(text) if !text.trim().is_empty() => Ok(Some(text)),
+                Ok(_) => Ok(None),
+                Err(_) => Ok(None),
+            }
+        }
+        #[cfg(not(feature = "os-clipboard"))]
+        {
+            Ok(None)
+        }
+    }
 }

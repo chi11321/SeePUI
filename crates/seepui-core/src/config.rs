@@ -101,6 +101,7 @@ pub struct AppConfig {
     pub copy_to_clipboard_on_finish: bool,
     pub hotkeys: HotkeyConfig,
     pub ocr: OcrConfig,
+    pub code_image: CodeImageConfig,
 }
 
 impl Default for AppConfig {
@@ -117,6 +118,7 @@ impl Default for AppConfig {
             copy_to_clipboard_on_finish: true,
             hotkeys: HotkeyConfig::default(),
             ocr: OcrConfig::default(),
+            code_image: CodeImageConfig::default(),
         }
     }
 }
@@ -279,6 +281,8 @@ pub struct HotkeyConfig {
     pub capture: String,
     /// Pin the current clipboard image onto the screen.
     pub pin_clipboard: String,
+    /// Turn clipboard text into a syntax-highlighted code image.
+    pub code_image: String,
     /// In-overlay shortcuts for post-capture annotation tools and actions.
     pub tools: ToolHotkeyConfig,
 }
@@ -288,6 +292,7 @@ impl Default for HotkeyConfig {
         Self {
             capture: "CmdOrCtrl+Shift+A".into(),
             pin_clipboard: "CmdOrCtrl+Shift+P".into(),
+            code_image: "CmdOrCtrl+Alt+C".into(),
             tools: ToolHotkeyConfig::default(),
         }
     }
@@ -356,6 +361,50 @@ impl Default for OcrConfig {
     }
 }
 
+/// Styling of the generated code image.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CodeImageConfig {
+    /// Whether the rendered code image shows a line-number gutter (off by default).
+    pub line_numbers: bool,
+    /// Built-in color theme id (`"github-dark"`, `"github-light"`, `"one-dark"`).
+    pub theme: String,
+    /// Monospaced font family name (empty = platform default monospaced font).
+    pub font_family: String,
+    /// Optional per-token color overrides (hex strings like `"#FF7B72"`).
+    pub colors: CodeImageColors,
+}
+
+impl Default for CodeImageConfig {
+    fn default() -> Self {
+        Self {
+            line_numbers: false,
+            theme: "github-dark".into(),
+            font_family: String::new(),
+            colors: CodeImageColors::default(),
+        }
+    }
+}
+
+/// Per-token color overrides for the code image. Empty strings inherit the theme color.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CodeImageColors {
+    pub background: String,
+    pub title_bar: String,
+    pub text: String,
+    pub keyword: String,
+    pub type_color: String,
+    pub constant: String,
+    pub string: String,
+    pub number: String,
+    pub comment: String,
+    pub function: String,
+    pub property: String,
+    pub operator: String,
+    pub attribute: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,6 +450,29 @@ mod tests {
         assert!(toml_path.exists());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn code_image_config_defaults_to_github_dark_and_round_trips() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.code_image.theme, "github-dark");
+        assert!(!cfg.code_image.line_numbers);
+        assert!(cfg.code_image.font_family.is_empty());
+        assert_eq!(cfg.hotkeys.code_image, "CmdOrCtrl+Alt+C");
+
+        // Old config files without a `[code_image]` table still load with defaults.
+        let old: AppConfig = toml::from_str("language = \"en-US\"\n").unwrap();
+        assert_eq!(old.code_image, CodeImageConfig::default());
+
+        // Custom values round-trip through TOML.
+        let mut cfg = AppConfig::default();
+        cfg.code_image.theme = "github-light".into();
+        cfg.code_image.line_numbers = true;
+        cfg.code_image.font_family = "JetBrains Mono".into();
+        cfg.code_image.colors.keyword = "#FF7B72".into();
+        let encoded = toml::to_string_pretty(&cfg).unwrap();
+        let decoded: AppConfig = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded, cfg);
     }
 
     #[test]

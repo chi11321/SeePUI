@@ -9,7 +9,10 @@ pub mod history;
 pub mod image;
 
 pub use color::RgbaColor;
-pub use config::{AppConfig, HotkeyConfig, OcrConfig, ScreenshotFormat, ToolHotkeyConfig};
+pub use config::{
+    AppConfig, CodeImageColors, CodeImageConfig, HotkeyConfig, OcrConfig, ScreenshotFormat,
+    ToolHotkeyConfig,
+};
 pub use error::{CoreError, Result};
 pub use geometry::{NormalizedRect, Point, Quad, Rect, Size};
 pub use hdr::HdrImage;

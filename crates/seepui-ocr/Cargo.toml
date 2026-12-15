@@ -6,9 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-default = ["pure-rust-ocr"]
+default = ["pure-rust-ocr", "franken-ocr"]
 apple-vision = []
 pure-rust-ocr = ["dep:pure-onnx-ocr"]
+franken-ocr = []
+# Compile out the local ONNX/FrankenOCR engines (used to shrink release builds).
+# On macOS Apple Vision stays available; on other platforms OCR is unavailable.
+without_ocr_engine = []
 
 [dependencies]
 seepui-core.workspace = true

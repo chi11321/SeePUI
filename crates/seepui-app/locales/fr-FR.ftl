@@ -201,3 +201,13 @@ settings-update-up-to-date = Vous utilisez la dernière version
 settings-update-available = Nouvelle version { $version } disponible
 settings-update-download = Télécharger
 settings-update-failed = Échec de la recherche de mises à jour : { $error }
+
+# Toolbar settings tab
+settings-tab-toolbar = Barre d'outils
+settings-toolbar-enabled-section = Outils activés
+settings-toolbar-available-section = Tous les outils
+settings-toolbar-hint = Faites glisser les icônes entre les deux zones pour activer, désactiver ou réordonner. Un clic bascule aussi l'état.
+settings-toolbar-placeholder-enable = Glissez des outils ici pour activer
+settings-toolbar-placeholder-disable = Glissez des outils ici pour désactiver
+settings-toolbar-icon-size = Taille des icônes
+settings-toolbar-drop-remove = Glissez ici pour retirer

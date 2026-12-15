@@ -973,9 +973,9 @@ dependencies = [
 
 [[package]]
 name = "cpui"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b9ed64e50fad260b91bd56819d905b864769d7b8d373afd7eb38f1304077a25"
+checksum = "9e9b1ca18f8f4061d38b85621f4f344f917de4a046268ca49b2148c61ec75e0a"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -1009,21 +1009,21 @@ dependencies = [
 
 [[package]]
 name = "cpui-icons"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b30192abe70ffd5f0fea03fe13b13be61fd63aab9ff8aa74e0f0b16cd83fe27"
+checksum = "f63a7ea9b38a3a60225b4bcc35848dcb41e599135b6683959005cc82cd494d40"
 
 [[package]]
 name = "cpui-render"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed5aadd704bcb0c08b2dfb1caef88f214a5d409433f13c32b27cbc8a002dff68"
+checksum = "ae113b77cb5fc3362934cfba3c0bc26cdc66d2728eab865e3d5599ede0fee1bc"
 dependencies = [
  "fontconfig",
  "harfrust",
  "libc",
  "memmap2",
- "miniz_oxide 0.8.9",
+ "miniz_oxide 0.9.1",
  "ndk",
  "objc2 0.6.5",
  "objc2-core-foundation",
@@ -1038,6 +1038,8 @@ dependencies = [
  "unicode-properties",
  "unicode-segmentation",
  "wasm-bindgen",
+ "wayland-backend",
+ "wayland-client",
  "web-sys",
  "web-time",
  "windows-sys 0.59.0",
@@ -4920,7 +4922,6 @@ checksum = "aac18da81ebbf05109ab275b157c22a653bb3c12cf884450179942f81bcbf6c3"
 dependencies = [
  "as-raw-xcb-connection",
  "bytemuck",
- "drm 0.14.1",
  "fastrand",
  "js-sys",
  "memmap2",

@@ -53,6 +53,18 @@ enum HistoryActionResult {
     PinReady(RgbaImage),
 }
 
+/// What the toolbar customization tab's drag preview paints in its custom area: the icon bitmap
+/// plus the box geometry/colors the settings UI computed for the current frame.
+pub struct ToolbarDragPreviewPaint {
+    pub bitmap: Bitmap,
+    pub radius: f32,
+    pub icon_size: f32,
+    pub accent: cpui::Color,
+    pub border: cpui::Color,
+    pub shadow: cpui::Color,
+    pub opacity: f32,
+}
+
 /// Main CPUI application controller coordinating background lifecycle, global OS hotkeys,
 /// the Settings main window (`Window::MAIN`), multi-monitor fullscreen capture overlays,
 /// native floating toolbar window, live scroll-capture frame/preview, and frameless Pin windows.
@@ -123,6 +135,8 @@ pub struct SeePuiApp {
     /// Deferred post-window-close memory trim timestamp so `release_unused_memory()` runs AFTER
     /// CPUI destroys closed windows' framebuffers / `IOSurface`s and AppKit drains autorelease pools.
     pending_memory_trim_at: Option<Instant>,
+    /// Drag preview drawn by the settings window's toolbar customization tab this frame.
+    pub(crate) toolbar_drag_preview: Option<ToolbarDragPreviewPaint>,
 }
 
 impl SeePuiApp {
@@ -183,6 +197,7 @@ impl SeePuiApp {
             history_action_rx,
             pending_clipboard_png: None,
             pending_memory_trim_at: None,
+            toolbar_drag_preview: None,
         }
     }
 
@@ -2755,6 +2770,10 @@ impl App for SeePuiApp {
     }
 
     fn paint(&mut self, tag: u32, frame: &mut Frame<'_>, rect: Rect) {
+        if tag == windows::settings::TOOLBAR_PREVIEW_TAG {
+            windows::settings::paint_toolbar_drag_preview(self, frame, rect);
+            return;
+        }
         windows::capture_overlay::paint_custom(self, tag, frame, rect);
     }
 
@@ -3382,13 +3401,21 @@ impl App for SeePuiApp {
             .active_capture
             .as_ref()
             .is_some_and(|s| s.stage == CaptureStage::Editing && !s.is_closing())
+            && !self.state.config.toolbar.is_disabled()
             && !app.windows().contains(&capture_toolbar_window());
         if should_open_toolbar {
-            let pill_w = windows::capture_overlay::TOOLBAR_PILL_WIDTH;
-            let pill_h = windows::capture_overlay::TOOLBAR_PILL_HEIGHT;
+            let is_stitched = self
+                .state
+                .active_capture
+                .as_ref()
+                .is_some_and(|s| s.is_stitched_image);
+            let (pill_w, pill_h, win_w, win_h) =
+                windows::capture_overlay::toolbar_window_metrics(
+                    &self.state.config.toolbar,
+                    cpui::Theme::dark().control_height,
+                    is_stitched,
+                );
             let secondary_h = windows::capture_overlay::TOOLBAR_SECONDARY_HEIGHT;
-            let win_w = windows::capture_overlay::TOOLBAR_WIDTH;
-            let win_h = windows::capture_overlay::TOOLBAR_HEIGHT_SINGLE;
             let pad_x = windows::capture_overlay::TOOLTIP_PAD_X;
             let pad_top = windows::capture_overlay::TOOLTIP_PAD_TOP;
 
@@ -3399,6 +3426,7 @@ impl App for SeePuiApp {
                 s.toolbar_promoted = false;
                 s.toolbar_drag = None;
                 s.toolbar_last_size = (win_w, win_h);
+                s.toolbar_pill_h = pill_h;
                 s.toolbar_had_secondary = false;
                 s.toolbar_secondary_above = secondary_above;
                 s.toolbar_main_origin_tl = Some((main_x, main_y));

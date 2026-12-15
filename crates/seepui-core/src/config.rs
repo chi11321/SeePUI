@@ -101,6 +101,7 @@ pub struct AppConfig {
     pub copy_to_clipboard_on_finish: bool,
     pub hotkeys: HotkeyConfig,
     pub ocr: OcrConfig,
+    pub toolbar: ToolbarConfig,
 }
 
 impl Default for AppConfig {
@@ -117,6 +118,7 @@ impl Default for AppConfig {
             copy_to_clipboard_on_finish: true,
             hotkeys: HotkeyConfig::default(),
             ocr: OcrConfig::default(),
+            toolbar: ToolbarConfig::default(),
         }
     }
 }
@@ -356,6 +358,140 @@ impl Default for OcrConfig {
     }
 }
 
+/// Every item that can appear in the capture editing toolbar, in the default order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToolbarItem {
+    Rectangle,
+    Line,
+    Ellipse,
+    Arrow,
+    Brush,
+    Highlighter,
+    Mosaic,
+    Text,
+    Watermark,
+    Undo,
+    Redo,
+    Scroll,
+    Ocr,
+    Save,
+    Pin,
+    Close,
+    Confirm,
+}
+
+impl ToolbarItem {
+    /// Every toolbar item in the default enabled order.
+    pub const ALL: [Self; 17] = [
+        Self::Rectangle,
+        Self::Line,
+        Self::Ellipse,
+        Self::Arrow,
+        Self::Brush,
+        Self::Highlighter,
+        Self::Mosaic,
+        Self::Text,
+        Self::Watermark,
+        Self::Undo,
+        Self::Redo,
+        Self::Scroll,
+        Self::Ocr,
+        Self::Save,
+        Self::Pin,
+        Self::Close,
+        Self::Confirm,
+    ];
+
+    /// Stable identifier used in persisted configuration.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Rectangle => "rectangle",
+            Self::Line => "line",
+            Self::Ellipse => "ellipse",
+            Self::Arrow => "arrow",
+            Self::Brush => "brush",
+            Self::Highlighter => "highlighter",
+            Self::Mosaic => "mosaic",
+            Self::Text => "text",
+            Self::Watermark => "watermark",
+            Self::Undo => "undo",
+            Self::Redo => "redo",
+            Self::Scroll => "scroll",
+            Self::Ocr => "ocr",
+            Self::Save => "save",
+            Self::Pin => "pin",
+            Self::Close => "close",
+            Self::Confirm => "confirm",
+        }
+    }
+
+    /// Parses a persisted item id.
+    pub fn parse_id(raw: &str) -> Option<Self> {
+        let lower = raw.trim().to_ascii_lowercase();
+        Self::ALL.into_iter().find(|item| item.id() == lower)
+    }
+
+    /// Whether this item is an annotation drawing tool.
+    pub const fn is_drawing(self) -> bool {
+        matches!(
+            self,
+            Self::Rectangle
+                | Self::Line
+                | Self::Ellipse
+                | Self::Arrow
+                | Self::Brush
+                | Self::Highlighter
+                | Self::Mosaic
+                | Self::Text
+                | Self::Watermark
+        )
+    }
+
+    /// Visual grouping used to insert separators between adjacent groups.
+    pub const fn group(self) -> u8 {
+        if self.is_drawing() {
+            0
+        } else if matches!(self, Self::Undo | Self::Redo) {
+            1
+        } else {
+            2
+        }
+    }
+}
+
+/// Customizable capture editing toolbar: enabled items, their order, and icon size.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolbarConfig {
+    /// Enabled toolbar items in display order. An empty list makes captures copy straight to the
+    /// clipboard without opening the editing overlay.
+    pub items: Vec<ToolbarItem>,
+    /// Icon size in logical pixels (`10..=28`, default `16`).
+    pub icon_size: u8,
+}
+
+impl Default for ToolbarConfig {
+    fn default() -> Self {
+        Self {
+            items: ToolbarItem::ALL.to_vec(),
+            icon_size: 16,
+        }
+    }
+}
+
+impl ToolbarConfig {
+    /// Clamped icon size in logical pixels.
+    pub fn icon_px(&self) -> f32 {
+        f32::from(self.icon_size.clamp(10, 28))
+    }
+
+    /// Whether no toolbar items are enabled (captures copy directly to the clipboard).
+    pub fn is_disabled(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,6 +551,35 @@ mod tests {
         assert_eq!(old.language, "zh-CN");
         assert!(old.launch_at_login);
         assert!(!old.show_settings_on_launch);
+    }
+
+    #[test]
+    fn toolbar_config_round_trips_and_old_configs_default_to_all_items() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.toolbar.items, ToolbarItem::ALL.to_vec());
+        assert_eq!(cfg.toolbar.icon_size, 16);
+        assert!(!cfg.toolbar.is_disabled());
+
+        // Old config files without `[toolbar]` get the defaults.
+        let old: AppConfig = toml::from_str("language = \"en-US\"\n").unwrap();
+        assert_eq!(old.toolbar, ToolbarConfig::default());
+
+        let mut cfg = AppConfig::default();
+        cfg.toolbar.items = vec![ToolbarItem::Rectangle, ToolbarItem::Save];
+        cfg.toolbar.icon_size = 22;
+        let encoded = toml::to_string_pretty(&cfg).unwrap();
+        let decoded: AppConfig = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded, cfg);
+        assert!(ToolbarItem::ALL.iter().all(|i| ToolbarItem::parse_id(i.id()) == Some(*i)));
+
+        // Empty list means "no toolbar" (captures go straight to the clipboard).
+        cfg.toolbar.items.clear();
+        assert!(cfg.toolbar.is_disabled());
+        // Icon size is clamped into the supported range.
+        cfg.toolbar.icon_size = 1;
+        assert_eq!(cfg.toolbar.icon_px(), 10.0);
+        cfg.toolbar.icon_size = 255;
+        assert_eq!(cfg.toolbar.icon_px(), 28.0);
     }
 
     #[test]

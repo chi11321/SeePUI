@@ -1,7 +1,7 @@
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use cpui::{Bitmap, Color, FileDialog, FileDialogOutcome, Style, Ui, t};
+use cpui::{Bitmap, Color, FileDialog, FileDialogOutcome, Rect, Style, Ui, t};
 use seepui_core::{AppConfig, ScreenshotFormat};
 use seepui_ocr::{OcrBackendPreference, OcrDownloadTarget};
 
@@ -48,6 +48,7 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
     let icon_general = app.icons.get(LucideIcon::Settings, fg);
     let icon_hotkeys = app.icons.get(LucideIcon::Keyboard, fg);
     let icon_ocr = app.icons.get(LucideIcon::ScanText, fg);
+    let icon_toolbar = app.icons.get(LucideIcon::SquareScissors, fg);
     let icon_reset = app.icons.get(LucideIcon::RotateCcw, fg);
     let icon_clear = app.icons.get(LucideIcon::X, muted);
     let icon_copy = app.icons.get(LucideIcon::Copy, fg);
@@ -198,6 +199,12 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                     t!("settings-tab-hotkeys"),
                                 )
                                 .icon(&icon_hotkeys);
+                                ui.sidebar_item(
+                                    &mut app.state.settings_tab,
+                                    SettingsTab::Toolbar,
+                                    t!("settings-tab-toolbar"),
+                                )
+                                .icon(&icon_toolbar);
                                 ui.sidebar_item(
                                     &mut app.state.settings_tab,
                                     SettingsTab::Ocr,
@@ -825,6 +832,9 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                             );
                                         });
                                     }
+                                    SettingsTab::Toolbar => {
+                                        render_toolbar_tab(ui, app, muted);
+                                    }
                                     SettingsTab::Ocr => {
                                         render_section_header(
                                             ui,
@@ -888,12 +898,50 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                         ) || (cfg!(not(target_os = "macos"))
                                             && pref == OcrBackendPreference::Auto);
 
-                                        if show_model_card {
-                                            render_section_header(
-                                                ui,
-                                                t!("settings-ocr-model-section"),
-                                            );
-
+                                        // The model card (and its section title) expands when the user picks an
+                                        // engine that needs local models, pushing the content below down; it
+                                        // collapses again when switching back. Modelled on Winc's `Presence`
+                                        // animation: height eases out while content fades in near the end,
+                                        // and on exit the content fades out before the height collapses.
+                                        let (
+                                            model_share,
+                                            model_opacity,
+                                            model_visible,
+                                            model_moving,
+                                        ) = ui.local_mut(
+                                            "ocr-model-presence",
+                                            SectionPresence::default,
+                                            |p| p.frame(show_model_card, Instant::now()),
+                                        );
+                                        if model_moving {
+                                            ui.request_repaint();
+                                        }
+                                        // Kept declared each frame so the measured height survives while
+                                        // the card is hidden.
+                                        let full_h: f32 = ui.local("ocr-model-card-h", || 0.0_f32);
+                                        if model_visible {
+                                            if show_model_card && full_h <= 0.0 {
+                                                ui.request_repaint();
+                                            }
+                                            let share = model_share.clamp(0.0, 1.0);
+                                            let clipped = share < 0.999 || model_opacity < 0.999;
+                                            let mut outer = Style::column().w_fill().gap(14);
+                                            if clipped {
+                                                // The negative top margin cancels the parent's column gap as
+                                                // the height collapses, so nothing jumps at the end.
+                                                outer = outer
+                                                    .mt(-14.0 * (1.0 - share))
+                                                    .h((full_h * share).max(0.0))
+                                                    .overflow_hidden()
+                                                    .opacity(model_opacity.clamp(0.0, 1.0));
+                                            }
+                                            let (inner_resp, _) =
+                                                ui.container(outer).children_with_response(|ui| {
+                                                    let (_, inner_resp) = ui
+                                                        .container(
+                                                            Style::column().w_fill().gap(14),
+                                                        )
+                                                        .children_with_response(|ui| {
                                             let status = app.ocr_router().probe_status(
                                                 pref,
                                                 app.state.config.ocr.model_dir.as_deref(),
@@ -1101,6 +1149,17 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                                     }
                                                 },
                                             );
+                                                        });
+                                                    inner_resp
+                                                });
+                                            let measured = inner_resp.rect().h;
+                                            if measured > 0.0 {
+                                                ui.local_mut(
+                                                    "ocr-model-card-h",
+                                                    || 0.0_f32,
+                                                    |h| *h = measured,
+                                                );
+                                            }
                                         }
                                     }
                                 }
@@ -1578,4 +1637,1155 @@ fn persist_config(app: &mut SeePuiApp) {
         app.state.status_message =
             t!("status-settings-save-failed", error = err.to_string()).to_string();
     }
+}
+/// Winc-style presence animation for a settings section that appears/disappears as a whole.
+///
+/// Like Winc's `Presence`, appearing expands the section's height with an ease-out curve while its
+/// content fades in near the end of the expansion; disappearing first fades the content out in
+/// place, then collapses the height. Neighbours below are pushed down/pulled up by the changing
+/// height. The first frame only records the state so opening the tab shows the settled result.
+#[derive(Default)]
+struct SectionPresence {
+    primed: bool,
+    shown: bool,
+    /// Height share transition: `(start, duration, from_share)`.
+    height: Option<(Instant, Duration, f32)>,
+    /// Exit fade: `(start, duration, from_opacity)`.
+    fade: Option<(Instant, Duration, f32)>,
+}
+
+impl SectionPresence {
+    /// Time for the height to expand when the section appears.
+    const EXPAND: Duration = Duration::from_millis(240);
+    /// Time for the height to collapse and the content to fade out when it disappears.
+    const COLLAPSE: Duration = Duration::from_millis(240);
+    /// Share range over which content fades in while the section expands.
+    const REVEAL_FROM: f32 = 0.05;
+    const REVEAL_TO: f32 = 0.95;
+
+    fn ease_out(t: f32) -> f32 {
+        1.0 - (1.0 - t).powi(3)
+    }
+
+    fn stage(t: f32, start: f32, end: f32) -> f32 {
+        let x = ((t - start) / (end - start)).clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    }
+
+    fn progress(start: Instant, duration: Duration, now: Instant) -> f32 {
+        (now.saturating_duration_since(start).as_secs_f32() / duration.as_secs_f32())
+            .clamp(0.0, 1.0)
+    }
+
+    fn share_at(&self, now: Instant) -> f32 {
+        let target = if self.shown { 1.0 } else { 0.0 };
+        match self.height {
+            Some((start, duration, from)) => {
+                from + (target - from) * Self::ease_out(Self::progress(start, duration, now))
+            }
+            None => target,
+        }
+    }
+
+    fn opacity_at(&self, shown: bool, share: f32, now: Instant) -> f32 {
+        let reveal = Self::stage(share, Self::REVEAL_FROM, Self::REVEAL_TO);
+        let base = if shown { reveal } else { 0.0 };
+        match self.fade {
+            Some((start, duration, from)) => {
+                from * (1.0 - Self::stage(Self::progress(start, duration, now), 0.0, 1.0))
+            }
+            None => base,
+        }
+    }
+
+    /// Advances the presence for `present` at `now` and returns `(share, opacity, visible, moving)`.
+    fn frame(&mut self, present: bool, now: Instant) -> (f32, f32, bool, bool) {
+        if !self.primed {
+            self.primed = true;
+            self.shown = present;
+        } else if self.shown != present {
+            let from = self.share_at(now);
+            let opacity_from = self.opacity_at(self.shown, from, now);
+            self.shown = present;
+            if present {
+                self.height = Some((now, Self::EXPAND, from));
+                self.fade = None;
+            } else {
+                // Fade the content out with the same eased duration as the collapse.
+                self.fade = Some((now, Self::COLLAPSE, opacity_from));
+                self.height = Some((now, Self::COLLAPSE, from));
+            }
+        }
+
+        // Expire finished clocks.
+        if let Some((start, duration, _)) = self.height {
+            if now.saturating_duration_since(start) >= duration {
+                self.height = None;
+            }
+        }
+        if let Some((start, duration, _)) = self.fade {
+            if now.saturating_duration_since(start) >= duration {
+                self.fade = None;
+            }
+        }
+        if self.shown && self.height.is_none() {
+            self.fade = None;
+        }
+        let share = self.share_at(now);
+        let opacity = self.opacity_at(self.shown, share, now);
+        let moving = self.height.is_some() || self.fade.is_some();
+        let visible = self.shown || share > 0.0 || opacity > 0.0;
+        (share, opacity, visible, moving)
+    }
+}
+
+/// Drag payload carrying a toolbar item's source area and index.
+#[derive(Debug, Clone, Copy)]
+struct ToolbarDragPayload {
+    item: seepui_core::ToolbarItem,
+    from_enabled: bool,
+    index: usize,
+}
+
+/// One insertion placeholder in the enabled area: where it sits, whether the pointer is asking
+/// for it, and whether it is brand new this frame.
+#[derive(Debug, Clone, Copy)]
+struct ToolbarPlaceholderSlot {
+    idx: usize,
+    active: bool,
+    fresh: bool,
+}
+
+/// An entry shown in one of the toolbar lists: a live item or a ghost of a just-removed item.
+#[derive(Debug, Clone, Copy)]
+enum ToolbarFlowEntry {
+    Present(seepui_core::ToolbarItem),
+    Ghost(seepui_core::ToolbarItem),
+}
+
+/// Per-tab animation and layout state kept between frames of the toolbar customization tab.
+#[derive(Default)]
+struct ToolbarTabAnim {
+    enabled_present: Vec<seepui_core::ToolbarItem>,
+    available_present: Vec<seepui_core::ToolbarItem>,
+    enabled_entering: Vec<seepui_core::ToolbarItem>,
+    available_entering: Vec<seepui_core::ToolbarItem>,
+    enabled_leaving: Vec<(usize, seepui_core::ToolbarItem)>,
+    available_leaving: Vec<(usize, seepui_core::ToolbarItem)>,
+    /// The enabled area card's rectangle from the previous layout.
+    enabled_card_rect: Option<Rect>,
+    /// The available area card's rectangle from the previous layout.
+    available_card_rect: Option<Rect>,
+    /// Insertion slot previews shown (or still shrinking away) in the enabled area.
+    placeholder_slots: Vec<ToolbarPlaceholderSlot>,
+    /// Insertion slot previews shown (or still shrinking away) in the available area.
+    available_placeholder_slots: Vec<ToolbarPlaceholderSlot>,
+    /// Last computed content height of each area while it held visible tools, used to keep the
+    /// card height stable (so its placeholder shows) when everything is dragged out.
+    enabled_last_content_h: f32,
+    available_last_content_h: f32,
+    /// Whether the drag preview is visible (including its fade-out after a drop).
+    preview_visible: bool,
+    /// The item and pointer position of the drag preview, kept for the fade-out.
+    preview_item: Option<seepui_core::ToolbarItem>,
+    preview_pos: (f32, f32),
+    /// The item being dragged last frame, kept for the frame a drag ends on so its source cell
+    /// stays collapsed while the drop is applied.
+    drag_session: Option<(seepui_core::ToolbarItem, bool)>,
+}
+
+/// Updates presence tracking for one list and returns the items that just arrived.
+fn sync_toolbar_anim_list(
+    present: &mut Vec<seepui_core::ToolbarItem>,
+    entering: &mut Vec<seepui_core::ToolbarItem>,
+    leaving: &mut Vec<(usize, seepui_core::ToolbarItem)>,
+    current: &[seepui_core::ToolbarItem],
+    animate: bool,
+) -> Vec<seepui_core::ToolbarItem> {
+    let mut newly = Vec::new();
+    for item in current {
+        if !present.contains(item) {
+            if animate {
+                newly.push(*item);
+                if !entering.contains(item) {
+                    entering.push(*item);
+                }
+            }
+        }
+    }
+    if !animate {
+        *present = current.to_vec();
+        return newly;
+    }
+    entering.retain(|item| current.contains(item));
+    for (idx, item) in present.iter().enumerate() {
+        if !current.contains(item) && !leaving.iter().any(|(_, l)| l == item) {
+            leaving.push((idx, *item));
+        }
+    }
+    leaving.retain(|(_, item)| !current.contains(item));
+    *present = current.to_vec();
+    newly
+}
+
+/// Eases a list item between collapsed (0) and shown (1), with a one-frame start at 0 so newly
+/// arrived items fade/grow in on the following frames.
+#[allow(clippy::too_many_arguments)]
+fn toolbar_item_anim(
+    ui: &mut Ui<'_>,
+    entering: &mut Vec<seepui_core::ToolbarItem>,
+    area: &'static str,
+    item: seepui_core::ToolbarItem,
+    newly: bool,
+    collapsed: bool,
+    at_rest: bool,
+    motion: cpui::Motion,
+) -> f32 {
+    let key = ("toolbar-item-anim", area, item.id());
+    if newly && !collapsed {
+        ui.request_repaint();
+        return ui.animate_with(key, 0.0, motion);
+    }
+    if collapsed {
+        entering.retain(|i| *i != item);
+        return ui.animate_with(key, 0.0, cpui::Motion::new(0.14).ease_out());
+    }
+    if entering.contains(&item) {
+        let v = ui.animate_with(key, 1.0, motion);
+        if v >= 0.999 {
+            entering.retain(|i| *i != item);
+        }
+        v
+    } else if at_rest {
+        1.0
+    } else {
+        ui.animate_with(key, 1.0, motion)
+    }
+}
+
+/// Eases a just-removed item from shown to collapsed using the same animation key as when it was
+/// live, so it shrinks away smoothly where it used to sit.
+fn toolbar_item_leave_anim(
+    ui: &mut Ui<'_>,
+    area: &'static str,
+    item: seepui_core::ToolbarItem,
+    motion: cpui::Motion,
+) -> f32 {
+    ui.animate_with(("toolbar-item-anim", area, item.id()), 0.0, motion)
+}
+
+/// Renders the insertion placeholder slot at scale `t` (0..=1); its width, height and gap
+/// contribution all scale together so items after it slide right smoothly.
+fn render_toolbar_placeholder(ui: &mut Ui<'_>, cell: f32, gap: f32, t: f32, accent: Color) {
+    let t = t.clamp(0.0, 1.0);
+    let size = (cell * t).max(0.0);
+    ui.container(
+        Style::row()
+            .w(size)
+            .h(size)
+            .mr(gap * (t - 1.0))
+            .rounded(8.0 * t)
+            .bg(accent.alpha(0.14))
+            .border(1.0, accent.alpha(0.75))
+            .opacity(t),
+    )
+    .children(|_| {});
+}
+
+/// Computes the flow height for `count` cells in a card of width `card_w`, using the same uniform
+/// grid the insertion preview uses.
+fn toolbar_flow_height(card_w: f32, count: usize, cell: f32, gap: f32) -> f32 {
+    if count == 0 {
+        return 0.0;
+    }
+    let inner_w = (card_w - TOOLBAR_CARD_PAD * 2.0).max(0.0);
+    let cols = if inner_w > 0.0 {
+        (((inner_w + gap) / (cell + gap)).floor() as usize).max(1)
+    } else {
+        1
+    };
+    let rows = count.div_ceil(cols).max(1);
+    rows as f32 * cell + (rows as f32 - 1.0) * gap
+}
+
+/// Renders the dashed placeholder shown when a toolbar area has no visible tools.
+fn render_toolbar_empty_placeholder(
+    ui: &mut Ui<'_>,
+    label: impl std::fmt::Display,
+    height: f32,
+    muted: Color,
+    border: Color,
+) {
+    ui.container(
+        Style::row()
+            .w_fill()
+            .h(height)
+            .rounded(8)
+            .items_center()
+            .justify_center()
+            .border(1.0, border)
+            .border_dashed(),
+    )
+    .text_size(12)
+    .text_color(muted)
+    .children(|ui| {
+        ui.text(label);
+    });
+}
+
+/// Renders a toolbar item cell scaled by `v` (0..=1), keeping its gap contribution in step so the
+/// surrounding items slide without jumps.
+fn render_toolbar_ghost_cell(
+    ui: &mut Ui<'_>,
+    bmp: &Bitmap,
+    cell: f32,
+    icon_px: f32,
+    gap: f32,
+    v: f32,
+    bg: Color,
+) {
+    let v = v.clamp(0.0, 1.0);
+    let size = (cell * v).max(0.0);
+    let icon = (icon_px * v).max(0.0);
+    ui.container(
+        Style::row()
+            .w(size)
+            .h(size)
+            .mr(gap * (v - 1.0))
+            .rounded(8.0 * v)
+            .items_center()
+            .justify_center()
+            .opacity(v),
+    )
+    .bg(bg)
+    .children(|ui| {
+        ui.image(bmp).size(icon, icon);
+    });
+}
+
+/// Inner padding of the enabled/available cards, matching `p(12)`.
+const TOOLBAR_CARD_PAD: f32 = 12.0;
+
+/// Finds the insertion slot for `pointer` in the enabled card using its fixed uniform grid
+/// (cells of `cell` with `gap`), independent of placeholder/animation shifts so the slot never
+/// jitters at cell or card edges. `count` excludes the dragged item when reordering in place.
+fn toolbar_grid_insertion(
+    card: Rect,
+    count: usize,
+    cell: f32,
+    gap: f32,
+    pointer: (f32, f32),
+) -> Option<usize> {
+    let inner_x = card.x + TOOLBAR_CARD_PAD;
+    let inner_y = card.y + TOOLBAR_CARD_PAD;
+    let inner_w = card.w - TOOLBAR_CARD_PAD * 2.0;
+    if inner_w <= 0.0 {
+        return None;
+    }
+    let cols = (((inner_w + gap) / (cell + gap)).floor() as usize).max(1);
+    let rows = count.div_ceil(cols).max(1);
+    let step = cell + gap;
+    let content_h = rows as f32 * step - gap;
+    let area = Rect::new(
+        inner_x - gap,
+        inner_y - gap,
+        inner_w + gap * 2.0,
+        content_h + gap * 2.0,
+    );
+    if !area.contains(pointer.0, pointer.1) {
+        return None;
+    }
+    if count == 0 {
+        return Some(0);
+    }
+    let (px, py) = pointer;
+    let mut best = 0usize;
+    let mut best_d = f32::MAX;
+    let mut best_cx = inner_x;
+    for idx in 0..count {
+        let col = idx % cols;
+        let row = idx / cols;
+        let cx = inner_x + col as f32 * step + cell * 0.5;
+        let cy = inner_y + row as f32 * step + cell * 0.5;
+        let dx = px - cx;
+        let dy = py - cy;
+        let d = dx * dx + dy * dy;
+        if d < best_d {
+            best_d = d;
+            best = idx;
+            best_cx = cx;
+        }
+    }
+    Some(if px < best_cx { best } else { best + 1 })
+}
+
+/// Builds the ordered flow entries for a list, interleaving leaving ghosts near where they sat.
+fn toolbar_flow_entries(
+    items: &[seepui_core::ToolbarItem],
+    leaving: &[(usize, seepui_core::ToolbarItem)],
+) -> Vec<ToolbarFlowEntry> {
+    let mut ghosts = leaving.to_vec();
+    ghosts.sort_by_key(|(idx, _)| *idx);
+    let mut entries = Vec::new();
+    let mut gi = 0usize;
+    for i in 0..=items.len() {
+        while gi < ghosts.len() && ghosts[gi].0 <= i {
+            entries.push(ToolbarFlowEntry::Ghost(ghosts[gi].1));
+            gi += 1;
+        }
+        if i < items.len() {
+            entries.push(ToolbarFlowEntry::Present(items[i]));
+        }
+    }
+    while gi < ghosts.len() {
+        entries.push(ToolbarFlowEntry::Ghost(ghosts[gi].1));
+        gi += 1;
+    }
+    entries
+}
+
+/// Custom-area tag used to paint the toolbar drag preview in the settings window.
+pub const TOOLBAR_PREVIEW_TAG: u32 = 9000;
+
+/// Paints the toolbar customization tab's drag preview from the state the UI computed this frame.
+pub fn paint_toolbar_drag_preview(app: &SeePuiApp, frame: &mut cpui::Frame<'_>, rect: Rect) {
+    use cpui::StrokeStyle;
+    let Some(preview) = app.toolbar_drag_preview.as_ref() else {
+        return;
+    };
+    let opacity = preview.opacity.clamp(0.0, 1.0);
+    if opacity <= 0.0 || rect.w <= 0.0 || rect.h <= 0.0 {
+        return;
+    }
+    let radius = preview.radius;
+    let icon = preview.icon_size;
+    let icon_rect = Rect::new(
+        rect.x + (rect.w - icon) * 0.5,
+        rect.y + (rect.h - icon) * 0.5,
+        icon,
+        icon,
+    );
+    let (bw, bh) = preview.bitmap.size();
+    frame.with_opacity(opacity, |frame| {
+        let bounds = frame.bounds();
+        frame.shadow(rect, radius, 16.0, 4.0, preview.shadow, None);
+        frame.rounded(rect, radius, preview.accent);
+        frame.stroke_rounded(rect, radius, StrokeStyle::new(1.0), preview.border, bounds);
+        frame.pixels_scaled(icon_rect, bw, bh, preview.bitmap.rgba(), bounds);
+    });
+}
+
+/// Draws the dragging icon preview centered on the pointer, scaled and faded by `t` (0..=1).
+/// The overlay root is zero-sized and the preview itself is a pointer-passive custom area, so it
+/// never blocks drop targets underneath.
+fn render_toolbar_drag_preview(
+    ui: &mut Ui<'_>,
+    app: &mut SeePuiApp,
+    bmp: &Bitmap,
+    pointer: (f32, f32),
+    icon_px: f32,
+    min_cell: f32,
+    t: f32,
+    accent: Color,
+    active_fg: Color,
+    shadow: Color,
+) {
+    use cpui::Place;
+    let tc = t.clamp(0.0, 1.0);
+    let preview_cell = (icon_px + 16.0).max(min_cell);
+    let scale = 0.86 + 0.14 * tc;
+    let size = preview_cell * scale;
+    let place = Place::At(pointer.0 - size * 0.5, pointer.1 - size * 0.5);
+    app.toolbar_drag_preview = Some(crate::app::ToolbarDragPreviewPaint {
+        bitmap: bmp.clone(),
+        radius: 9.0 * scale,
+        icon_size: icon_px * scale,
+        accent,
+        border: active_fg.alpha(0.22),
+        shadow: shadow.alpha(0.35),
+        opacity: tc,
+    });
+    ui.overlay(place).w(0.0).h(0.0).children(|ui| {
+        ui.custom_area(TOOLBAR_PREVIEW_TAG, size, size)
+            .pointer_events_none();
+    });
+}
+
+/// Renders the Toolbar customization tab: the enabled items area on top (drag to reorder or
+/// remove) and the available items area below (drag up to enable). Clicking an icon toggles its
+/// enabled state. Also exposes the toolbar icon-size slider.
+fn render_toolbar_tab(ui: &mut Ui<'_>, app: &mut SeePuiApp, muted: Color) {
+    use cpui::{CursorIcon, Motion};
+    use seepui_core::ToolbarItem;
+
+    let theme = ui.theme();
+    let fg = theme.foreground;
+    let active_fg = theme.accent_foreground;
+    let accent = theme.accent;
+    let shadow = theme.shadow;
+
+    let icon_px = app.state.config.toolbar.icon_px();
+    let cache_icon = |app: &mut SeePuiApp, item: ToolbarItem, color: Color| -> Bitmap {
+        let icon = match item {
+            ToolbarItem::Rectangle => LucideIcon::Square,
+            ToolbarItem::Line => LucideIcon::Minus,
+            ToolbarItem::Ellipse => LucideIcon::Circle,
+            ToolbarItem::Arrow => LucideIcon::ArrowUpRight,
+            ToolbarItem::Brush => LucideIcon::Brush,
+            ToolbarItem::Highlighter => LucideIcon::Highlighter,
+            ToolbarItem::Mosaic => LucideIcon::Grid3x3,
+            ToolbarItem::Text => LucideIcon::Type,
+            ToolbarItem::Watermark => LucideIcon::Stamp,
+            ToolbarItem::Undo => LucideIcon::Undo2,
+            ToolbarItem::Redo => LucideIcon::Redo2,
+            ToolbarItem::Scroll => LucideIcon::ScrollText,
+            ToolbarItem::Ocr => LucideIcon::ScanText,
+            ToolbarItem::Save => LucideIcon::Save,
+            ToolbarItem::Pin => LucideIcon::Pin,
+            ToolbarItem::Close => LucideIcon::X,
+            ToolbarItem::Confirm => LucideIcon::Check,
+        };
+        app.icons.get(icon, color)
+    };
+    let item_label = |item: ToolbarItem| -> String {
+        match item {
+            ToolbarItem::Rectangle => t!("tool-rect").to_string(),
+            ToolbarItem::Line => t!("tool-line").to_string(),
+            ToolbarItem::Ellipse => t!("tool-ellipse").to_string(),
+            ToolbarItem::Arrow => t!("tool-arrow").to_string(),
+            ToolbarItem::Brush => t!("tool-brush").to_string(),
+            ToolbarItem::Highlighter => t!("tool-highlighter").to_string(),
+            ToolbarItem::Mosaic => t!("tool-mosaic").to_string(),
+            ToolbarItem::Text => t!("tool-text").to_string(),
+            ToolbarItem::Watermark => t!("tool-watermark").to_string(),
+            ToolbarItem::Undo => t!("action-undo").to_string(),
+            ToolbarItem::Redo => t!("action-redo").to_string(),
+            ToolbarItem::Scroll => t!("action-scroll").to_string(),
+            ToolbarItem::Ocr => t!("action-ocr").to_string(),
+            ToolbarItem::Save => t!("action-save").to_string(),
+            ToolbarItem::Pin => t!("action-pin").to_string(),
+            ToolbarItem::Close => t!("action-close").to_string(),
+            ToolbarItem::Confirm => t!("action-confirm").to_string(),
+        }
+    };
+
+    let cell = (icon_px + 16.0).max(26.0).round();
+    let gap = 6.0_f32;
+    let motion_in = Motion::new(0.18).cubic_bezier(0.2, 0.0, 0.0, 1.0);
+    let motion_out = Motion::new(0.14).ease_out();
+    let motion_ph = Motion::new(0.16).cubic_bezier(0.2, 0.0, 0.0, 1.0);
+    let motion_preview = Motion::new(0.16).cubic_bezier(0.2, 0.0, 0.0, 1.0);
+
+    // First time the tab renders (e.g. after switching tabs) the lists are shown at rest: no
+    // enter animation, no layout settling from a previous visit.
+    let first_render = !ui.local("toolbar-tab-primed", || false);
+    if first_render {
+        ui.local_mut("toolbar-tab-primed", || false, |primed| *primed = true);
+    }
+
+    app.toolbar_drag_preview = None;
+
+    // Tab-level animation/layout state, taken out for this frame and stored back at the end.
+    let mut anim: ToolbarTabAnim = if first_render {
+        ToolbarTabAnim::default()
+    } else {
+        ui.local_mut("toolbar-tab-anim", ToolbarTabAnim::default, std::mem::take)
+    };
+    let pointer = ui.pointer();
+    let drag_payload_now = ui.drag_payload::<ToolbarDragPayload>().copied();
+    let drag_session = anim.drag_session;
+    // Keeps the dragged item's own cell collapsed on the frame the drag ends (when the payload is
+    // already gone but the drop is applied at the end of this frame).
+    let drag_payload =
+        drag_payload_now.or(drag_session.map(|(item, from_enabled)| ToolbarDragPayload {
+            item,
+            from_enabled,
+            index: 0,
+        }));
+
+    // Pending edits applied after rendering so both areas observe the same state this frame.
+    let mut enabled = app.state.config.toolbar.items.clone();
+    let current_available: Vec<ToolbarItem> = ToolbarItem::ALL
+        .iter()
+        .copied()
+        .filter(|item| !enabled.contains(item))
+        .collect();
+    let new_enabled = sync_toolbar_anim_list(
+        &mut anim.enabled_present,
+        &mut anim.enabled_entering,
+        &mut anim.enabled_leaving,
+        &enabled,
+        !first_render,
+    );
+    let new_available = sync_toolbar_anim_list(
+        &mut anim.available_present,
+        &mut anim.available_entering,
+        &mut anim.available_leaving,
+        &current_available,
+        !first_render,
+    );
+
+    // Count visible (non-collapsed) items in each area and remember the area's content height so
+    // an emptied area keeps its height and can still show its placeholder.
+    let enabled_visible_count = enabled
+        .iter()
+        .filter(|item| !drag_payload.is_some_and(|p| p.from_enabled && p.item == **item))
+        .count();
+    let available_visible_count = current_available
+        .iter()
+        .filter(|item| !drag_payload.is_some_and(|p| !p.from_enabled && p.item == **item))
+        .count();
+    if enabled_visible_count > 0 {
+        anim.enabled_last_content_h = match anim.enabled_card_rect {
+            Some(card) => toolbar_flow_height(card.w, enabled_visible_count, cell, gap),
+            None => anim.enabled_last_content_h.max(cell),
+        };
+    }
+    if available_visible_count > 0 {
+        anim.available_last_content_h = match anim.available_card_rect {
+            Some(card) => toolbar_flow_height(card.w, available_visible_count, cell, gap),
+            None => anim.available_last_content_h.max(cell),
+        };
+    }
+    let enabled_empty_h = anim.enabled_last_content_h.max(cell);
+    let available_empty_h = anim.available_last_content_h.max(cell);
+
+    // Where the dragged icon would be inserted in the enabled area right now.
+    let mut active_insert: Option<usize> = None;
+    if let Some(payload) = drag_payload_now {
+        if let (Some(ptr), Some(card)) = (pointer, anim.enabled_card_rect) {
+            let count = enabled.len()
+                - usize::from(payload.from_enabled && enabled.contains(&payload.item));
+            active_insert = toolbar_grid_insertion(card, count, cell, gap, ptr);
+        }
+    }
+    if let Some(idx) = active_insert {
+        if let Some(slot) = anim
+            .placeholder_slots
+            .iter_mut()
+            .find(|slot| slot.idx == idx)
+        {
+            slot.active = true;
+        } else {
+            anim.placeholder_slots.push(ToolbarPlaceholderSlot {
+                idx,
+                active: true,
+                fresh: true,
+            });
+        }
+    }
+    for slot in &mut anim.placeholder_slots {
+        if Some(slot.idx) != active_insert {
+            slot.active = false;
+        }
+    }
+
+    // Where the dragged icon would be inserted in the available area: for an enabled item being
+    // dragged down, the spot matching the default all-tools order it will take once disabled.
+    let mut available_active_insert: Option<usize> = None;
+    if let Some(payload) = drag_payload_now.filter(|p| p.from_enabled) {
+        if let (Some(ptr), Some(card)) = (pointer, anim.available_card_rect) {
+            if card.inset(-6.0, -6.0).contains(ptr.0, ptr.1) {
+                let order = ToolbarItem::ALL
+                    .iter()
+                    .position(|it| *it == payload.item)
+                    .unwrap_or(usize::MAX);
+                let insert = current_available
+                    .iter()
+                    .filter(|other| {
+                        ToolbarItem::ALL
+                            .iter()
+                            .position(|it| it == *other)
+                            .unwrap_or(usize::MAX)
+                            < order
+                    })
+                    .count();
+                available_active_insert = Some(insert);
+            }
+        }
+    }
+    if let Some(idx) = available_active_insert {
+        if let Some(slot) = anim
+            .available_placeholder_slots
+            .iter_mut()
+            .find(|slot| slot.idx == idx)
+        {
+            slot.active = true;
+        } else {
+            anim.available_placeholder_slots
+                .push(ToolbarPlaceholderSlot {
+                    idx,
+                    active: true,
+                    fresh: true,
+                });
+        }
+    }
+    for slot in &mut anim.available_placeholder_slots {
+        if Some(slot.idx) != available_active_insert {
+            slot.active = false;
+        }
+    }
+
+    let mut move_to_enabled: Option<(usize, usize)> = None; // (from, insert index without source)
+    let mut remove_from_enabled: Option<usize> = None;
+    let mut disable_item: Option<usize> = None;
+    let mut enable_item: Option<(ToolbarItem, Option<usize>)> = None;
+
+    ui.container(Style::row().w_fill().items_center().gap(12))
+        .children(|ui| {
+            ui.container(Style::row().w_fill())
+                .text_size(12)
+                .text_color(muted)
+                .children(|ui| {
+                    ui.text(t!("settings-toolbar-hint"));
+                });
+        });
+
+    render_section_header(ui, t!("settings-toolbar-enabled-section"));
+
+    let enabled_show_empty = enabled_visible_count == 0
+        && anim.enabled_leaving.is_empty()
+        && anim.placeholder_slots.is_empty();
+    let mut enabled_card_style = Style::column().w_fill().p(12).rounded(12).gap(8);
+    if enabled_visible_count == 0 {
+        enabled_card_style = enabled_card_style.min_h(enabled_empty_h + TOOLBAR_CARD_PAD * 2.0);
+    }
+    let enabled_card = ui.container(enabled_card_style).bg_surface().bordered();
+    let (_, card_resp) = enabled_card.children_with_response(|ui| {
+        if enabled_show_empty {
+            render_toolbar_empty_placeholder(
+                ui,
+                t!("settings-toolbar-placeholder-enable"),
+                enabled_empty_h,
+                muted,
+                theme.border_strong,
+            );
+            return;
+        }
+
+        ui.flow().w_fill().gap(gap).children(|ui| {
+            // Placeholder scales (0..=1); a new insertion slot starts at 0 for one frame, then
+            // eases to 1 so existing icons are pushed right smoothly. Old slots shrink away.
+            let mut slot_ts: Vec<(usize, f32)> = Vec::new();
+            for slot in &anim.placeholder_slots {
+                let key = ("toolbar-placeholder", slot.idx);
+                let t = if slot.active && slot.fresh {
+                    ui.request_repaint();
+                    ui.animate_with(key, 0.0, motion_ph)
+                } else {
+                    ui.animate_with(key, if slot.active { 1.0 } else { 0.0 }, motion_ph)
+                };
+                slot_ts.push((slot.idx, t));
+            }
+            for slot in &mut anim.placeholder_slots {
+                if slot.active {
+                    slot.fresh = false;
+                }
+            }
+            let mut drawn_slots = vec![false; slot_ts.len()];
+            let draw_slot_at = |ui: &mut Ui<'_>, at: usize, drawn: &mut [bool]| {
+                let mut drew = false;
+                for (i, (idx, t)) in slot_ts.iter().enumerate() {
+                    if !drawn[i] && *idx == at {
+                        render_toolbar_placeholder(ui, cell, gap, *t, accent);
+                        drawn[i] = true;
+                        drew = true;
+                    }
+                }
+                drew
+            };
+
+            let entries = toolbar_flow_entries(&enabled, &anim.enabled_leaving);
+            let mut non_source = 0usize;
+            let mut keep_leaving: Vec<(usize, ToolbarItem)> = Vec::new();
+
+            for entry in entries {
+                match entry {
+                    ToolbarFlowEntry::Ghost(item) => {
+                        let v = toolbar_item_leave_anim(ui, "enabled", item, motion_out);
+                        if v > 0.002 {
+                            if let Some(pos) =
+                                anim.enabled_leaving.iter().position(|(_, it)| *it == item)
+                            {
+                                keep_leaving.push(anim.enabled_leaving[pos]);
+                            }
+                            let bmp = cache_icon(app, item, active_fg);
+                            render_toolbar_ghost_cell(ui, &bmp, cell, icon_px, gap, v, accent);
+                        }
+                    }
+                    ToolbarFlowEntry::Present(item) => {
+                        draw_slot_at(ui, non_source, &mut drawn_slots);
+                        let is_source =
+                            drag_payload.is_some_and(|p| p.from_enabled && p.item == item);
+                        let newly = new_enabled.contains(&item);
+                        let v = toolbar_item_anim(
+                            ui,
+                            &mut anim.enabled_entering,
+                            "enabled",
+                            item,
+                            newly,
+                            is_source,
+                            first_render,
+                            motion_in,
+                        );
+                        let idx = enabled.iter().position(|i| *i == item).unwrap_or(0);
+                        let label = item_label(item);
+                        let bmp = cache_icon(app, item, active_fg);
+                        let vc = v.clamp(0.0, 1.0);
+                        let size = (cell * vc).max(0.0);
+                        let icon_size = (icon_px * vc).max(0.0);
+                        let resp = ui.key(("toolbar-cell-enabled", item), |ui| {
+                            let cell_el = ui
+                                .container(
+                                    Style::row()
+                                        .w(size)
+                                        .h(size)
+                                        .mr(gap * (vc - 1.0))
+                                        .rounded(8.0 * vc)
+                                        .items_center()
+                                        .justify_center()
+                                        .opacity(vc),
+                                )
+                                .bg(accent);
+                            let (_, resp) = cell_el.children_with_response(|ui| {
+                                ui.image(&bmp).size(icon_size, icon_size);
+                            });
+                            resp
+                        });
+                        if vc > 0.5 {
+                            ui.tooltip(&resp, &label);
+                            if resp.hovered() {
+                                ui.set_cursor(CursorIcon::Grab);
+                            }
+                        }
+                        let dragging = ui.drag_source(&resp, || ToolbarDragPayload {
+                            item,
+                            from_enabled: true,
+                            index: idx,
+                        });
+                        if dragging {
+                            ui.set_cursor(CursorIcon::Grabbing);
+                        }
+                        if resp.clicked() && !dragging {
+                            disable_item = Some(idx);
+                        }
+                        if !is_source {
+                            non_source += 1;
+                        }
+                    }
+                }
+            }
+            draw_slot_at(ui, non_source, &mut drawn_slots);
+            anim.enabled_leaving = keep_leaving;
+            anim.placeholder_slots.retain(|slot| {
+                slot.active
+                    || slot_ts
+                        .iter()
+                        .any(|(idx, t)| *idx == slot.idx && *t > 0.002)
+            });
+        });
+    });
+
+    // Dropping on the enabled card inserts at the position previewed by the pointer.
+    {
+        let mut target = ui.drop_target::<ToolbarDragPayload>(&card_resp);
+        if target.hovered() {
+            if let Some(payload) = target.drop() {
+                let card_rect = card_resp.rect();
+                let insert = match pointer {
+                    Some(ptr) => {
+                        let count = enabled.len()
+                            - usize::from(payload.from_enabled && enabled.contains(&payload.item));
+                        toolbar_grid_insertion(card_rect, count, cell, gap, ptr)
+                            .unwrap_or(enabled.len())
+                    }
+                    None => enabled.len(),
+                };
+                if payload.from_enabled {
+                    move_to_enabled = Some((payload.index, insert));
+                } else {
+                    enable_item = Some((payload.item, Some(insert)));
+                }
+            }
+        }
+    }
+    anim.enabled_card_rect = Some(card_resp.rect());
+
+    render_section_header(ui, t!("settings-toolbar-available-section"));
+
+    let available_children = current_available;
+    let available_show_empty = available_visible_count == 0
+        && anim.available_leaving.is_empty()
+        && anim.available_placeholder_slots.is_empty();
+    let mut available_card_style = Style::column().w_fill().p(12).rounded(12).gap(8);
+    if available_visible_count == 0 {
+        available_card_style =
+            available_card_style.min_h(available_empty_h + TOOLBAR_CARD_PAD * 2.0);
+    }
+    let available_card = ui.container(available_card_style).bg_surface().bordered();
+    let (_, avail_resp) = available_card.children_with_response(|ui| {
+        if available_show_empty {
+            render_toolbar_empty_placeholder(
+                ui,
+                t!("settings-toolbar-placeholder-disable"),
+                available_empty_h,
+                muted,
+                theme.border_strong,
+            );
+            return;
+        }
+        ui.flow().w_fill().gap(gap).children(|ui| {
+            let mut slot_ts: Vec<(usize, f32)> = Vec::new();
+            for slot in &anim.available_placeholder_slots {
+                let key = ("toolbar-available-placeholder", slot.idx);
+                let t = if slot.active && slot.fresh {
+                    ui.request_repaint();
+                    ui.animate_with(key, 0.0, motion_ph)
+                } else {
+                    ui.animate_with(key, if slot.active { 1.0 } else { 0.0 }, motion_ph)
+                };
+                slot_ts.push((slot.idx, t));
+            }
+            for slot in &mut anim.available_placeholder_slots {
+                if slot.active {
+                    slot.fresh = false;
+                }
+            }
+            let mut drawn_slots = vec![false; slot_ts.len()];
+            let draw_slot_at = |ui: &mut Ui<'_>, at: usize, drawn: &mut [bool]| {
+                for (i, (idx, t)) in slot_ts.iter().enumerate() {
+                    if !drawn[i] && *idx == at {
+                        render_toolbar_placeholder(ui, cell, gap, *t, accent);
+                        drawn[i] = true;
+                    }
+                }
+            };
+            let entries = toolbar_flow_entries(&available_children, &anim.available_leaving);
+            let mut keep_leaving: Vec<(usize, ToolbarItem)> = Vec::new();
+            let mut present_idx = 0usize;
+            for entry in entries {
+                match entry {
+                    ToolbarFlowEntry::Ghost(item) => {
+                        let v = toolbar_item_leave_anim(ui, "available", item, motion_out);
+                        if v > 0.002 {
+                            if let Some(pos) = anim
+                                .available_leaving
+                                .iter()
+                                .position(|(_, it)| *it == item)
+                            {
+                                keep_leaving.push(anim.available_leaving[pos]);
+                            }
+                            let bmp = cache_icon(app, item, fg);
+                            render_toolbar_ghost_cell(ui, &bmp, cell, icon_px, gap, v, theme.muted);
+                        }
+                    }
+                    ToolbarFlowEntry::Present(item) => {
+                        draw_slot_at(ui, present_idx, &mut drawn_slots);
+                        present_idx += 1;
+                        let is_source =
+                            drag_payload.is_some_and(|p| !p.from_enabled && p.item == item);
+                        let newly = new_available.contains(&item);
+                        let v = toolbar_item_anim(
+                            ui,
+                            &mut anim.available_entering,
+                            "available",
+                            item,
+                            newly,
+                            is_source,
+                            first_render,
+                            motion_in,
+                        );
+                        let label = item_label(item);
+                        let bmp = cache_icon(app, item, fg);
+                        let vc = v.clamp(0.0, 1.0);
+                        let size = (cell * vc).max(0.0);
+                        let icon_size = (icon_px * vc).max(0.0);
+                        let resp = ui.key(("toolbar-cell-available", item), |ui| {
+                            let cell_el = ui
+                                .container(
+                                    Style::row()
+                                        .w(size)
+                                        .h(size)
+                                        .mr(gap * (vc - 1.0))
+                                        .rounded(8.0 * vc)
+                                        .items_center()
+                                        .justify_center()
+                                        .opacity(vc),
+                                )
+                                .bg(theme.muted);
+                            let (_, resp) = cell_el.children_with_response(|ui| {
+                                ui.image(&bmp).size(icon_size, icon_size);
+                            });
+                            resp
+                        });
+                        if vc > 0.5 {
+                            ui.tooltip(&resp, &label);
+                            if resp.hovered() {
+                                ui.set_cursor(CursorIcon::Grab);
+                            }
+                        }
+                        let dragging = ui.drag_source(&resp, || ToolbarDragPayload {
+                            item,
+                            from_enabled: false,
+                            index: 0,
+                        });
+                        if dragging {
+                            ui.set_cursor(CursorIcon::Grabbing);
+                        }
+                        if resp.clicked() && !dragging {
+                            enable_item = Some((item, None));
+                        }
+                    }
+                }
+            }
+            draw_slot_at(ui, present_idx, &mut drawn_slots);
+            anim.available_leaving = keep_leaving;
+            anim.available_placeholder_slots.retain(|slot| {
+                slot.active
+                    || slot_ts
+                        .iter()
+                        .any(|(idx, t)| *idx == slot.idx && *t > 0.002)
+            });
+        });
+    });
+
+    anim.available_card_rect = Some(avail_resp.rect());
+
+    // Dropping an enabled icon onto the available card disables it.
+    {
+        let mut target = ui.drop_target::<ToolbarDragPayload>(&avail_resp);
+        if target.hovered() {
+            if let Some(payload) = target.drop() {
+                if payload.from_enabled {
+                    remove_from_enabled = Some(payload.index);
+                }
+            }
+        }
+    }
+
+    // Icon-size slider.
+    ui.container(Style::row().w_fill().items_center().gap(12))
+        .children(|ui| {
+            ui.text(t!("settings-toolbar-icon-size"));
+            ui.spacer();
+            let mut size = i32::from(app.state.config.toolbar.icon_size.clamp(10, 28));
+            if ui.slider(&mut size, 10..=28).w(160).changed() {
+                app.state.config.toolbar.icon_size = size.clamp(10, 28) as u8;
+                app.wake_now();
+            }
+            ui.container(Style::row().w(42).justify_end())
+                .text_size(12.5)
+                .text_color(muted)
+                .children(|ui| {
+                    ui.text(format!("{size}px"));
+                });
+        });
+
+    // Drag preview: the dragged icon follows the pointer centered exactly under it, popping in
+    // with a small scale/fade animation and shrinking away after a drop.
+    let preview_key = "toolbar-drag-preview";
+    if let Some(payload) = ui.drag_payload::<ToolbarDragPayload>() {
+        if let Some((px, py)) = pointer {
+            let fresh = !anim.preview_visible;
+            anim.preview_visible = true;
+            anim.preview_item = Some(payload.item);
+            anim.preview_pos = (px, py);
+            let bmp = cache_icon(app, payload.item, active_fg);
+            let t = if fresh {
+                ui.request_repaint();
+                ui.animate_with(preview_key, 0.0, motion_preview)
+            } else {
+                ui.animate_with(preview_key, 1.0, motion_preview)
+            };
+            render_toolbar_drag_preview(
+                ui,
+                app,
+                &bmp,
+                (px, py),
+                icon_px,
+                cell,
+                t,
+                accent,
+                active_fg,
+                shadow,
+            );
+        } else if anim.preview_visible {
+            let t = ui.animate_with(preview_key, 0.0, motion_out);
+            if t > 0.002 {
+                if let Some(item) = anim.preview_item {
+                    let bmp = cache_icon(app, item, active_fg);
+                    render_toolbar_drag_preview(
+                        ui,
+                        app,
+                        &bmp,
+                        anim.preview_pos,
+                        icon_px,
+                        cell,
+                        t,
+                        accent,
+                        active_fg,
+                        shadow,
+                    );
+                }
+            } else {
+                anim.preview_visible = false;
+                anim.preview_item = None;
+            }
+        }
+    } else if anim.preview_visible {
+        let t = ui.animate_with(preview_key, 0.0, motion_out);
+        if t > 0.002 {
+            if let Some(item) = anim.preview_item {
+                let bmp = cache_icon(app, item, active_fg);
+                render_toolbar_drag_preview(
+                    ui,
+                    app,
+                    &bmp,
+                    anim.preview_pos,
+                    icon_px,
+                    cell,
+                    t,
+                    accent,
+                    active_fg,
+                    shadow,
+                );
+            }
+        } else {
+            anim.preview_visible = false;
+            anim.preview_item = None;
+        }
+    }
+
+    // Apply edits.
+    if let Some(idx) = disable_item {
+        if idx < enabled.len() {
+            enabled.remove(idx);
+        }
+    }
+    if let Some((from, to)) = move_to_enabled {
+        if from < enabled.len() {
+            let item = enabled.remove(from);
+            let target = to.min(enabled.len());
+            enabled.insert(target, item);
+        }
+    }
+    if let Some(idx) = remove_from_enabled {
+        if idx < enabled.len() {
+            enabled.remove(idx);
+        }
+    }
+    if let Some((item, pos)) = enable_item {
+        if !enabled.contains(&item) {
+            let target = pos.unwrap_or(enabled.len()).min(enabled.len());
+            enabled.insert(target, item);
+        }
+    }
+    if enabled != app.state.config.toolbar.items {
+        app.state.config.toolbar.items = enabled;
+        app.wake_now();
+    }
+    anim.drag_session = drag_payload_now.map(|p| (p.item, p.from_enabled));
+    ui.local_mut("toolbar-tab-anim", ToolbarTabAnim::default, |s| {
+        *s = anim;
+    });
 }

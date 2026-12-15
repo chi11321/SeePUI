@@ -201,3 +201,13 @@ settings-update-up-to-date = 已是最新版本
 settings-update-available = 發現新版本 { $version }
 settings-update-download = 前往下載
 settings-update-failed = 檢查更新失敗：{ $error }
+
+# Toolbar settings tab
+settings-tab-toolbar = 工具列
+settings-toolbar-enabled-section = 已啟用工具
+settings-toolbar-available-section = 所有工具
+settings-toolbar-hint = 在兩個區域之間拖曳圖示即可啟用、停用或調整順序，點擊圖示可快速切換。
+settings-toolbar-placeholder-enable = 將工具拖曳到此處以啟用
+settings-toolbar-placeholder-disable = 將工具拖曳到此處以停用
+settings-toolbar-icon-size = 圖示大小
+settings-toolbar-drop-remove = 拖到此處移除

@@ -19,7 +19,7 @@ seepui-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-ureq.workspace = true
+minreq.workspace = true
 
 pure-onnx-ocr = { workspace = true, optional = true }
 

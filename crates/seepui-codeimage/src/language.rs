@@ -1,4 +1,4 @@
-//! Supported clipboard code languages, heuristic language detection, and per-language
+//! Supported clipboard code languages, ML + heuristic language detection, and per-language
 //! lexical rules (keywords, comment markers, string delimiters).
 
 use serde::{Deserialize, Serialize};
@@ -528,10 +528,16 @@ pub(crate) enum AttributeStyle {
     Css,
 }
 
-/// Detects the most likely language of a clipboard snippet from heuristics.
+/// Minimum top-class probability for the embedded ML classifier to be trusted.
+const MODEL_MIN_CONFIDENCE: f32 = 0.5;
+
+/// Detects the most likely language of a clipboard snippet.
 ///
-/// Returns `None` when no language scores confidently enough to auto-open the editor,
-/// in which case the caller shows the manual language picker dialog.
+/// Exact structural signals (shebang, strict JSON, `<?php`, HTML doctype) are checked first,
+/// then a small embedded ML classifier ([`betlang`], a Magika student model) runs fully
+/// locally. When the model is not confident enough, keyword-based heuristics act as fallback.
+/// Returns `None` when nothing is confident enough, in which case the caller shows the manual
+/// language picker dialog.
 pub fn detect(source: &str) -> Option<Language> {
     let trimmed = source.trim();
     if trimmed.is_empty() {
@@ -552,6 +558,61 @@ pub fn detect(source: &str) -> Option<Language> {
         return Some(Language::Html);
     }
 
+    // Embedded ML classifier first; fall back to keyword heuristics when unsure.
+    detect_with_model(trimmed).or_else(|| detect_by_heuristics(trimmed))
+}
+
+/// Queries the embedded classifier and returns a language only when the top supported
+/// prediction is confident and clearly ahead of the runner-up.
+fn detect_with_model(text: &str) -> Option<Language> {
+    let detection = betlang::detect(text);
+    let mut supported = detection
+        .top_languages()
+        .filter_map(|(prob, lang)| map_model_language(lang).map(|lang| (lang, prob)));
+    let (best, prob) = supported.next()?;
+    if prob < MODEL_MIN_CONFIDENCE {
+        return None;
+    }
+    if let Some((_, second)) = supported.next() {
+        if second >= prob * 0.8 {
+            return None;
+        }
+    }
+    Some(best)
+}
+
+/// Maps a label from the embedded Magika student model to a supported [`Language`].
+fn map_model_language(lang: betlang::Language) -> Option<Language> {
+    Some(match lang {
+        betlang::Language::Rust => Language::Rust,
+        betlang::Language::Python => Language::Python,
+        betlang::Language::JavaScript => Language::JavaScript,
+        betlang::Language::TypeScript => Language::TypeScript,
+        betlang::Language::Go => Language::Go,
+        betlang::Language::C => Language::C,
+        betlang::Language::Cpp => Language::Cpp,
+        betlang::Language::Cs => Language::CSharp,
+        betlang::Language::Java => Language::Java,
+        betlang::Language::Kotlin => Language::Kotlin,
+        betlang::Language::Swift => Language::Swift,
+        betlang::Language::Ruby => Language::Ruby,
+        betlang::Language::Php => Language::Php,
+        betlang::Language::Shell => Language::Shell,
+        betlang::Language::Sql => Language::Sql,
+        betlang::Language::Lua => Language::Lua,
+        betlang::Language::Haskell => Language::Haskell,
+        betlang::Language::Json => Language::Json,
+        betlang::Language::Yaml => Language::Yaml,
+        betlang::Language::Toml => Language::Toml,
+        betlang::Language::Html => Language::Html,
+        betlang::Language::Css => Language::Css,
+        betlang::Language::Markdown => Language::Markdown,
+        _ => return None,
+    })
+}
+
+/// Weighted keyword heuristic fallback used when the ML classifier is not confident.
+fn detect_by_heuristics(trimmed: &str) -> Option<Language> {
     let mut scores: Vec<(Language, i32)> = Language::ALL
         .iter()
         .copied()
@@ -1240,6 +1301,14 @@ mod tests {
         assert_eq!(detect(""), None);
         assert_eq!(detect("hello world, just some prose here"), None);
         assert_eq!(detect("1\n2\n3"), None);
+    }
+
+    #[test]
+    fn model_maps_supported_languages() {
+        assert_eq!(detect("using System;\nclass Program { static void Main() { Console.WriteLine(\"hi\"); } }\n"), Some(Language::CSharp));
+        assert_eq!(detect("interface User {\n  id: number;\n}\n"), Some(Language::TypeScript));
+        assert_eq!(detect("name: seepui\nversion: 1\n"), Some(Language::Yaml));
+        assert_eq!(detect("[package]\nname = \"seepui\"\n"), Some(Language::Toml));
     }
 
     #[test]

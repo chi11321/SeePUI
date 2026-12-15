@@ -111,23 +111,10 @@ where
     Ok(dest_root)
 }
 
-fn build_http_agent() -> ureq::Agent {
-    let tls = ureq::tls::TlsConfig::builder()
-        .provider(ureq::tls::TlsProvider::NativeTls)
-        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-        .build();
-    let config = ureq::Agent::config_builder()
-        .tls_config(tls)
-        .timeout_connect(Some(Duration::from_secs(15)))
-        .timeout_recv_response(Some(Duration::from_secs(30)))
-        .timeout_recv_body(Some(Duration::from_secs(600)))
-        .max_redirects(8)
-        .build();
-    config.into()
-}
+/// Request timeout (seconds) for OCR model/binary downloads.
+const DOWNLOAD_TIMEOUT_SECS: u64 = 600;
 
 fn download_url_to_file<F>(
-    agent: &ureq::Agent,
     url: &str,
     dest: &Path,
     target: OcrDownloadTarget,
@@ -144,29 +131,33 @@ where
             .map_err(|e| format!("failed to create directory {}: {e}", parent.display()))?;
     }
 
-    let mut response = agent
-        .get(url)
-        .header("User-Agent", "SeePUI/0.1")
-        .call()
+    let mut response = minreq::get(url)
+        .with_header("User-Agent", "SeePUI/0.1")
+        .with_timeout(DOWNLOAD_TIMEOUT_SECS)
+        .with_max_redirects(8)
+        .send_lazy()
         .map_err(|e| format!("HTTP request failed for {url}: {e}"))?;
 
+    if !(200..300).contains(&response.status_code) {
+        return Err(format!("HTTP request failed for {url}: status {}", response.status_code));
+    }
+
     let total_bytes = response
-        .headers()
-        .get("content-length")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<u64>().ok());
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, v)| v.trim().parse::<u64>().ok());
 
     let part_path = dest.with_extension("part");
     let mut out = std::fs::File::create(&part_path)
         .map_err(|e| format!("failed to create {}: {e}", part_path.display()))?;
 
-    let mut reader = response.body_mut().as_reader();
     let mut buf = vec![0u8; 64 * 1024];
     let mut downloaded: u64 = 0;
     let mut last_emit = Instant::now() - Duration::from_secs(1);
 
     loop {
-        let n = reader.read(&mut buf).map_err(|e| {
+        let n = response.read(&mut buf).map_err(|e| {
             let _ = std::fs::remove_file(&part_path);
             format!("download stream error for {label}: {e}")
         })?;
@@ -223,7 +214,6 @@ fn download_ppocrv6_small<F>(dest_root: &Path, on_progress: &mut F) -> Result<()
 where
     F: FnMut(OcrDownloadProgress),
 {
-    let agent = build_http_agent();
     let mirrors = ["https://huggingface.co", "https://hf-mirror.com"];
     let total_files = PPOCRV6_SMALL_FILES.len();
 
@@ -252,7 +242,6 @@ where
         for host in mirrors {
             let url = format!("{host}/{}/resolve/main/{}", spec.hf_repo, spec.hf_file);
             match download_url_to_file(
-                &agent,
                 &url,
                 &dest,
                 OcrDownloadTarget::PureRustPpOcrV6Small,
@@ -334,9 +323,7 @@ where
         let url = format!(
             "https://github.com/Dicklesworthstone/franken_ocr/releases/download/{FRANKEN_OCR_RELEASE_TAG}/{asset}"
         );
-        let agent = build_http_agent();
         download_url_to_file(
-            &agent,
             &url,
             &local_bin,
             OcrDownloadTarget::FrankenOcr,
@@ -411,12 +398,8 @@ mod tests {
     }
 
     #[test]
-    fn http_agent_uses_native_tls_provider() {
-        let agent = build_http_agent();
-        assert_eq!(
-            agent.config().tls_config().provider(),
-            ureq::tls::TlsProvider::NativeTls
-        );
+    fn download_timeout_is_positive() {
+        assert!(DOWNLOAD_TIMEOUT_SECS > 0);
     }
 
     #[test]

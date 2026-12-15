@@ -1423,7 +1423,8 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                 bmp: icon_ocr.clone(),
                 tip: with_shortcut_tip(&t!("action-ocr").to_string(), &tool_hk.ocr),
                 selected: false,
-                disabled: false,
+                // Builds without OCR (non-macOS `without_ocr_engine`) keep the button visible but inert.
+                disabled: !seepui_ocr::OCR_AVAILABLE,
                 primary: ocr_mode,
             },
             ToolbarItem::Save => ToolbarButtonSpec {

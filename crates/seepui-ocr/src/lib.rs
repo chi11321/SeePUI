@@ -12,7 +12,8 @@ pub use backend::apple_vision::{APPLE_VISION_WORKER_ARG, run_apple_vision_ocr_wo
 pub use backend::{OcrRouter, default_engine};
 pub use download::{OcrDownloadProgress, OcrDownloadTarget, download_ocr_models};
 pub use engine::{
-    ModelStatus, OcrBackendKind, OcrBackendPreference, OcrEngine, OcrError, OcrOptions, Result,
+    FRANKEN_OCR_ENABLED, ModelStatus, OCR_AVAILABLE, PURE_RUST_OCR_ENABLED, OcrBackendKind,
+    OcrBackendPreference, OcrEngine, OcrError, OcrOptions, Result,
 };
 pub use model::{OcrLine, OcrResult, OcrWord};
 pub use selection::{OcrSelection, SelectionAnchor};

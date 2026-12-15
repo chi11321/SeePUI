@@ -212,12 +212,14 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                     t!("settings-tab-code-image"),
                                 )
                                 .icon(&icon_code_image);
-                                ui.sidebar_item(
-                                    &mut app.state.settings_tab,
-                                    SettingsTab::Ocr,
-                                    t!("settings-tab-ocr"),
-                                )
-                                .icon(&icon_ocr);
+                                if seepui_ocr::OCR_AVAILABLE {
+                                    ui.sidebar_item(
+                                        &mut app.state.settings_tab,
+                                        SettingsTab::Ocr,
+                                        t!("settings-tab-ocr"),
+                                    )
+                                    .icon(&icon_ocr);
+                                }
 
                                 ui.spacer();
 
@@ -810,15 +812,17 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                                 HotkeyField::ToolWatermark,
                                                 true,
                                             );
-                                            ui.separator();
-                                            render_hotkey_row(
-                                                ui,
-                                                t!("action-ocr"),
-                                                &mut tools.ocr,
-                                                rec,
-                                                HotkeyField::ToolOcr,
-                                                true,
-                                            );
+                                            if seepui_ocr::OCR_AVAILABLE {
+                                                ui.separator();
+                                                render_hotkey_row(
+                                                    ui,
+                                                    t!("action-ocr"),
+                                                    &mut tools.ocr,
+                                                    rec,
+                                                    HotkeyField::ToolOcr,
+                                                    true,
+                                                );
+                                            }
                                             ui.separator();
                                             render_hotkey_row(
                                                 ui,
@@ -858,11 +862,28 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                             muted,
                                         );
                                     }
-                                    SettingsTab::Ocr => {
+                                    SettingsTab::Ocr if seepui_ocr::OCR_AVAILABLE => {
                                         render_section_header(
                                             ui,
                                             t!("settings-ocr-engine-section"),
                                         );
+
+                                        // Fall back to `auto` when the persisted engine is not
+                                        // compiled into this build (e.g. `without_ocr_engine`).
+                                        let effective_pref = OcrBackendPreference::parse(
+                                            &app.state.config.ocr.backend,
+                                        )
+                                        .effective();
+                                        let effective_backend = match effective_pref {
+                                            OcrBackendPreference::AppleVision => "apple_vision",
+                                            OcrBackendPreference::PureRustModel => "pure_rust",
+                                            OcrBackendPreference::FrankenOcr => "franken_ocr",
+                                            OcrBackendPreference::Auto => "auto",
+                                        };
+                                        if app.state.config.ocr.backend != effective_backend {
+                                            app.state.config.ocr.backend =
+                                                effective_backend.to_owned();
+                                        }
 
                                         let mut ocr_backends = vec![(
                                             "auto".to_owned(),
@@ -873,14 +894,18 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                             "apple_vision".to_owned(),
                                             t!("settings-ocr-backend-apple").to_string(),
                                         ));
-                                        ocr_backends.push((
-                                            "pure_rust".to_owned(),
-                                            t!("settings-ocr-backend-rust").to_string(),
-                                        ));
-                                        ocr_backends.push((
-                                            "franken_ocr".to_owned(),
-                                            t!("settings-ocr-backend-franken").to_string(),
-                                        ));
+                                        if seepui_ocr::PURE_RUST_OCR_ENABLED {
+                                            ocr_backends.push((
+                                                "pure_rust".to_owned(),
+                                                t!("settings-ocr-backend-rust").to_string(),
+                                            ));
+                                        }
+                                        if seepui_ocr::FRANKEN_OCR_ENABLED {
+                                            ocr_backends.push((
+                                                "franken_ocr".to_owned(),
+                                                t!("settings-ocr-backend-franken").to_string(),
+                                            ));
+                                        }
 
                                         ui.container(
                                             Style::column().w_fill().p(14).rounded(12).gap(12),
@@ -913,13 +938,16 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
 
                                         let pref = OcrBackendPreference::parse(
                                             &app.state.config.ocr.backend,
-                                        );
-                                        let show_model_card = matches!(
-                                            pref,
-                                            OcrBackendPreference::PureRustModel
-                                                | OcrBackendPreference::FrankenOcr
-                                        ) || (cfg!(not(target_os = "macos"))
-                                            && pref == OcrBackendPreference::Auto);
+                                        )
+                                        .effective();
+                                        let show_model_card = (seepui_ocr::PURE_RUST_OCR_ENABLED
+                                            && pref == OcrBackendPreference::PureRustModel)
+                                            || (seepui_ocr::FRANKEN_OCR_ENABLED
+                                                && pref == OcrBackendPreference::FrankenOcr)
+                                            || (cfg!(not(target_os = "macos"))
+                                                && (seepui_ocr::PURE_RUST_OCR_ENABLED
+                                                    || seepui_ocr::FRANKEN_OCR_ENABLED)
+                                                && pref == OcrBackendPreference::Auto);
 
                                         // The model card (and its section title) expands when the user picks an
                                         // engine that needs local models, pushing the content below down; it
@@ -1185,6 +1213,7 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                             }
                                         }
                                     }
+                                    SettingsTab::Ocr => {}
                                 }
 
                                 if !matches!(

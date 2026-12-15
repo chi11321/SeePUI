@@ -568,6 +568,9 @@ impl SeePuiApp {
         target: OcrDownloadTarget,
         auto_rerun_capture: bool,
     ) {
+        if !seepui_ocr::OCR_AVAILABLE {
+            return;
+        }
         if self
             .state
             .ocr_download
@@ -2547,7 +2550,7 @@ impl SeePuiApp {
     /// Silently kicks off background OCR on the active selection when `config.ocr.silent_ocr` is
     /// enabled, without entering OCR UI mode, showing a spinner, or triggering model downloads.
     pub fn maybe_start_silent_ocr(&mut self) {
-        if !self.state.config.ocr.silent_ocr {
+        if !seepui_ocr::OCR_AVAILABLE || !self.state.config.ocr.silent_ocr {
             return;
         }
         let Some(session) = self.state.active_capture.as_ref() else {
@@ -2592,6 +2595,9 @@ impl SeePuiApp {
     }
 
     pub fn run_ocr_on_active_capture(&mut self) {
+        if !seepui_ocr::OCR_AVAILABLE {
+            return;
+        }
         let already_ocr = self
             .state
             .active_capture

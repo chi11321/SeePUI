@@ -220,7 +220,7 @@ pub(crate) fn handle_capture_shortcuts(app: &mut SeePuiApp, ui: &mut Ui<'_>) -> 
                     shortcut_save = true;
                 } else if shortcut_triggered(ui, &th.pin) {
                     shortcut_pin = true;
-                } else if shortcut_triggered(ui, &th.ocr) {
+                } else if seepui_ocr::OCR_AVAILABLE && shortcut_triggered(ui, &th.ocr) {
                     shortcut_toggle_ocr = true;
                 } else if !is_stitched && shortcut_triggered(ui, &th.scroll) {
                     shortcut_start_scroll = true;

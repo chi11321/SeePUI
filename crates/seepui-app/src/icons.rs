@@ -86,11 +86,13 @@ pub enum LucideIcon {
     RotateCcw,
     Trash2,
     FolderOpen,
+    // Code Image settings tab
+    SquareCode,
 }
 
 impl LucideIcon {
     #[cfg(test)]
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::Minus,
         Self::Circle,
         Self::Square,
@@ -118,6 +120,7 @@ impl LucideIcon {
         Self::RotateCcw,
         Self::Trash2,
         Self::FolderOpen,
+        Self::SquareCode,
     ];
 
     pub const fn svg(self) -> &'static str {
@@ -149,6 +152,7 @@ impl LucideIcon {
             Self::RotateCcw => include_str!("../assets/icons/rotate-ccw.svg"),
             Self::Trash2 => include_str!("../assets/icons/trash-2.svg"),
             Self::FolderOpen => include_str!("../assets/icons/folder-open.svg"),
+            Self::SquareCode => include_str!("../assets/icons/square-code.svg"),
         }
     }
 }

@@ -4,6 +4,7 @@ app-subtitle = 스크린샷, 주석, OCR 및 화면 고정
 # 시스템 메뉴 및 트레이
 menu-capture = 캡처 시작
 menu-pin-clipboard = 클립보드 고정
+menu-code-image = 클립보드에서 코드 이미지
 menu-settings = 설정…
 menu-about = SeePUI 정보
 menu-quit = SeePUI 종료
@@ -128,6 +129,7 @@ settings-pick-dir = 선택
 
 settings-hotkey-capture = 캡처
 settings-hotkey-pin = 클립보드 고정
+settings-hotkey-code-image = 클립보드에서 코드 이미지
 
 settings-ocr-backend = 인식 엔진
 settings-ocr-backend-auto = 자동
@@ -201,3 +203,39 @@ settings-update-up-to-date = 최신 버전입니다
 settings-update-available = 새 버전 { $version }을(를) 사용할 수 있습니다
 settings-update-download = 다운로드
 settings-update-failed = 업데이트 확인 실패: { $error }
+
+# Code Image
+code-image-language-title = 언어 선택
+code-image-language-desc = 언어를 자동으로 감지하지 못했습니다. 언어를 선택하여 코드 이미지를 생성하세요.
+code-image-language-field = 언어
+code-image-language-confirm = 이미지 생성
+code-image-clipboard-empty = 변환할 텍스트가 클립보드에 없습니다
+code-image-failed = 코드 이미지 생성 실패: { $error }
+status-code-image-created = 코드 이미지: { $language }
+
+# Code Image settings tab
+settings-tab-code-image = 코드 이미지
+settings-code-image-font-section = 글꼴 및 레이아웃
+settings-code-image-font = 글꼴
+settings-code-image-font-default = 시스템 고정폭 글꼴
+settings-code-image-line-numbers = 줄 번호
+settings-code-image-line-numbers-desc = 코드 옆에 줄 번호를 표시합니다
+settings-code-image-theme-section = 색상 테마
+settings-code-image-theme = 테마
+settings-code-image-colors-section = 사용자 지정 색상
+settings-code-image-colors-desc = 색상을 변경하지 않으면 테마 색상을 그대로 사용합니다
+settings-code-image-colors-reset = 색상 초기화
+settings-code-image-color-background = 배경
+settings-code-image-color-title-bar = 제목 표시줄
+settings-code-image-color-text = 텍스트
+settings-code-image-color-keyword = 키워드
+settings-code-image-color-type = 타입
+settings-code-image-color-constant = 상수
+settings-code-image-color-string = 문자열
+settings-code-image-color-number = 숫자
+settings-code-image-color-comment = 주석
+settings-code-image-color-function = 함수
+settings-code-image-color-property = 속성
+settings-code-image-color-operator = 연산자
+settings-code-image-color-attribute = 속성 / 주석
+settings-code-image-reset = 코드 이미지 설정 초기화

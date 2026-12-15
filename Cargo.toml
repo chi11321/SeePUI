@@ -4,6 +4,7 @@ members = [
     "crates/seepui-core",
     "crates/seepui-capture",
     "crates/seepui-editor",
+    "crates/seepui-codeimage",
     "crates/seepui-ocr",
     "crates/seepui-platform",
     "crates/seepui-app",
@@ -70,6 +71,7 @@ opt-level = "z"
 seepui-core = { path = "crates/seepui-core" }
 seepui-capture = { path = "crates/seepui-capture" }
 seepui-editor = { path = "crates/seepui-editor" }
+seepui-codeimage = { path = "crates/seepui-codeimage" }
 seepui-ocr = { path = "crates/seepui-ocr" }
 seepui-platform = { path = "crates/seepui-platform" }
 

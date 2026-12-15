@@ -28,6 +28,7 @@ cpui.workspace = true
 cpui-render.workspace = true
 resvg.workspace = true
 seepui-capture.workspace = true
+seepui-codeimage.workspace = true
 seepui-core.workspace = true
 seepui-editor.workspace = true
 seepui-ocr.workspace = true

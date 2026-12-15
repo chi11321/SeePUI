@@ -24,6 +24,7 @@ pub enum TrayCommand {
     OpenAbout,
     Capture,
     PinFromClipboard,
+    CodeImageFromClipboard,
     Quit,
 }
 
@@ -34,6 +35,7 @@ pub struct TrayLabels {
     pub tooltip: String,
     pub capture: String,
     pub pin_clipboard: String,
+    pub code_image: String,
     pub history: String,
     pub settings: String,
     pub about: String,
@@ -48,6 +50,7 @@ impl Default for TrayLabels {
             tooltip: "SeePUI".into(),
             capture: "Capture".into(),
             pin_clipboard: "Pin Clipboard".into(),
+            code_image: "Code Image from Clipboard".into(),
             history: "History".into(),
             settings: "Settings…".into(),
             about: "About SeePUI".into(),
@@ -59,6 +62,7 @@ impl Default for TrayLabels {
 
 const ID_TRAY_CAPTURE: &str = "seepui.tray.capture";
 const ID_TRAY_PIN: &str = "seepui.tray.pin";
+const ID_TRAY_CODE_IMAGE: &str = "seepui.tray.code_image";
 const ID_TRAY_HISTORY: &str = "seepui.tray.history";
 const ID_TRAY_SETTINGS: &str = "seepui.tray.settings";
 const ID_TRAY_ABOUT: &str = "seepui.tray.about";
@@ -69,6 +73,7 @@ const ID_APP_SETTINGS: &str = "seepui.app.settings";
 const ID_APP_HISTORY: &str = "seepui.app.history";
 const ID_APP_CAPTURE: &str = "seepui.app.capture";
 const ID_APP_PIN: &str = "seepui.app.pin";
+const ID_APP_CODE_IMAGE: &str = "seepui.app.code_image";
 const ID_APP_QUIT: &str = "seepui.app.quit";
 
 struct MenuDispatchState {
@@ -83,6 +88,7 @@ fn command_for_menu_id(id: &MenuId) -> Option<TrayCommand> {
     match id.as_ref() {
         ID_TRAY_CAPTURE | ID_APP_CAPTURE => Some(TrayCommand::Capture),
         ID_TRAY_PIN | ID_APP_PIN => Some(TrayCommand::PinFromClipboard),
+        ID_TRAY_CODE_IMAGE | ID_APP_CODE_IMAGE => Some(TrayCommand::CodeImageFromClipboard),
         ID_TRAY_HISTORY | ID_APP_HISTORY => Some(TrayCommand::OpenHistory),
         ID_TRAY_SETTINGS | ID_APP_SETTINGS => Some(TrayCommand::OpenSettings),
         ID_TRAY_ABOUT | ID_APP_ABOUT => Some(TrayCommand::OpenAbout),
@@ -98,6 +104,7 @@ pub struct DesktopTrayService {
     _app_menu: Menu,
     tray_capture: MenuItem,
     tray_pin: MenuItem,
+    tray_code_image: MenuItem,
     tray_history: MenuItem,
     tray_settings: MenuItem,
     tray_about: MenuItem,
@@ -112,6 +119,8 @@ pub struct DesktopTrayService {
     app_capture: MenuItem,
     #[cfg(target_os = "macos")]
     app_pin: MenuItem,
+    #[cfg(target_os = "macos")]
+    app_code_image: MenuItem,
     #[cfg(target_os = "macos")]
     app_quit: MenuItem,
 }
@@ -154,6 +163,7 @@ impl DesktopTrayService {
         // Build tray dropdown menu (shared structure across macOS / Windows / Linux).
         let tray_capture = MenuItem::with_id(ID_TRAY_CAPTURE, &labels.capture, true, None);
         let tray_pin = MenuItem::with_id(ID_TRAY_PIN, &labels.pin_clipboard, true, None);
+        let tray_code_image = MenuItem::with_id(ID_TRAY_CODE_IMAGE, &labels.code_image, true, None);
         let tray_history = MenuItem::with_id(ID_TRAY_HISTORY, &labels.history, true, None);
         let tray_settings = MenuItem::with_id(
             ID_TRAY_SETTINGS,
@@ -174,6 +184,7 @@ impl DesktopTrayService {
             .append_items(&[
                 &tray_capture,
                 &tray_pin,
+                &tray_code_image,
                 &tray_history,
                 &PredefinedMenuItem::separator(),
                 &tray_settings,
@@ -202,7 +213,16 @@ impl DesktopTrayService {
         // Note: intentionally omit `PredefinedMenuItem::undo/redo/copy/select_all` so AppKit
         // never intercepts `Cmd+Z`, `Cmd+Shift+Z`, `Cmd+C`, `Cmd+A` ahead of CPUI's key dispatch.
         #[cfg(target_os = "macos")]
-        let (app_menu, app_about, app_settings, app_history, app_capture, app_pin, app_quit) = {
+        let (
+            app_menu,
+            app_about,
+            app_settings,
+            app_history,
+            app_capture,
+            app_pin,
+            app_code_image,
+            app_quit,
+        ) = {
             let app_about = MenuItem::with_id(ID_APP_ABOUT, &labels.about, true, None);
             let app_settings = MenuItem::with_id(
                 ID_APP_SETTINGS,
@@ -213,6 +233,8 @@ impl DesktopTrayService {
             let app_history = MenuItem::with_id(ID_APP_HISTORY, &labels.history, true, None);
             let app_capture = MenuItem::with_id(ID_APP_CAPTURE, &labels.capture, true, None);
             let app_pin = MenuItem::with_id(ID_APP_PIN, &labels.pin_clipboard, true, None);
+            let app_code_image =
+                MenuItem::with_id(ID_APP_CODE_IMAGE, &labels.code_image, true, None);
             let app_quit = MenuItem::with_id(
                 ID_APP_QUIT,
                 &labels.quit,
@@ -230,6 +252,7 @@ impl DesktopTrayService {
                     &PredefinedMenuItem::separator(),
                     &app_capture,
                     &app_pin,
+                    &app_code_image,
                     &PredefinedMenuItem::separator(),
                     &PredefinedMenuItem::hide(None),
                     &PredefinedMenuItem::hide_others(None),
@@ -253,6 +276,7 @@ impl DesktopTrayService {
                 app_history,
                 app_capture,
                 app_pin,
+                app_code_image,
                 app_quit,
             )
         };
@@ -264,6 +288,7 @@ impl DesktopTrayService {
                 _app_menu: app_menu,
                 tray_capture,
                 tray_pin,
+                tray_code_image,
                 tray_history,
                 tray_settings,
                 tray_about,
@@ -279,6 +304,8 @@ impl DesktopTrayService {
                 #[cfg(target_os = "macos")]
                 app_pin,
                 #[cfg(target_os = "macos")]
+                app_code_image,
+                #[cfg(target_os = "macos")]
                 app_quit,
             },
             rx,
@@ -289,6 +316,7 @@ impl DesktopTrayService {
     pub fn update_labels(&self, labels: &TrayLabels) {
         self.tray_capture.set_text(&labels.capture);
         self.tray_pin.set_text(&labels.pin_clipboard);
+        self.tray_code_image.set_text(&labels.code_image);
         self.tray_history.set_text(&labels.history);
         self.tray_settings.set_text(&labels.settings);
         self.tray_about.set_text(&labels.about);
@@ -301,6 +329,7 @@ impl DesktopTrayService {
             self.app_history.set_text(&labels.history);
             self.app_capture.set_text(&labels.capture);
             self.app_pin.set_text(&labels.pin_clipboard);
+            self.app_code_image.set_text(&labels.code_image);
             self.app_quit.set_text(&labels.quit);
         }
     }

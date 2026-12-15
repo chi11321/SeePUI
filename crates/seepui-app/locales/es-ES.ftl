@@ -4,6 +4,7 @@ app-subtitle = Captura, anotación, OCR y fijación
 # Menú del sistema y bandeja
 menu-capture = Capturar
 menu-pin-clipboard = Fijar portapapeles
+menu-code-image = Imagen de código desde el portapapeles
 menu-settings = Configuración…
 menu-about = Acerca de SeePUI
 menu-quit = Salir de SeePUI
@@ -128,6 +129,7 @@ settings-pick-dir = Examinar
 
 settings-hotkey-capture = Captura
 settings-hotkey-pin = Fijar portapapeles
+settings-hotkey-code-image = Imagen de código desde el portapapeles
 
 settings-ocr-backend = Motor
 settings-ocr-backend-auto = Automático
@@ -201,3 +203,39 @@ settings-update-up-to-date = Tienes la última versión
 settings-update-available = Nueva versión { $version } disponible
 settings-update-download = Descargar
 settings-update-failed = Error al buscar actualizaciones: { $error }
+
+# Code Image
+code-image-language-title = Elegir lenguaje
+code-image-language-desc = No se pudo detectar el lenguaje automáticamente. Elige uno para generar la imagen de código.
+code-image-language-field = Lenguaje
+code-image-language-confirm = Crear imagen
+code-image-clipboard-empty = El portapapeles no tiene texto que convertir
+code-image-failed = Error al crear la imagen de código: { $error }
+status-code-image-created = Imagen de código: { $language }
+
+# Code Image settings tab
+settings-tab-code-image = Imagen de código
+settings-code-image-font-section = Tipografía y diseño
+settings-code-image-font = Fuente
+settings-code-image-font-default = Monoespaciada del sistema
+settings-code-image-line-numbers = Números de línea
+settings-code-image-line-numbers-desc = Mostrar una columna de números junto al código
+settings-code-image-theme-section = Tema de color
+settings-code-image-theme = Tema
+settings-code-image-colors-section = Colores personalizados
+settings-code-image-colors-desc = Un color sin cambiar hereda el del tema
+settings-code-image-colors-reset = Restablecer colores
+settings-code-image-color-background = Fondo
+settings-code-image-color-title-bar = Barra de título
+settings-code-image-color-text = Texto
+settings-code-image-color-keyword = Palabra clave
+settings-code-image-color-type = Tipo
+settings-code-image-color-constant = Constante
+settings-code-image-color-string = Cadena
+settings-code-image-color-number = Número
+settings-code-image-color-comment = Comentario
+settings-code-image-color-function = Función
+settings-code-image-color-property = Propiedad
+settings-code-image-color-operator = Operador
+settings-code-image-color-attribute = Atributo / anotación
+settings-code-image-reset = Restablecer ajustes de imagen de código

@@ -1,0 +1,13 @@
+[package]
+name = "seepui-codeimage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Clipboard code language detection, syntax highlighting and macOS-style code image rendering."
+
+[dependencies]
+seepui-core.workspace = true
+cpui-render.workspace = true
+serde.workspace = true
+serde_json.workspace = true

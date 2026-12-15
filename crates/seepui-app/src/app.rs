@@ -17,6 +17,7 @@ use seepui_core::{
     AppConfig, HistoryAction, HistoryStore, Point, Rect as CoreRect, RgbaColor, RgbaImage,
     ScreenshotFormat,
 };
+use seepui_codeimage::{CodeImageOptions, Language as CodeLanguage};
 use seepui_editor::ToolKind;
 use seepui_ocr::{OcrBackendPreference, OcrDownloadTarget, OcrOptions, OcrRouter};
 use seepui_platform::{
@@ -28,9 +29,10 @@ use crate::icons::LucideIconCache;
 use crate::state::{
     AppState, AxProbeHandle, AxProbeRequest, AxProbeResult, CaptureSession, CaptureStage,
     LiveScrollSession, MonitorOverlay, OcrDownloadState, OcrDownloadWorkerMessage,
-    OcrWorkerMessage, PinWindowState, ScrollWorkerMessage, SettingsTab, SpilledDocumentBackup,
-    about_window, capture_overlay_title, capture_overlay_window, capture_toolbar_window,
-    pin_window, pin_window_title, scroll_frame_window, scroll_preview_window,
+    OcrWorkerMessage, PendingCodeImage, PinWindowState, ScrollWorkerMessage, SettingsTab,
+    SpilledDocumentBackup, about_window, capture_overlay_title, capture_overlay_window,
+    capture_toolbar_window, code_image_language_window, pin_window, pin_window_title,
+    scroll_frame_window, scroll_preview_window,
 };
 use crate::windows;
 
@@ -246,6 +248,7 @@ impl SeePuiApp {
             tooltip: t!("app-title").to_string(),
             capture: t!("menu-capture").to_string(),
             pin_clipboard: t!("menu-pin-clipboard").to_string(),
+            code_image: t!("menu-code-image").to_string(),
             history: t!("menu-history").to_string(),
             settings: t!("menu-settings").to_string(),
             about: t!("menu-about").to_string(),
@@ -2029,6 +2032,149 @@ impl SeePuiApp {
         })
     }
 
+    /// Triggers the `Code Image` action: reads clipboard text, auto-detects the language,
+    /// and either renders+copies the code image immediately (language detected) or opens the
+    /// language picker dialog.
+    fn trigger_code_image_from_clipboard(&mut self, app: &mut AppControl<'_>) -> bool {
+        if self.state.active_capture.is_some() {
+            return false;
+        }
+        let text = match self.clipboard.read_text() {
+            Ok(Some(text)) => text,
+            _ => {
+                self.state.status_message = t!("code-image-clipboard-empty").to_string();
+                self.wake_now();
+                return false;
+            }
+        };
+        match seepui_codeimage::detect(&text) {
+            Some(language) => {
+                self.render_code_image_and_copy_no_ui(&text, language);
+                false
+            }
+            None => {
+                self.state.pending_code_image = Some(PendingCodeImage::new(text));
+                seepui_platform::activate_app_for_capture();
+                if app.windows().contains(&code_image_language_window()) {
+                    app.show_window(code_image_language_window());
+                    app.focus_window(code_image_language_window());
+                } else {
+                    let mut opts = Options::new(t!("code-image-language-title").to_string())
+                        .icon(self.icons.brand(64))
+                        .size(460, 380)
+                        .resizable(false)
+                        .centered()
+                        .always_on_top(true);
+                    #[cfg(target_os = "macos")]
+                    {
+                        opts = opts.integrated_title_bar(true);
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        opts = opts.decorations(false);
+                    }
+                    app.open_window(code_image_language_window(), opts);
+                }
+                true
+            }
+        }
+    }
+
+    /// Confirm handler for the language picker dialog: renders the code image and copies it.
+    pub fn confirm_pending_code_image(&mut self, ui: &mut Ui<'_>) {
+        let Some(pending) = self.state.pending_code_image.take() else {
+            ui.close_window();
+            return;
+        };
+        ui.close_window();
+        self.render_code_image_and_copy(ui, &pending.source, pending.language);
+    }
+
+    /// Cancel handler for the language picker dialog.
+    pub fn cancel_pending_code_image(&mut self, ui: &mut Ui<'_>) {
+        self.state.pending_code_image = None;
+        ui.close_window();
+    }
+
+    /// Renders `source` into a code-image PNG (long image: full height, no screen clipping).
+    fn build_code_image_png(
+        &mut self,
+        source: &str,
+        language: CodeLanguage,
+    ) -> Option<(u32, u32, Vec<u8>)> {
+        let cfg = &self.state.config.code_image;
+        let opts = CodeImageOptions {
+            language,
+            line_numbers: cfg.line_numbers,
+            // Long image: no width/height budget, height grows with the line count.
+            max_width: None,
+            scale: 2.0,
+            theme: seepui_codeimage::CodeTheme::parse(&cfg.theme),
+            font_family: Some(cfg.font_family.clone()).filter(|s| !s.trim().is_empty()),
+            overrides: code_image_palette_overrides(&cfg.colors),
+            ..Default::default()
+        };
+        let image = match seepui_codeimage::render_code_image(source, &opts) {
+            Ok(img) => img,
+            Err(err) => {
+                self.state.status_message = t!("code-image-failed", error = err).to_string();
+                self.wake_now();
+                return None;
+            }
+        };
+        let (w, h) = (image.width(), image.height());
+        match image.encode_png() {
+            Ok(png) => Some((w, h, png)),
+            Err(err) => {
+                self.state.status_message =
+                    t!("code-image-failed", error = err.to_string()).to_string();
+                self.wake_now();
+                None
+            }
+        }
+    }
+
+    /// Renders `source` as a code image, copies the PNG to the clipboard, and records History.
+    pub fn render_code_image_and_copy(
+        &mut self,
+        ui: &mut Ui<'_>,
+        source: &str,
+        language: CodeLanguage,
+    ) {
+        let Some((w, h, png)) = self.build_code_image_png(source, language) else {
+            return;
+        };
+        self.record_history_png(w, h, &png, HistoryAction::Copy, None);
+        if self.copy_png_to_clipboard(ui, png, None) {
+            self.state.status_message = t!(
+                "status-code-image-created",
+                language = language.display_name()
+            )
+            .to_string();
+        }
+        self.wake_now();
+    }
+
+    /// Same as [`Self::render_code_image_and_copy`] without a `Ui` (hotkey/tray path):
+    /// writes the PNG directly to the clipboard when supported, otherwise queues it for the
+    /// next UI frame.
+    fn render_code_image_and_copy_no_ui(&mut self, source: &str, language: CodeLanguage) {
+        let Some((w, h, png)) = self.build_code_image_png(source, language) else {
+            return;
+        };
+        self.record_history_png(w, h, &png, HistoryAction::Copy, None);
+        if self.clipboard.copy_png_bytes(&png).is_ok() {
+            self.state.status_message = t!(
+                "status-code-image-created",
+                language = language.display_name()
+            )
+            .to_string();
+        } else {
+            self.pending_clipboard_png = Some(png);
+        }
+        self.wake_now();
+    }
+
     /// Triggers capture from a background global hotkey or tray command.
     fn trigger_global_capture(&mut self, app: &mut AppControl<'_>) -> bool {
         if self
@@ -2639,6 +2785,30 @@ impl SeePuiApp {
     }
 }
 
+
+/// Converts configured `#RRGGBB` strings into [`seepui_codeimage::PaletteOverrides`].
+fn code_image_palette_overrides(
+    colors: &seepui_core::CodeImageColors,
+) -> seepui_codeimage::PaletteOverrides {
+    use seepui_codeimage::Palette;
+    let parse = |s: &str| Palette::parse_hex(s);
+    seepui_codeimage::PaletteOverrides {
+        background: parse(&colors.background),
+        title_bar: parse(&colors.title_bar),
+        text: parse(&colors.text),
+        keyword: parse(&colors.keyword),
+        type_color: parse(&colors.type_color),
+        constant: parse(&colors.constant),
+        string: parse(&colors.string),
+        number: parse(&colors.number),
+        comment: parse(&colors.comment),
+        function: parse(&colors.function),
+        property: parse(&colors.property),
+        operator: parse(&colors.operator),
+        attribute: parse(&colors.attribute),
+    }
+}
+
 /// Formats a Unix millisecond timestamp as `YYYY-MM-DD HH:MM:SS` (UTC) in pure Rust.
 pub fn format_epoch_ms(ms: u64) -> String {
     let secs = ms / 1_000;
@@ -2725,6 +2895,8 @@ impl App for SeePuiApp {
             windows::settings::render(self, ui);
         } else if current == about_window() {
             windows::about::render(self, ui);
+        } else if current == code_image_language_window() {
+            windows::code_image_language::render(self, ui);
         } else if current == capture_toolbar_window() {
             windows::capture_overlay::render_toolbar(self, ui);
         } else if current == scroll_frame_window() {
@@ -2902,6 +3074,7 @@ impl App for SeePuiApp {
             } else if let Err(err) = service.sync_bindings(
                 &self.state.config.hotkeys.capture,
                 &self.state.config.hotkeys.pin_clipboard,
+                &self.state.config.hotkeys.code_image,
             ) {
                 self.state.status_message = t!("status-hotkey-error", error = err).to_string();
             }
@@ -2931,6 +3104,11 @@ impl App for SeePuiApp {
                 HotkeyAction::PinClipboard => {
                     if let Ok(Some(img)) = self.clipboard.read_image() {
                         self.open_pin_window_from_image(app, img);
+                    }
+                }
+                HotkeyAction::CodeImage => {
+                    if self.trigger_code_image_from_clipboard(app) {
+                        opened_foreground_window = true;
                     }
                 }
             }
@@ -3520,6 +3698,11 @@ impl App for SeePuiApp {
                         self.open_pin_window_from_image(app, img);
                     }
                 }
+                TrayCommand::CodeImageFromClipboard => {
+                    if self.trigger_code_image_from_clipboard(app) {
+                        opened_foreground_window = true;
+                    }
+                }
                 TrayCommand::Quit => {
                     app.quit();
                     return;
@@ -3546,6 +3729,8 @@ impl App for SeePuiApp {
             self.notify_foreground_window_closed();
         } else if window == about_window() {
             self.notify_foreground_window_closed();
+        } else if window == code_image_language_window() {
+            self.state.pending_code_image = None;
         } else if window == capture_toolbar_window() || (is_overlay_win && !is_scrolling) {
             self.finish_capture_session(true);
         } else if let Some(&pin_id) = self.state.pins.keys().find(|&&id| pin_window(id) == window) {

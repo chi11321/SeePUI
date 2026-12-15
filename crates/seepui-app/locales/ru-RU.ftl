@@ -4,6 +4,7 @@ app-subtitle = Скриншоты, аннотации, OCR и закреплен
 # Системное меню и трей
 menu-capture = Сделать снимок
 menu-pin-clipboard = Закрепить из буфера
+menu-code-image = Изображение кода из буфера обмена
 menu-settings = Настройки…
 menu-about = О SeePUI
 menu-quit = Выйти из SeePUI
@@ -128,6 +129,7 @@ settings-pick-dir = Выбрать
 
 settings-hotkey-capture = Снимок экрана
 settings-hotkey-pin = Закрепить из буфера
+settings-hotkey-code-image = Изображение кода из буфера обмена
 
 settings-ocr-backend = Движок
 settings-ocr-backend-auto = Авто
@@ -201,3 +203,39 @@ settings-update-up-to-date = У вас последняя версия
 settings-update-available = Доступна новая версия { $version }
 settings-update-download = Скачать
 settings-update-failed = Не удалось проверить обновления: { $error }
+
+# Code Image
+code-image-language-title = Выберите язык
+code-image-language-desc = Не удалось определить язык автоматически. Выберите язык, чтобы создать изображение кода.
+code-image-language-field = Язык
+code-image-language-confirm = Создать изображение
+code-image-clipboard-empty = В буфере обмена нет текста для преобразования
+code-image-failed = Не удалось создать изображение кода: { $error }
+status-code-image-created = Изображение кода: { $language }
+
+# Code Image settings tab
+settings-tab-code-image = Изображение кода
+settings-code-image-font-section = Шрифт и компоновка
+settings-code-image-font = Шрифт
+settings-code-image-font-default = Системный моноширинный
+settings-code-image-line-numbers = Номера строк
+settings-code-image-line-numbers-desc = Показывать колонку номеров рядом с кодом
+settings-code-image-theme-section = Цветовая тема
+settings-code-image-theme = Тема
+settings-code-image-colors-section = Свои цвета
+settings-code-image-colors-desc = Неизменённый цвет наследуется от темы
+settings-code-image-colors-reset = Сбросить цвета
+settings-code-image-color-background = Фон
+settings-code-image-color-title-bar = Заголовок
+settings-code-image-color-text = Текст
+settings-code-image-color-keyword = Ключевое слово
+settings-code-image-color-type = Тип
+settings-code-image-color-constant = Константа
+settings-code-image-color-string = Строка
+settings-code-image-color-number = Число
+settings-code-image-color-comment = Комментарий
+settings-code-image-color-function = Функция
+settings-code-image-color-property = Свойство
+settings-code-image-color-operator = Оператор
+settings-code-image-color-attribute = Атрибут / аннотация
+settings-code-image-reset = Сбросить настройки изображения кода

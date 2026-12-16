@@ -1,7 +1,20 @@
+use std::sync::OnceLock;
+
 use cpui::{Key, Style, Ui, t};
 use seepui_codeimage::Language;
 
 use crate::app::SeePuiApp;
+
+fn language_options() -> &'static [(Language, &'static str)] {
+    static OPTIONS: OnceLock<Vec<(Language, &'static str)>> = OnceLock::new();
+    OPTIONS.get_or_init(|| {
+        Language::ALL
+            .iter()
+            .copied()
+            .map(|lang| (lang, lang.display_name()))
+            .collect()
+    })
+}
 
 /// Language picker dialog shown when clipboard code language auto-detection fails.
 ///
@@ -21,12 +34,8 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
 
     let muted = ui.theme().muted_foreground;
 
-    let options: Vec<(String, String)> = Language::ALL
-        .iter()
-        .map(|lang| (lang.id().to_string(), lang.display_name().to_string()))
-        .collect();
-    let mut selected_id = pending.language.id().to_string();
-    let preview = format_preview(&pending.source);
+    let options = language_options();
+    let mut selected_language = pending.language;
 
     let mut confirm = false;
     let mut cancel = false;
@@ -62,7 +71,7 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                     .children(|ui| {
                         ui.text(t!("code-image-language-field"));
                         ui.spacer();
-                        ui.select(&mut selected_id, &options).w(190);
+                        ui.select(&mut selected_language, options).w(190);
                     });
 
                     // Compact monospace preview of the snippet so the user can tell the language apart.
@@ -71,13 +80,17 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                         .bordered()
                         .children(|ui| {
                             ui.scroll().w_fill().h_fill().children(|ui| {
-                                for line in preview.lines() {
+                                for line in &pending.preview_lines {
                                     ui.container(Style::row())
                                         .text_size(12)
                                         .text_color(muted)
                                         .children(|ui| {
-                                            ui.text(if line.is_empty() { " " } else { line })
-                                                .mono();
+                                            ui.text(if line.is_empty() {
+                                                " "
+                                            } else {
+                                                line.as_str()
+                                            })
+                                            .mono();
                                         });
                                 }
                             });
@@ -106,9 +119,7 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
         return;
     }
     if let Some(pending) = app.state.pending_code_image.as_mut() {
-        if let Some(lang) = Language::parse_id(&selected_id) {
-            pending.language = lang;
-        }
+        pending.language = selected_language;
     }
     if confirm {
         app.confirm_pending_code_image(ui);
@@ -186,15 +197,4 @@ fn render_macos_title_bar(ui: &mut Ui<'_>, height: f32, left_inset: f32) -> bool
     });
     ui.separator();
     close
-}
-
-fn format_preview(source: &str) -> String {
-    let lines = seepui_codeimage::format_source(source);
-    let lines: Vec<String> = lines.into_iter().take(40).collect();
-    let joined = lines.join("\n");
-    if joined.chars().count() > 2400 {
-        joined.chars().take(2400).collect::<String>() + "\n…"
-    } else {
-        joined
-    }
 }

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::keywords::*;
 
 /// A programming or markup language supported by the code image generator.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Language {
     Rust,
@@ -32,13 +32,8 @@ pub enum Language {
     Html,
     Css,
     Markdown,
+    #[default]
     PlainText,
-}
-
-impl Default for Language {
-    fn default() -> Self {
-        Self::PlainText
-    }
 }
 
 impl Language {
@@ -530,12 +525,27 @@ pub(crate) enum AttributeStyle {
 
 /// Minimum top-class probability for the embedded ML classifier to be trusted.
 const MODEL_MIN_CONFIDENCE: f32 = 0.5;
+/// Maximum UTF-8 byte prefix scanned by fallback keyword heuristics so huge clipboard buffers
+/// stay fast and bounded in memory.
+const HEURISTIC_MAX_BYTES: usize = 16 * 1024;
+
+/// Truncates `s` to at most `max_bytes` bytes without splitting a UTF-8 code point.
+fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
 
 /// Detects the most likely language of a clipboard snippet.
 ///
-/// Exact structural signals (shebang, strict JSON, `<?php`, HTML doctype) are checked first,
-/// then a small embedded ML classifier ([`betlang`], a Magika student model) runs fully
-/// locally. When the model is not confident enough, keyword-based heuristics act as fallback.
+/// Exact structural signals (shebang, strict JSON object/array, `<?php`, HTML doctype) are
+/// checked first, then a small embedded ML classifier ([`betlang`], a Magika student model) runs
+/// fully locally. When the model is not confident enough, keyword-based heuristics act as fallback.
 /// Returns `None` when nothing is confident enough, in which case the caller shows the manual
 /// language picker dialog.
 pub fn detect(source: &str) -> Option<Language> {
@@ -548,18 +558,39 @@ pub fn detect(source: &str) -> Option<Language> {
     if let Some(shebang_lang) = detect_shebang(trimmed) {
         return Some(shebang_lang);
     }
-    if serde_json::from_str::<serde_json::Value>(trimmed).is_ok() {
+    // Only treat structured JSON documents (objects/arrays) as JSON, and validate without
+    // allocating a DOM tree so bare literals like `42` or `"hello"` are not misclassified.
+    if (trimmed.starts_with('{') || trimmed.starts_with('['))
+        && serde_json::from_str::<serde::de::IgnoredAny>(trimmed).is_ok()
+    {
         return Some(Language::Json);
     }
-    if trimmed.starts_with("<?php") || trimmed.contains("<?php") {
+    let sample = truncate_utf8(trimmed, HEURISTIC_MAX_BYTES);
+    if sample.contains("<?php") {
         return Some(Language::Php);
     }
     if trimmed.starts_with("<!DOCTYPE html") || trimmed.starts_with("<!doctype html") {
         return Some(Language::Html);
     }
+    if has_unambiguous_rust_syntax(sample) {
+        return Some(Language::Rust);
+    }
 
-    // Embedded ML classifier first; fall back to keyword heuristics when unsure.
-    detect_with_model(trimmed).or_else(|| detect_by_heuristics(trimmed))
+    // Embedded ML classifier first; fall back to bounded keyword heuristics when unsure.
+    detect_with_model(trimmed).or_else(|| detect_by_heuristics(sample))
+}
+
+/// Checks for line-leading syntax that is uniquely Rust (e.g. `pub(crate)`, `#[derive(`, `#![`),
+/// preventing Rust files with embedded strings/keyword tables from being misclassified by the ML
+/// classifier.
+fn has_unambiguous_rust_syntax(sample: &str) -> bool {
+    sample.lines().take(60).any(|line| {
+        let t = line.trim_start();
+        t.starts_with("pub(crate) ")
+            || t.starts_with("pub(super) ")
+            || t.starts_with("#[derive(")
+            || t.starts_with("#![")
+    })
 }
 
 /// Queries the embedded classifier and returns a language only when the top supported
@@ -573,10 +604,10 @@ fn detect_with_model(text: &str) -> Option<Language> {
     if prob < MODEL_MIN_CONFIDENCE {
         return None;
     }
-    if let Some((_, second)) = supported.next() {
-        if second >= prob * 0.8 {
-            return None;
-        }
+    if let Some((_, second)) = supported.next()
+        && second >= prob * 0.8
+    {
+        return None;
     }
     Some(best)
 }
@@ -613,26 +644,39 @@ fn map_model_language(lang: betlang::Language) -> Option<Language> {
 
 /// Weighted keyword heuristic fallback used when the ML classifier is not confident.
 fn detect_by_heuristics(trimmed: &str) -> Option<Language> {
-    let mut scores: Vec<(Language, i32)> = Language::ALL
-        .iter()
-        .copied()
-        .filter(|lang| *lang != Language::Markdown)
-        .map(|lang| (lang, score_lang(lang, trimmed)))
-        .filter(|(_, score)| *score > 0)
-        .collect();
-    scores.sort_by(|a, b| b.1.cmp(&a.1));
+    let sample = truncate_utf8(trimmed, HEURISTIC_MAX_BYTES);
+    let first_nonempty = sample.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let mut best: Option<(Language, i32)> = None;
+    let mut second_score = 0;
 
-    let (best, best_score) = scores.first().copied()?;
-    if best_score < 4 {
-        return None;
-    }
-    // Require a clear winner; ties fall back to the manual picker.
-    if let Some(&(_, second)) = scores.get(1) {
-        if second == best_score {
-            return None;
+    for &lang in &Language::ALL {
+        if lang == Language::Markdown {
+            continue;
+        }
+        let score = score_lang(lang, sample, first_nonempty);
+        if score <= 0 {
+            continue;
+        }
+        match best {
+            Some((_, best_score)) if score > best_score => {
+                second_score = best_score;
+                best = Some((lang, score));
+            }
+            Some((_, _)) if score > second_score => {
+                second_score = score;
+            }
+            None => {
+                best = Some((lang, score));
+            }
+            _ => {}
         }
     }
-    Some(best)
+
+    let (best_lang, best_score) = best?;
+    if best_score < 4 || second_score == best_score {
+        return None;
+    }
+    Some(best_lang)
 }
 
 fn detect_shebang(text: &str) -> Option<Language> {
@@ -672,30 +716,13 @@ fn detect_shebang(text: &str) -> Option<Language> {
     None
 }
 
-fn score_lang(lang: Language, text: &str) -> i32 {
+fn score_lang(lang: Language, text: &str, first_nonempty: &str) -> i32 {
     let mut score = 0;
-    let mut lines = text.lines();
-    let first_nonempty = lines.find(|l| !l.trim().is_empty()).unwrap_or("");
 
     match lang {
         Language::Rust => {
             score += count(
                 text,
-                &[
-                    "fn ",
-                    "let mut ",
-                    "impl ",
-                    "use std::",
-                    "pub fn ",
-                    "-> ",
-                    "println!",
-                    "eprintln!",
-                    "#[derive",
-                    "match ",
-                    "Some(",
-                    "Ok(",
-                    "Err(",
-                ],
                 &[
                     ("fn ", 4),
                     ("let mut ", 3),
@@ -719,18 +746,6 @@ fn score_lang(lang: Language, text: &str) -> i32 {
         Language::Python => {
             score += count(
                 text,
-                &[
-                    "def ",
-                    "elif ",
-                    "self.",
-                    "import ",
-                    "print(",
-                    "None",
-                    "__init__",
-                    "lambda ",
-                    "async def ",
-                    "yield ",
-                ],
                 &[
                     ("def ", 4),
                     ("elif ", 5),
@@ -778,7 +793,6 @@ fn score_lang(lang: Language, text: &str) -> i32 {
         Language::JavaScript | Language::TypeScript => {
             let js_score = count(
                 text,
-                &[],
                 &[
                     ("function ", 4),
                     ("const ", 3),
@@ -801,7 +815,6 @@ fn score_lang(lang: Language, text: &str) -> i32 {
             if lang == Language::TypeScript {
                 let ts_score = count(
                     text,
-                    &[],
                     &[
                         ("interface ", 5),
                         (": string", 3),
@@ -825,7 +838,6 @@ fn score_lang(lang: Language, text: &str) -> i32 {
                 // Plain JS loses points when TS-only keywords are present.
                 let ts_score = count(
                     text,
-                    &[],
                     &[
                         ("interface ", 5),
                         (": string", 3),
@@ -837,13 +849,12 @@ fn score_lang(lang: Language, text: &str) -> i32 {
                         ("readonly ", 4),
                     ],
                 );
-                score += js_score + if ts_score > 0 { 0 } else { 0 };
+                score += (js_score - ts_score).max(0);
             }
         }
         Language::Go => {
             score += count(
                 text,
-                &[],
                 &[
                     ("package main", 6),
                     ("func ", 5),
@@ -866,7 +877,6 @@ fn score_lang(lang: Language, text: &str) -> i32 {
         Language::C => {
             score += count(
                 text,
-                &[],
                 &[
                     ("#include <", 6),
                     ("#include \"", 5),
@@ -887,7 +897,6 @@ fn score_lang(lang: Language, text: &str) -> i32 {
         Language::Cpp => {
             score += count(
                 text,
-                &[],
                 &[
                     ("#include <", 5),
                     ("#include \"", 4),
@@ -908,7 +917,6 @@ fn score_lang(lang: Language, text: &str) -> i32 {
         Language::CSharp => {
             score += count(
                 text,
-                &[],
                 &[
                     ("using System", 6),
                     ("Console.WriteLine", 6),
@@ -927,7 +935,6 @@ fn score_lang(lang: Language, text: &str) -> i32 {
         Language::Java => {
             score += count(
                 text,
-                &[],
                 &[
                     ("public static void main", 7),
                     ("System.out.println", 6),
@@ -945,7 +952,6 @@ fn score_lang(lang: Language, text: &str) -> i32 {
         Language::Kotlin => {
             score += count(
                 text,
-                &[],
                 &[
                     ("fun main", 6),
                     ("fun ", 5),
@@ -966,7 +972,6 @@ fn score_lang(lang: Language, text: &str) -> i32 {
         Language::Swift => {
             score += count(
                 text,
-                &[],
                 &[
                     ("import SwiftUI", 7),
                     ("import Foundation", 6),
@@ -987,7 +992,6 @@ fn score_lang(lang: Language, text: &str) -> i32 {
         Language::Ruby => {
             score += count(
                 text,
-                &[],
                 &[
                     ("def ", 4),
                     ("end", 2),
@@ -999,10 +1003,8 @@ fn score_lang(lang: Language, text: &str) -> i32 {
                     ("do |", 4),
                     ("unless ", 3),
                     ("elsif ", 4),
-                    ("@", 0),
                     (".each", 3),
                     ("nil", 2),
-                    ("symbol", 0),
                 ],
             );
             if text.contains("end\n") || text.lines().any(|l| l.trim() == "end") {
@@ -1020,7 +1022,6 @@ fn score_lang(lang: Language, text: &str) -> i32 {
         Language::Php => {
             score += count(
                 text,
-                &[],
                 &[
                     ("<?php", 10),
                     ("$this->", 5),
@@ -1040,7 +1041,6 @@ fn score_lang(lang: Language, text: &str) -> i32 {
         Language::Shell => {
             score += count(
                 text,
-                &[],
                 &[
                     ("#!/bin/bash", 10),
                     ("#!/bin/sh", 10),
@@ -1053,15 +1053,14 @@ fn score_lang(lang: Language, text: &str) -> i32 {
                     ("$(", 3),
                     ("${", 2),
                     ("then", 1),
-                    ("do", 0),
                     ("if [", 4),
                     ("chmod ", 3),
                     ("curl ", 2),
                     ("${1:-", 4),
                 ],
             );
-            let lines = text.lines();
-            let shell_ctrl = lines
+            let shell_ctrl = text
+                .lines()
                 .filter(|l| {
                     let t = l.trim();
                     t == "fi"
@@ -1075,39 +1074,34 @@ fn score_lang(lang: Language, text: &str) -> i32 {
             score += (shell_ctrl.min(4) as i32) * 2;
         }
         Language::Sql => {
-            let upper = text.to_ascii_uppercase();
-            let kws = [
-                ("SELECT ", 4),
-                (" FROM ", 4),
-                ("INSERT INTO", 5),
-                ("UPDATE ", 3),
-                ("DELETE FROM", 4),
-                ("CREATE TABLE", 5),
-                ("WHERE ", 3),
-                ("JOIN ", 3),
-                ("GROUP BY", 4),
-                ("ORDER BY", 4),
-                ("VALUES (", 4),
-                ("PRIMARY KEY", 4),
-                ("ALTER TABLE", 4),
-                ("DROP TABLE", 4),
-            ];
-            // SQL is case-insensitive; match uppercase keywords against the uppercased text.
-            let mut count_kw = 0;
-            for (pattern, weight) in kws {
-                // Avoid matching inside lower-case source: require the token to appear in the
-                // uppercased text with the same length.
-                if upper.contains(pattern) {
-                    // Only score uppercase-formatted SQL so prose doesn't match.
-                    if text.lines().take(40).any(|l| {
-                        let t = l.trim_start();
-                        t.chars().take(8).any(|c| c.is_ascii_uppercase())
-                    }) {
-                        count_kw += weight;
-                    }
-                }
+            // Only score uppercase-formatted SQL so prose doesn't match; check this once before
+            // allocating an uppercased copy.
+            let has_upper_header = text.lines().take(40).any(|l| {
+                let t = l.trim_start();
+                t.chars().take(8).any(|c| c.is_ascii_uppercase())
+            });
+            if has_upper_header {
+                let upper = text.to_ascii_uppercase();
+                score += count(
+                    &upper,
+                    &[
+                        ("SELECT ", 4),
+                        (" FROM ", 4),
+                        ("INSERT INTO", 5),
+                        ("UPDATE ", 3),
+                        ("DELETE FROM", 4),
+                        ("CREATE TABLE", 5),
+                        ("WHERE ", 3),
+                        ("JOIN ", 3),
+                        ("GROUP BY", 4),
+                        ("ORDER BY", 4),
+                        ("VALUES (", 4),
+                        ("PRIMARY KEY", 4),
+                        ("ALTER TABLE", 4),
+                        ("DROP TABLE", 4),
+                    ],
+                );
             }
-            score += count_kw;
             if text.contains('；') || text.trim_end().ends_with(';') {
                 score += 1;
             }
@@ -1115,7 +1109,6 @@ fn score_lang(lang: Language, text: &str) -> i32 {
         Language::Lua => {
             score += count(
                 text,
-                &[],
                 &[
                     ("local ", 5),
                     ("function ", 3),
@@ -1126,7 +1119,6 @@ fn score_lang(lang: Language, text: &str) -> i32 {
                     ("nil", 2),
                     ("..", 1),
                     ("--[[", 5),
-                    (":", 0),
                 ],
             );
             if text.contains("function ") && text.contains("end") {
@@ -1136,14 +1128,12 @@ fn score_lang(lang: Language, text: &str) -> i32 {
         Language::Haskell => {
             score += count(
                 text,
-                &[],
                 &[
                     ("module ", 4),
                     ("where", 3),
                     ("data ", 4),
                     ("type ", 2),
                     ("instance ", 5),
-                    ("do", 0),
                     ("->", 3),
                     ("<-", 4),
                     ("::", 4),
@@ -1152,7 +1142,6 @@ fn score_lang(lang: Language, text: &str) -> i32 {
                     ("otherwise", 4),
                     ("deriving", 4),
                     ("case ", 2),
-                    (" of ", 0),
                 ],
             );
         }
@@ -1179,37 +1168,41 @@ fn score_lang(lang: Language, text: &str) -> i32 {
                 }
             }
             if pair_lines >= 2 && !text.contains('{') && !text.contains(';') {
-                score += 3 + pair_lines.min(6) as i32;
+                score += 3 + pair_lines.min(6);
             }
             if text.trim_start().starts_with("---") {
                 score += 4;
             }
         }
         Language::Toml => {
-            let has_section = text.lines().any(|l| {
-                let t = l.trim();
-                t.starts_with('[') && t.ends_with(']') && t.len() > 2
-            });
-            let has_assign = text.lines().any(|l| {
-                let t = l.trim();
-                !t.starts_with('#') && t.contains('=') && !t.contains(':') || t.contains(" = ")
-            });
+            let mut has_section = false;
+            let mut has_assign = false;
+            for line in text.lines() {
+                let t = line.trim();
+                if !has_section && t.starts_with('[') && t.ends_with(']') && t.len() > 2 {
+                    has_section = true;
+                }
+                if !has_assign
+                    && ((!t.starts_with('#') && t.contains('=') && !t.contains(':'))
+                        || t.contains(" = "))
+                {
+                    has_assign = true;
+                }
+                if has_section && has_assign {
+                    break;
+                }
+            }
             if has_section {
                 score += 5;
             }
             if has_section && has_assign {
                 score += 4;
             }
-            score += count(
-                text,
-                &[],
-                &[("[package]", 6), ("[dependencies]", 6), ("[[", 2)],
-            );
+            score += count(text, &[("[package]", 6), ("[dependencies]", 6), ("[[", 2)]);
         }
         Language::Html => {
             score += count(
                 text,
-                &[],
                 &[
                     ("<!DOCTYPE", 8),
                     ("<html", 8),
@@ -1230,7 +1223,6 @@ fn score_lang(lang: Language, text: &str) -> i32 {
         Language::Css => {
             score += count(
                 text,
-                &[],
                 &[
                     ("{", 1),
                     ("}", 1),
@@ -1242,8 +1234,6 @@ fn score_lang(lang: Language, text: &str) -> i32 {
                     ("font-size:", 4),
                     ("@media", 5),
                     ("px;", 2),
-                    ("#", 0),
-                    ("--", 0),
                     ("flex", 2),
                     ("grid", 2),
                     ("!important", 5),
@@ -1258,10 +1248,10 @@ fn score_lang(lang: Language, text: &str) -> i32 {
     score
 }
 
-fn count(text: &str, _needles: &[&str], weighted: &[(&str, i32)]) -> i32 {
+fn count(text: &str, weighted: &[(&str, i32)]) -> i32 {
     let mut total = 0;
     for &(pattern, weight) in weighted {
-        if weight > 0 && text.contains(pattern) {
+        if text.contains(pattern) {
             total += weight;
         }
     }
@@ -1301,6 +1291,10 @@ mod tests {
         assert_eq!(detect(""), None);
         assert_eq!(detect("hello world, just some prose here"), None);
         assert_eq!(detect("1\n2\n3"), None);
+        // Bare JSON primitive literals should not be misclassified as JSON documents.
+        assert_eq!(detect("42"), None);
+        assert_eq!(detect("true"), None);
+        assert_eq!(detect("\"hello\""), None);
     }
 
     #[test]
@@ -1309,6 +1303,12 @@ mod tests {
         assert_eq!(detect("interface User {\n  id: number;\n}\n"), Some(Language::TypeScript));
         assert_eq!(detect("name: seepui\nversion: 1\n"), Some(Language::Yaml));
         assert_eq!(detect("[package]\nname = \"seepui\"\n"), Some(Language::Toml));
+    }
+
+    #[test]
+    fn rust_file_with_foreign_keyword_tables_is_detected_as_rust() {
+        let sample = include_str!("keywords.rs");
+        assert_eq!(detect(sample), Some(Language::Rust));
     }
 
     #[test]

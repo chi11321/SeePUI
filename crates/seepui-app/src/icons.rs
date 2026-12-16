@@ -3,15 +3,16 @@ use std::collections::HashMap;
 use cpui::{Bitmap, Color};
 use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg::{Options as UsvgOptions, Resolvers, Tree};
+#[cfg(any(target_os = "macos", test))]
 use seepui_core::RgbaImage;
 
 const APP_ICON_SVG: &str = include_str!("../assets/brand/seepui-icon.svg");
 
-/// Rasterizes the embedded SeePUI vector brand icon into straight (non-premultiplied) RGBA bytes.
-pub fn rasterize_app_icon_rgba(size_px: u32) -> Vec<u8> {
+/// Rasterizes an SVG string into straight (non-premultiplied) RGBA bytes of `size_px × size_px`.
+fn rasterize_svg_rgba(svg: &str, size_px: u32) -> Vec<u8> {
     let opts = UsvgOptions::default();
     let resolvers = Resolvers::default();
-    let tree = Tree::from_str(APP_ICON_SVG, &opts, &resolvers)
+    let tree = Tree::from_str(svg, &opts, &resolvers)
         .expect("embedded SeePUI brand icon SVG must parse");
 
     let mut pixmap = Pixmap::new(size_px, size_px).expect("valid app icon pixmap size");
@@ -40,15 +41,54 @@ pub fn rasterize_app_icon_rgba(size_px: u32) -> Vec<u8> {
     rgba
 }
 
+/// Wraps `seepui-icon.svg` inside a 1024×1024 macOS HIG canvas where the squircle fills 824×824
+/// (100px transparent margin on each side) with a subtle bottom drop shadow, matching `app-icon.icns`.
+#[cfg(any(target_os = "macos", test))]
+fn macos_hig_app_icon_svg() -> String {
+    let inner = APP_ICON_SVG
+        .find('>')
+        .and_then(|start| {
+            APP_ICON_SVG
+                .rfind("</svg>")
+                .map(|end| &APP_ICON_SVG[start + 1..end])
+        })
+        .expect("embedded SeePUI brand icon SVG must have outer <svg> tag");
+    // Source squircle in 256×256 SVG is [12..244] (232px wide, rx=54).
+    // Map it to [100..924] (824px wide) on a 1024×1024 canvas per Apple HIG.
+    let scale = 824.0_f64 / 232.0;
+    let translate = 100.0_f64 - 12.0 * scale;
+    let rx = 54.0_f64 * scale;
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <filter id="macos-shadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000000" flood-opacity="0.32"/>
+    </filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="{rx:.4}" fill="#000000" filter="url(#macos-shadow)"/>
+  <g transform="translate({translate:.6}, {translate:.6}) scale({scale:.8})">
+{inner}
+  </g>
+</svg>"##
+    )
+}
+
+/// Rasterizes the embedded SeePUI vector brand icon into straight (non-premultiplied) RGBA bytes.
+pub fn rasterize_app_icon_rgba(size_px: u32) -> Vec<u8> {
+    rasterize_svg_rgba(APP_ICON_SVG, size_px)
+}
+
 /// Renders the embedded SeePUI brand icon as a CPUI `Bitmap` (for `Options::icon` & About window).
 pub fn render_app_icon_bitmap(size_px: u32) -> Bitmap {
     let rgba = rasterize_app_icon_rgba(size_px);
     Bitmap::from_rgba(size_px, size_px, rgba).expect("app icon RGBA buffer matches dimensions")
 }
 
-/// Encodes the embedded SeePUI brand icon as PNG bytes (used to set the macOS Dock / App Switcher icon).
+/// Encodes the macOS HIG-padded SeePUI brand icon as PNG bytes (for macOS Dock / App Switcher).
+#[cfg(any(target_os = "macos", test))]
 pub fn render_app_icon_png(size_px: u32) -> Option<Vec<u8>> {
-    let rgba = rasterize_app_icon_rgba(size_px);
+    let svg = macos_hig_app_icon_svg();
+    let rgba = rasterize_svg_rgba(&svg, size_px);
     let img = RgbaImage::from_raw(size_px, size_px, rgba).ok()?;
     img.encode_png().ok()
 }
@@ -247,5 +287,37 @@ mod tests {
         let brand = cache.brand(128);
         assert_eq!(brand.size(), (128, 128));
         assert!(render_app_icon_png(128).is_some_and(|b| !b.is_empty()));
+    }
+
+    #[test]
+    fn macos_dock_icon_has_apple_hig_padding() {
+        let size = 256u32;
+        let svg = macos_hig_app_icon_svg();
+        let rgba = rasterize_svg_rgba(&svg, size);
+
+        // Measure solid squircle bounding box (alpha > 200 excludes the soft drop shadow).
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (size, size, 0u32, 0u32);
+        for y in 0..size {
+            for x in 0..size {
+                let a = rgba[((y * size + x) * 4 + 3) as usize];
+                if a > 200 {
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                }
+            }
+        }
+        // Apple HIG: 824/1024 (~80.5%) squircle with 100/1024 (~25px at 256px) padding on each side.
+        let content_w = max_x - min_x + 1;
+        let content_h = max_y - min_y + 1;
+        assert!(
+            (24..=26).contains(&min_x) && (24..=26).contains(&min_y),
+            "expected ~25px HIG margin on 256px canvas, got min=({min_x}, {min_y})"
+        );
+        assert!(
+            (204..=208).contains(&content_w) && (204..=208).contains(&content_h),
+            "expected ~206px HIG squircle on 256px canvas, got {content_w}x{content_h}"
+        );
     }
 }

@@ -59,6 +59,17 @@ impl ScreenCapturer for GenericCapturer {
         }
     }
 
+    fn capture_monitor_with_options(&self, monitor_id: u32, hdr: bool) -> Result<RgbaImage> {
+        #[cfg(target_os = "windows")]
+        if hdr
+            && let Ok(Some(img)) = crate::platform::windows_hdr::try_capture_monitor_hdr(monitor_id)
+        {
+            return Ok(img);
+        }
+        let _ = hdr;
+        self.capture_monitor(monitor_id)
+    }
+
     fn capture_region(&self, monitor_id: u32, region: Rect) -> Result<RgbaImage> {
         #[cfg(feature = "xcap-backend")]
         {

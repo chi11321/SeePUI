@@ -761,7 +761,11 @@ impl SeePuiApp {
         png: Vec<u8>,
         fallback_image: Option<&RgbaImage>,
     ) -> bool {
-        if self.clipboard.copy_png_bytes(&png).is_ok() {
+        if self
+            .clipboard
+            .copy_png_with_sdr_fallback(&png, fallback_image)
+            .is_ok()
+        {
             return true;
         }
         if let Some(clip) = ClipboardImage::from_png(png) {

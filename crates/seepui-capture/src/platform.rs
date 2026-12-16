@@ -12,6 +12,8 @@ pub mod macos_hdr;
 #[cfg(target_os = "windows")]
 pub mod windows_gdi;
 #[cfg(target_os = "windows")]
+pub mod windows_hdr;
+#[cfg(target_os = "windows")]
 pub mod windows_uia;
 
 use seepui_core::Rect;
@@ -45,14 +47,20 @@ pub fn request_screen_capture_permission() -> bool {
 
 /// Returns whether `monitor_id` supports HDR capture on the current OS/display.
 ///
-/// On macOS this inspects the display's `NSScreen` EDR capability when called on the main thread
-/// so SDR-only monitors skip ScreenCaptureKit overhead.
+/// - **macOS**: inspects the display's `NSScreen` EDR capability when called on the main thread
+///   so SDR-only monitors skip ScreenCaptureKit overhead.
+/// - **Windows**: inspects `IDXGIOutput6::GetDesc1()` for active HDR compositing
+///   (`DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020`).
 pub fn monitor_supports_hdr(monitor_id: u32) -> bool {
     #[cfg(target_os = "macos")]
     {
         macos_hdr::monitor_supports_hdr(monitor_id)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        windows_hdr::monitor_supports_hdr(monitor_id)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = monitor_id;
         false

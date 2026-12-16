@@ -611,11 +611,10 @@ impl SeePuiApp {
             .as_ref()
             .is_some_and(|d| d.in_progress)
         {
-            if auto_rerun_capture {
-                if let Some(dl) = self.state.ocr_download.as_mut() {
+            if auto_rerun_capture
+                && let Some(dl) = self.state.ocr_download.as_mut() {
                     dl.auto_rerun_capture = true;
                 }
-            }
             return;
         }
 
@@ -818,11 +817,10 @@ impl SeePuiApp {
 
     /// Flattens and copies the active cropped screenshot to the clipboard, then smoothly fades out.
     pub fn copy_active_capture_and_finish(&mut self, ui: &mut Ui<'_>) {
-        if let Some(session) = self.state.active_capture.as_mut() {
-            if let Some(draft) = session.text_draft.take() {
+        if let Some(session) = self.state.active_capture.as_mut()
+            && let Some(draft) = session.text_draft.take() {
                 windows::capture_overlay::commit_text_draft(session, draft);
             }
-        }
         let cropped = self
             .state
             .active_capture
@@ -968,11 +966,10 @@ impl SeePuiApp {
 
     /// Flattens, crops, and saves the active screenshot (direct save or native Save dialog).
     pub fn save_active_capture(&mut self, ui: &mut Ui<'_>) {
-        if let Some(session) = self.state.active_capture.as_mut() {
-            if let Some(draft) = session.text_draft.take() {
+        if let Some(session) = self.state.active_capture.as_mut()
+            && let Some(draft) = session.text_draft.take() {
                 windows::capture_overlay::commit_text_draft(session, draft);
             }
-        }
         let cropped = self
             .state
             .active_capture
@@ -1339,11 +1336,10 @@ impl SeePuiApp {
                     }
 
                     fn release(&mut self, restore_cursor: bool) {
-                        if self.warped && restore_cursor {
-                            if let Some((ox, oy)) = self.original_cursor {
+                        if self.warped && restore_cursor
+                            && let Some((ox, oy)) = self.original_cursor {
                                 let _ = seepui_platform::warp_cursor_top_left(ox, oy);
                             }
-                        }
                         self.warped = false;
                         self.anchor = None;
                         self.original_cursor = None;
@@ -1361,12 +1357,10 @@ impl SeePuiApp {
                         }
                         if let (Some((ax, ay)), Some((cx, cy))) =
                             (self.anchor, seepui_platform::current_mouse_location_top_left())
-                        {
-                            if (cx - ax).abs() > 20.0 || (cy - ay).abs() > 20.0 {
+                            && ((cx - ax).abs() > 20.0 || (cy - ay).abs() > 20.0) {
                                 // User intentionally moved the mouse away — do NOT yank it back.
                                 return Some(false);
                             }
-                        }
                         None
                     }
                 }
@@ -1523,15 +1517,14 @@ impl SeePuiApp {
                                 restore_cursor,
                             );
                             auto = false;
-                        } else if let Some(until) = rewind_pause_until {
-                            if Instant::now() >= until {
+                        } else if let Some(until) = rewind_pause_until
+                            && Instant::now() >= until {
                                 rewind_pause_until = None;
                                 let (delta, interval) = compute_pulse_params(gain);
                                 pulse_delta_px.store(delta, Ordering::Relaxed);
                                 pulse_interval_ms.store(interval, Ordering::Relaxed);
                                 pulse_active.store(true, Ordering::Release);
                             }
-                        }
                     } else if was_auto {
                         pulse_active.store(false, Ordering::Release);
                         was_auto = false;
@@ -1689,8 +1682,8 @@ impl SeePuiApp {
                     if !remaining.is_zero() && !worker_stop.load(Ordering::Relaxed) {
                         std::thread::sleep(remaining);
                     }
-                    if auto && worker_auto.load(Ordering::Relaxed) {
-                        if let Some(restore_cursor) = guard.check_intervention() {
+                    if auto && worker_auto.load(Ordering::Relaxed)
+                        && let Some(restore_cursor) = guard.check_intervention() {
                             stop_auto(
                                 &mut guard,
                                 &mut was_auto,
@@ -1699,7 +1692,6 @@ impl SeePuiApp {
                                 restore_cursor,
                             );
                         }
-                    }
                 }
 
                 pulse_active.store(false, Ordering::Release);
@@ -1918,19 +1910,18 @@ impl SeePuiApp {
 
     /// Cancels live scroll capture and returns cleanly to the frozen `Editing` overlay.
     pub fn cancel_scroll_capture(&mut self) {
-        if let Some(session) = self.state.active_capture.as_mut() {
-            if let Some(mut ls) = session.live_scroll.take() {
+        if let Some(session) = self.state.active_capture.as_mut()
+            && let Some(mut ls) = session.live_scroll.take() {
                 seepui_platform::hide_window_by_title(SCROLL_FRAME_TITLE);
                 seepui_platform::hide_window_by_title(SCROLL_PREVIEW_TITLE);
                 ls.stop_flag.store(true, Ordering::Relaxed);
                 let spilled = ls.spilled_base.take();
                 drop(ls);
-                if let Some(backup) = spilled {
-                    if let Some(restored) = backup.restore() {
+                if let Some(backup) = spilled
+                    && let Some(restored) = backup.restore() {
                         let _ = session.document.swap_base_image(restored);
                         session.refresh_mosaic_layer();
                     }
-                }
                 seepui_platform::release_unused_memory();
                 if let Some(mon) = session.monitor_mut(session.active_monitor_id) {
                     mon.overlay_promoted = false;
@@ -1941,7 +1932,6 @@ impl SeePuiApp {
                 self.pending_reopen_overlay_after_scroll = true;
                 self.wake_now();
             }
-        }
     }
 
     fn schedule_wake(&self, delay: Duration) {
@@ -2771,11 +2761,10 @@ impl SeePuiApp {
     /// Pins the active cropped screenshot as a frameless `snapit`-style floating window at the exact
     /// original screen selection position & logical size (scrollable when height exceeds 75% of screen).
     pub fn pin_active_capture(&mut self, ui: &mut Ui<'_>) {
-        if let Some(session) = self.state.active_capture.as_mut() {
-            if let Some(draft) = session.text_draft.take() {
+        if let Some(session) = self.state.active_capture.as_mut()
+            && let Some(draft) = session.text_draft.take() {
                 windows::capture_overlay::commit_text_draft(session, draft);
             }
-        }
         let Some(session) = self.state.active_capture.take() else {
             return;
         };
@@ -3002,12 +2991,11 @@ impl App for SeePuiApp {
 
         // Deferred post-close memory trim: runs after CPUI has actually destroyed closed windows
         // and dropped their Retina framebuffers / `IOSurface`s.
-        if let Some(trim_at) = self.pending_memory_trim_at {
-            if Instant::now() >= trim_at {
+        if let Some(trim_at) = self.pending_memory_trim_at
+            && Instant::now() >= trim_at {
                 self.pending_memory_trim_at = None;
                 seepui_platform::release_unused_memory();
             }
-        }
 
         // Release cached local ONNX OCR sessions after idle timeout so Windows/Linux RSS stays low.
         if self.pending_ocr_rx.is_none()
@@ -3120,8 +3108,8 @@ impl App for SeePuiApp {
         }
 
         // Listen for later launches of SeePUI asking this instance to show Settings.
-        if self.instance_rx.is_none() {
-            if let Some(guard) = self.instance_guard.as_mut() {
+        if self.instance_rx.is_none()
+            && let Some(guard) = self.instance_guard.as_mut() {
                 let (tx, rx) = channel();
                 let waker = app.waker();
                 guard.listen(move || {
@@ -3130,7 +3118,6 @@ impl App for SeePuiApp {
                 });
                 self.instance_rx = Some(rx);
             }
-        }
 
         // Keep OS global hotkeys synchronized with Settings, and suspend them while recording a new shortcut.
         if let Some(service) = self.hotkey_service.as_mut() {
@@ -3272,15 +3259,13 @@ impl App for SeePuiApp {
                     dl.error = Some(error.clone());
                     self.state.status_message =
                         t!("settings-ocr-download-failed", error = error.clone()).to_string();
-                    if should_report_to_capture {
-                        if let Some(session) = self.state.active_capture.as_mut() {
-                            if session.ocr_mode {
+                    if should_report_to_capture
+                        && let Some(session) = self.state.active_capture.as_mut()
+                            && session.ocr_mode {
                                 session.ocr_loading = false;
                                 session.ocr_error = Some(error);
                                 session.bump_revision();
                             }
-                        }
-                    }
                 }
             }
         }
@@ -3291,12 +3276,11 @@ impl App for SeePuiApp {
                     dl.in_progress = false;
                     dl.auto_rerun_capture = false;
                 }
-                if let Some(session) = self.state.active_capture.as_mut() {
-                    if session.ocr_mode && session.ocr_loading {
+                if let Some(session) = self.state.active_capture.as_mut()
+                    && session.ocr_mode && session.ocr_loading {
                         session.ocr_loading = false;
                         session.bump_revision();
                     }
-                }
             }
         }
         if rerun_capture_ocr {
@@ -3343,12 +3327,11 @@ impl App for SeePuiApp {
                                     t!("status-ocr-failed", error = error).to_string();
                             }
                         }
-                    } else if was_silent && rect_matches {
-                        if let OcrWorkerMessage::Done { result, .. } = msg {
+                    } else if was_silent && rect_matches
+                        && let OcrWorkerMessage::Done { result, .. } = msg {
                             session.ocr_result = Some(result);
                             session.ocr_result_rect = pending_rect;
                         }
-                    }
                 }
             }
             Some(Err(TryRecvError::Disconnected)) => {
@@ -3367,8 +3350,8 @@ impl App for SeePuiApp {
         }
 
         // Drain non-blocking Accessibility webpage DOM/UI element probe results during `Selecting`.
-        if let Some(session) = self.state.active_capture.as_mut() {
-            if session.stage == CaptureStage::Selecting {
+        if let Some(session) = self.state.active_capture.as_mut()
+            && session.stage == CaptureStage::Selecting {
                 let ax_results: Vec<AxProbeResult> = session
                     .ax_probe
                     .as_ref()
@@ -3442,7 +3425,6 @@ impl App for SeePuiApp {
                     }
                 }
             }
-        }
 
         // Drive smooth scrim fade-out to completion (120ms) and close toolbar immediately while fading.
         if let Some((closing_started, restore_settings)) = self
@@ -3463,8 +3445,8 @@ impl App for SeePuiApp {
 
         // Once Editing locks onto a single monitor, close any extra unselected monitor overlays
         // whose full-screen RGBA buffers have already been released.
-        if let Some(session) = self.state.active_capture.as_ref() {
-            if session.stage == CaptureStage::Editing && self.active_overlay_monitors.len() > 1 {
+        if let Some(session) = self.state.active_capture.as_ref()
+            && session.stage == CaptureStage::Editing && self.active_overlay_monitors.len() > 1 {
                 let active_id = session.active_monitor_id;
                 let stale: Vec<u32> = self
                     .active_overlay_monitors
@@ -3481,7 +3463,6 @@ impl App for SeePuiApp {
                 }
                 self.active_overlay_monitors.retain(|&id| id == active_id);
             }
-        }
 
         // Ensure ALL monitor overlays, floating toolbar, and scroll auxiliary windows close together when a session ends.
         if std::mem::take(&mut self.pending_close_capture) || self.state.active_capture.is_none() {
@@ -3508,12 +3489,11 @@ impl App for SeePuiApp {
             }
         }
 
-        if let Some(due) = self.pending_capture_at {
-            if Instant::now() >= due {
+        if let Some(due) = self.pending_capture_at
+            && Instant::now() >= due {
                 self.pending_capture_at = None;
                 self.start_capture_from_control(app);
             }
-        }
 
         // Drain live scrolling-capture worker messages & orchestrate click-through frame + live preview windows.
         if let Some(session) = self.state.active_capture.as_mut() {
@@ -3631,8 +3611,8 @@ impl App for SeePuiApp {
         }
 
         // Reopen the active monitor's editing overlay when returning from live scroll capture to Editor.
-        if std::mem::take(&mut self.pending_reopen_overlay_after_scroll) {
-            if let Some(session) = self.state.active_capture.as_mut() {
+        if std::mem::take(&mut self.pending_reopen_overlay_after_scroll)
+            && let Some(session) = self.state.active_capture.as_mut() {
                 let mon_id = session.active_monitor_id;
                 let bounds = session.monitor_bounds;
                 if let Some(mon) = session.monitor_mut(mon_id) {
@@ -3653,7 +3633,6 @@ impl App for SeePuiApp {
                     );
                 }
             }
-        }
 
         // Automatically open the dedicated borderless floating toolbar window once selection enters Editing stage.
         let should_open_toolbar = self
@@ -3706,8 +3685,8 @@ impl App for SeePuiApp {
             );
         }
 
-        if std::mem::take(&mut self.pending_focus_overlay) {
-            if let Some(mon_id) = self
+        if std::mem::take(&mut self.pending_focus_overlay)
+            && let Some(mon_id) = self
                 .state
                 .active_capture
                 .as_ref()
@@ -3722,7 +3701,6 @@ impl App for SeePuiApp {
                     app.focus_window(win);
                 }
             }
-        }
 
         if std::mem::take(&mut self.pending_restore_main) {
             self.set_dock_visible(true);

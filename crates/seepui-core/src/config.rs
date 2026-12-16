@@ -250,24 +250,21 @@ impl AppConfig {
             return cfg;
         }
         let legacy_json = path.with_extension("json");
-        if legacy_json != path {
-            if let Ok(content) = std::fs::read_to_string(&legacy_json) {
-                if let Ok(cfg) = serde_json::from_str::<Self>(&content) {
+        if legacy_json != path
+            && let Ok(content) = std::fs::read_to_string(&legacy_json)
+                && let Ok(cfg) = serde_json::from_str::<Self>(&content) {
                     let _ = cfg.save_to(path);
                     return cfg;
                 }
-            }
-        }
         Self::default()
     }
 
     pub fn save_to(&self, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref();
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)?;
             }
-        }
         let encoded = toml::to_string_pretty(self)
             .map_err(|e| CoreError::Config(format!("failed to serialize config TOML: {e}")))?;
         std::fs::write(path, encoded)?;
@@ -553,14 +550,16 @@ mod tests {
         std::fs::create_dir_all(&base).unwrap();
 
         let toml_path = base.join("config.toml");
-        let mut cfg = AppConfig::default();
-        cfg.language = "zh-CN".into();
-        cfg.launch_at_login = true;
-        cfg.show_settings_on_launch = true;
-        cfg.image_format = ScreenshotFormat::Webp;
-        cfg.jpeg_quality = 85;
-        cfg.capture_hdr = true;
-        cfg.default_save_dir = Some(PathBuf::from("/tmp/screenshots"));
+        let mut cfg = AppConfig {
+            language: "zh-CN".into(),
+            launch_at_login: true,
+            show_settings_on_launch: true,
+            image_format: ScreenshotFormat::Webp,
+            jpeg_quality: 85,
+            capture_hdr: true,
+            default_save_dir: Some(PathBuf::from("/tmp/screenshots")),
+            ..AppConfig::default()
+        };
         cfg.hotkeys.capture = String::new();
         cfg.hotkeys.tools.rect = "R".into();
         cfg.hotkeys.tools.ocr = String::new();

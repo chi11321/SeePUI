@@ -218,11 +218,10 @@ fn cached_watermark_mask(text: &str, font_size: f32, angle_deg: f32) -> Option<A
         font_size_tenths: (font_size * 10.0).round() as i32,
         angle_tenths: (angle_deg * 10.0).round() as i32,
     };
-    if let Ok(guard) = watermark_mask_cache().lock() {
-        if let Some(hit) = guard.get(&key) {
+    if let Ok(guard) = watermark_mask_cache().lock()
+        && let Some(hit) = guard.get(&key) {
             return Some(Arc::clone(hit));
         }
-    }
     let raw = rasterize_text_mask(text, font_size, true)?;
     let rotated = Arc::new(rotate_mask(&raw, angle_deg));
     if let Ok(mut guard) = watermark_mask_cache().lock() {
@@ -285,6 +284,7 @@ fn stamp_mask_clipped(
 }
 
 /// Composites a single [`AnnotationShape::Watermark`] onto `canvas` clipped strictly to `bounds`.
+#[expect(clippy::too_many_arguments)]
 pub fn composite_watermark(
     canvas: &mut RgbaImage,
     bounds: CoreRect,
@@ -458,7 +458,7 @@ mod tests {
         composite_text_and_watermarks(&mut canvas, &anns);
         let non_black = canvas
             .as_bytes()
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .filter(|px| px[0] > 0 || px[1] > 0 || px[2] > 0)
             .count();
         assert!(

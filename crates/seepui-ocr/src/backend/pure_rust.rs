@@ -183,15 +183,13 @@ pub fn discover_onnx_layout(root: &Path) -> Option<OnnxModelLayout> {
                     } else if name.contains("rec") && rec_onnx.is_none() {
                         rec_onnx = Some(path);
                     }
-                } else if (name.ends_with(".txt")
+                } else if ((name.ends_with(".txt")
                     && (name.contains("dict") || name.contains("keys") || name.contains("vocab")))
                     || name == "inference.yml"
-                    || name == "inference.yaml"
-                {
-                    if dict_path.is_none() {
+                    || name == "inference.yaml")
+                    && dict_path.is_none() {
                         dict_path = Some(path);
                     }
-                }
             }
         }
     }

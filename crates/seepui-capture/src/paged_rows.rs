@@ -90,7 +90,7 @@ impl TempDiskSegment {
         }
         if start
             .checked_add(rows)
-            .map_or(true, |end| end > self.height)
+            .is_none_or(|end| end > self.height)
         {
             return Err(stitch_err("disk segment read out of bounds"));
         }
@@ -120,7 +120,7 @@ impl TempDiskSegment {
         }
         if start
             .checked_add(rows)
-            .map_or(true, |end| end > self.height)
+            .is_none_or(|end| end > self.height)
         {
             return Err(stitch_err("disk segment write out of bounds"));
         }
@@ -354,7 +354,7 @@ impl PagedRows {
 
     fn append(&mut self, boundary: i32, prepend: bool, pixels: &[u8]) -> Result<()> {
         let stride = self.width as usize * 4;
-        if stride == 0 || pixels.is_empty() || pixels.len() % stride != 0 {
+        if stride == 0 || pixels.is_empty() || !pixels.len().is_multiple_of(stride) {
             return Err(stitch_err("invalid paged row batch"));
         }
         let count = (pixels.len() / stride) as u32;
@@ -404,9 +404,9 @@ impl PagedRows {
                 self.top = expected_top;
             }
             let mut remaining = pixels;
-            if let Some(last) = self.segments.last_mut() {
-                if let SegmentData::Memory(buf) = &mut last.data {
-                    if last.rows < segment_rows {
+            if let Some(last) = self.segments.last_mut()
+                && let SegmentData::Memory(buf) = &mut last.data
+                    && last.rows < segment_rows {
                         let room_rows = (segment_rows - last.rows) as usize;
                         let take_rows = room_rows.min(remaining.len() / stride);
                         if take_rows > 0 {
@@ -418,8 +418,6 @@ impl PagedRows {
                             remaining = &remaining[take_bytes..];
                         }
                     }
-                }
-            }
             for bytes in remaining.chunks(stride * segment_rows as usize) {
                 let rows = (bytes.len() / stride) as u32;
                 let start = self.top + i64::from(self.rows);

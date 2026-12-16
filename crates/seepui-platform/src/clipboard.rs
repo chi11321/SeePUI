@@ -24,7 +24,7 @@ impl ClipboardService {
                 .map_err(|e| ClipboardError::Unavailable(e.to_string()))?;
             cb.set_text(text.to_owned())
                 .map_err(|e| ClipboardError::Unavailable(e.to_string()))?;
-            return Ok(());
+            Ok(())
         }
         #[cfg(not(feature = "os-clipboard"))]
         {
@@ -56,9 +56,9 @@ impl ClipboardService {
             if ok {
                 return Ok(());
             }
-            return Err(ClipboardError::Unavailable(
+            Err(ClipboardError::Unavailable(
                 "NSPasteboard failed to store PNG data".into(),
-            ));
+            ))
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -81,7 +81,7 @@ impl ClipboardService {
             };
             cb.set_image(data)
                 .map_err(|e| ClipboardError::Unavailable(e.to_string()))?;
-            return Ok(());
+            Ok(())
         }
         #[cfg(not(feature = "os-clipboard"))]
         {

@@ -112,9 +112,11 @@ impl HdrImage {
 
         let process_slice = |src: &[f32], dst_sdr: &mut [u8], dst_pq: &mut [u16]| {
             for ((s, d_sdr), d_pq) in src
-                .chunks_exact(4)
-                .zip(dst_sdr.chunks_exact_mut(4))
-                .zip(dst_pq.chunks_exact_mut(4))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(dst_sdr.as_chunks_mut::<4>().0.iter_mut())
+                .zip(dst_pq.as_chunks_mut::<4>().0.iter_mut())
             {
                 let a = s[3].clamp(0.0, 1.0);
                 let (mut r, mut g, mut b) = (s[0], s[1], s[2]);
@@ -190,7 +192,12 @@ impl HdrImage {
         let mut sdr_bytes = vec![0u8; pixel_count * 4];
         let srgb_lut = srgb_encode_lut();
         let process_slice = |src: &[f32], dst_sdr: &mut [u8]| {
-            for (s, d_sdr) in src.chunks_exact(4).zip(dst_sdr.chunks_exact_mut(4)) {
+            for (s, d_sdr) in src
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(dst_sdr.as_chunks_mut::<4>().0.iter_mut())
+            {
                 let a = s[3].clamp(0.0, 1.0);
                 let (mut r, mut g, mut b) = (s[0], s[1], s[2]);
                 if premultiplied_alpha && a > 1e-5 && a < 1.0 {
@@ -344,7 +351,7 @@ pub fn rec2020_to_srgb_linear(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
 /// Converts Linear sRGB / BT.709 RGB to Linear ITU-R BT.2020 RGB.
 #[inline]
 pub fn srgb_to_rec2020_linear(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
-    let rr = 0.627_403_9 * r + 0.329_283_0 * g + 0.043_313_07 * b;
+    let rr = 0.627_403_9 * r + 0.329_283 * g + 0.043_313_07 * b;
     let rg = 0.069_097_29 * r + 0.919_540_4 * g + 0.011_362_32 * b;
     let rb = 0.016_391_44 * r + 0.088_013_31 * g + 0.895_595_25 * b;
     (rr.max(0.0), rg.max(0.0), rb.max(0.0))

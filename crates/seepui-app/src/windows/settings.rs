@@ -123,17 +123,14 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
     let drag_bar_h = insets.height.max(38.0);
 
     // Poll native folder pickers before rendering fields so chosen paths appear immediately.
-    if let Some(FileDialogOutcome::Chosen(paths)) = ui.file_dialog_outcome(SAVE_DIR_DIALOG_ID) {
-        if let Some(dir) = paths.first() {
+    if let Some(FileDialogOutcome::Chosen(paths)) = ui.file_dialog_outcome(SAVE_DIR_DIALOG_ID)
+        && let Some(dir) = paths.first() {
             app.state.settings_form.save_dir_input = dir.display().to_string();
         }
-    }
     if let Some(FileDialogOutcome::Chosen(paths)) = ui.file_dialog_outcome(OCR_MODEL_DIR_DIALOG_ID)
-    {
-        if let Some(dir) = paths.first() {
+        && let Some(dir) = paths.first() {
             app.state.settings_form.ocr_model_dir_input = dir.display().to_string();
         }
-    }
 
     if matches!(app.state.update_status, UpdateStatus::Checking) {
         ui.request_repaint_after(Duration::from_millis(150));
@@ -884,7 +881,7 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                         );
 
                                         // Fall back to `auto` when the persisted engine is not
-                                        // compiled into this build (e.g. `without_ocr_engine`).
+                                        // compiled into this build (e.g. `--no-default-features`).
                                         let effective_pref = OcrBackendPreference::parse(
                                             &app.state.config.ocr.backend,
                                         )
@@ -1320,14 +1317,13 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
         app.state.status_message = t!("status-settings-reset").to_string();
         app.wake_now();
     } else {
-        if app.state.config.launch_at_login != prev_autostart {
-            if let Err(err) =
+        if app.state.config.launch_at_login != prev_autostart
+            && let Err(err) =
                 seepui_platform::set_autostart_enabled(app.state.config.launch_at_login)
             {
                 app.state.config.launch_at_login = prev_autostart;
                 app.state.status_message = t!("status-autostart-error", error = err).to_string();
             }
-        }
 
         let form_changed = app.state.settings_form.save_dir_input != prev_save_dir
             || app.state.settings_form.ocr_model_dir_input != prev_ocr_model_dir;
@@ -1794,16 +1790,14 @@ impl SectionPresence {
         }
 
         // Expire finished clocks.
-        if let Some((start, duration, _)) = self.height {
-            if now.saturating_duration_since(start) >= duration {
+        if let Some((start, duration, _)) = self.height
+            && now.saturating_duration_since(start) >= duration {
                 self.height = None;
             }
-        }
-        if let Some((start, duration, _)) = self.fade {
-            if now.saturating_duration_since(start) >= duration {
+        if let Some((start, duration, _)) = self.fade
+            && now.saturating_duration_since(start) >= duration {
                 self.fade = None;
             }
-        }
         if self.shown && self.height.is_none() {
             self.fade = None;
         }
@@ -1880,14 +1874,13 @@ fn sync_toolbar_anim_list(
 ) -> Vec<seepui_core::ToolbarItem> {
     let mut newly = Vec::new();
     for item in current {
-        if !present.contains(item) {
-            if animate {
+        if !present.contains(item)
+            && animate {
                 newly.push(*item);
                 if !entering.contains(item) {
                     entering.push(*item);
                 }
             }
-        }
     }
     if !animate {
         *present = current.to_vec();
@@ -2154,6 +2147,7 @@ pub fn paint_toolbar_drag_preview(app: &SeePuiApp, frame: &mut cpui::Frame<'_>, 
 /// Draws the dragging icon preview centered on the pointer, scaled and faded by `t` (0..=1).
 /// The overlay root is zero-sized and the preview itself is a pointer-passive custom area, so it
 /// never blocks drop targets underneath.
+#[expect(clippy::too_many_arguments)]
 fn render_toolbar_drag_preview(
     ui: &mut Ui<'_>,
     app: &mut SeePuiApp,
@@ -2328,13 +2322,12 @@ fn render_toolbar_tab(ui: &mut Ui<'_>, app: &mut SeePuiApp, muted: Color) {
 
     // Where the dragged icon would be inserted in the enabled area right now.
     let mut active_insert: Option<usize> = None;
-    if let Some(payload) = drag_payload_now {
-        if let (Some(ptr), Some(card)) = (pointer, anim.enabled_card_rect) {
+    if let Some(payload) = drag_payload_now
+        && let (Some(ptr), Some(card)) = (pointer, anim.enabled_card_rect) {
             let count = enabled.len()
                 - usize::from(payload.from_enabled && enabled.contains(&payload.item));
             active_insert = toolbar_grid_insertion(card, count, cell, gap, ptr);
         }
-    }
     if let Some(idx) = active_insert {
         if let Some(slot) = anim
             .placeholder_slots
@@ -2359,9 +2352,9 @@ fn render_toolbar_tab(ui: &mut Ui<'_>, app: &mut SeePuiApp, muted: Color) {
     // Where the dragged icon would be inserted in the available area: for an enabled item being
     // dragged down, the spot matching the default all-tools order it will take once disabled.
     let mut available_active_insert: Option<usize> = None;
-    if let Some(payload) = drag_payload_now.filter(|p| p.from_enabled) {
-        if let (Some(ptr), Some(card)) = (pointer, anim.available_card_rect) {
-            if card.inset(-6.0, -6.0).contains(ptr.0, ptr.1) {
+    if let Some(payload) = drag_payload_now.filter(|p| p.from_enabled)
+        && let (Some(ptr), Some(card)) = (pointer, anim.available_card_rect)
+            && card.inset(-6.0, -6.0).contains(ptr.0, ptr.1) {
                 let order = ToolbarItem::ALL
                     .iter()
                     .position(|it| *it == payload.item)
@@ -2378,8 +2371,6 @@ fn render_toolbar_tab(ui: &mut Ui<'_>, app: &mut SeePuiApp, muted: Color) {
                     .count();
                 available_active_insert = Some(insert);
             }
-        }
-    }
     if let Some(idx) = available_active_insert {
         if let Some(slot) = anim
             .available_placeholder_slots
@@ -2565,8 +2556,8 @@ fn render_toolbar_tab(ui: &mut Ui<'_>, app: &mut SeePuiApp, muted: Color) {
     // Dropping on the enabled card inserts at the position previewed by the pointer.
     {
         let mut target = ui.drop_target::<ToolbarDragPayload>(&card_resp);
-        if target.hovered() {
-            if let Some(payload) = target.drop() {
+        if target.hovered()
+            && let Some(payload) = target.drop() {
                 let card_rect = card_resp.rect();
                 let insert = match pointer {
                     Some(ptr) => {
@@ -2583,7 +2574,6 @@ fn render_toolbar_tab(ui: &mut Ui<'_>, app: &mut SeePuiApp, muted: Color) {
                     enable_item = Some((payload.item, Some(insert)));
                 }
             }
-        }
     }
     anim.enabled_card_rect = Some(card_resp.rect());
 
@@ -2730,13 +2720,11 @@ fn render_toolbar_tab(ui: &mut Ui<'_>, app: &mut SeePuiApp, muted: Color) {
     // Dropping an enabled icon onto the available card disables it.
     {
         let mut target = ui.drop_target::<ToolbarDragPayload>(&avail_resp);
-        if target.hovered() {
-            if let Some(payload) = target.drop() {
-                if payload.from_enabled {
+        if target.hovered()
+            && let Some(payload) = target.drop()
+                && payload.from_enabled {
                     remove_from_enabled = Some(payload.index);
                 }
-            }
-        }
     }
 
     // Icon-size slider.
@@ -2833,29 +2821,25 @@ fn render_toolbar_tab(ui: &mut Ui<'_>, app: &mut SeePuiApp, muted: Color) {
     }
 
     // Apply edits.
-    if let Some(idx) = disable_item {
-        if idx < enabled.len() {
+    if let Some(idx) = disable_item
+        && idx < enabled.len() {
             enabled.remove(idx);
         }
-    }
-    if let Some((from, to)) = move_to_enabled {
-        if from < enabled.len() {
+    if let Some((from, to)) = move_to_enabled
+        && from < enabled.len() {
             let item = enabled.remove(from);
             let target = to.min(enabled.len());
             enabled.insert(target, item);
         }
-    }
-    if let Some(idx) = remove_from_enabled {
-        if idx < enabled.len() {
+    if let Some(idx) = remove_from_enabled
+        && idx < enabled.len() {
             enabled.remove(idx);
         }
-    }
-    if let Some((item, pos)) = enable_item {
-        if !enabled.contains(&item) {
+    if let Some((item, pos)) = enable_item
+        && !enabled.contains(&item) {
             let target = pos.unwrap_or(enabled.len()).min(enabled.len());
             enabled.insert(target, item);
         }
-    }
     if enabled != app.state.config.toolbar.items {
         app.state.config.toolbar.items = enabled;
         app.wake_now();

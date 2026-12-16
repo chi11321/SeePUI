@@ -4,6 +4,7 @@ app-subtitle = Screenshots, Anmerkungen, OCR und Anheften
 # Systemmenü & Tray
 menu-capture = Aufnahme starten
 menu-pin-clipboard = Zwischenablage anheften
+menu-code-image = Code-Bild aus Zwischenablage
 menu-settings = Einstellungen…
 menu-about = Über SeePUI
 menu-quit = SeePUI beenden
@@ -121,16 +122,19 @@ settings-tab-ocr = OCR
 settings-language = Sprache
 settings-language-system = Systemstandard
 settings-launch-at-login = Beim Anmelden starten
+settings-show-on-launch = Einstellungen beim Start anzeigen
 settings-save-dir = Speicherordner
 settings-save-dir-placeholder = Jedes Mal fragen
 settings-pick-dir = Durchsuchen
 
 settings-hotkey-capture = Aufnahme
 settings-hotkey-pin = Zwischenablage anheften
+settings-hotkey-code-image = Code-Bild aus Zwischenablage
 
 settings-ocr-backend = Erkennungs-Engine
 settings-ocr-backend-auto = Automatisch
 settings-ocr-backend-apple = Apple Vision
+settings-ocr-backend-windows = Windows OCR
 settings-ocr-backend-rust = Pure-Rust-Modell (ONNX)
 settings-ocr-backend-franken = FrankenOCR (VLM)
 settings-ocr-model-dir = Modellordner
@@ -148,6 +152,7 @@ settings-capture-tips = Tab wechselt Bereiche, F nimmt Vollbild auf, Enter kopie
 settings-general-section = Allgemein
 settings-save-section = Dateispeicherung
 settings-launch-at-login-desc = Beim Anmelden lautlos in der Statusleiste starten, ohne Hauptfenster
+settings-show-on-launch-desc = Öffnet dieses Fenster, wenn Sie SeePUI selbst starten. Beim Anmelden startet es immer nur in der Statusleiste
 settings-save-dir-desc = Leer lassen, um beim Speichern jedes Mal einen Ordner zu wählen
 settings-hotkeys-global-section = Globale Tastenkürzel
 settings-hotkeys-tools-section = Werkzeug-Tastenkürzel
@@ -199,3 +204,48 @@ settings-update-up-to-date = Sie verwenden die neueste Version
 settings-update-available = Neue Version { $version } verfügbar
 settings-update-download = Herunterladen
 settings-update-failed = Update-Prüfung fehlgeschlagen: { $error }
+
+# Toolbar settings tab
+settings-tab-toolbar = Symbolleiste
+settings-toolbar-enabled-section = Aktive Werkzeuge
+settings-toolbar-available-section = Alle Werkzeuge
+settings-toolbar-hint = Ziehe Symbole zwischen den Bereichen, um sie zu aktivieren, zu deaktivieren oder umzusortieren. Klicken schaltet ebenfalls um.
+settings-toolbar-placeholder-enable = Werkzeuge hierher ziehen zum Aktivieren
+settings-toolbar-placeholder-disable = Werkzeuge hierher ziehen zum Deaktivieren
+settings-toolbar-icon-size = Symbolgröße
+settings-toolbar-drop-remove = Zum Entfernen hierher ziehen
+# Code Image
+code-image-language-title = Sprache wählen
+code-image-language-desc = Die Sprache konnte nicht automatisch erkannt werden. Wähle eine, um das Code-Bild zu erzeugen.
+code-image-language-field = Sprache
+code-image-language-confirm = Bild erzeugen
+code-image-clipboard-empty = Die Zwischenablage enthält keinen Text
+code-image-failed = Code-Bild fehlgeschlagen: { $error }
+status-code-image-created = Code-Bild: { $language }
+
+# Code Image settings tab
+settings-tab-code-image = Code-Bild
+settings-code-image-font-section = Schrift & Layout
+settings-code-image-font = Schriftart
+settings-code-image-font-default = System-Monospace
+settings-code-image-line-numbers = Zeilennummern
+settings-code-image-line-numbers-desc = Zeilennummernspalte neben dem Code anzeigen
+settings-code-image-theme-section = Farbthema
+settings-code-image-theme = Thema
+settings-code-image-colors-section = Benutzerdefinierte Farben
+settings-code-image-colors-desc = Unveränderte Farben werden vom Thema übernommen
+settings-code-image-colors-reset = Farben zurücksetzen
+settings-code-image-color-background = Hintergrund
+settings-code-image-color-title-bar = Titelleiste
+settings-code-image-color-text = Text
+settings-code-image-color-keyword = Schlüsselwort
+settings-code-image-color-type = Typ
+settings-code-image-color-constant = Konstante
+settings-code-image-color-string = Zeichenkette
+settings-code-image-color-number = Zahl
+settings-code-image-color-comment = Kommentar
+settings-code-image-color-function = Funktion
+settings-code-image-color-property = Eigenschaft
+settings-code-image-color-operator = Operator
+settings-code-image-color-attribute = Attribut / Anmerkung
+settings-code-image-reset = Code-Bild-Einstellungen zurücksetzen

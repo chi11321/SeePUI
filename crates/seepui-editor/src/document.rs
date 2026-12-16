@@ -145,12 +145,25 @@ impl EditorDocument {
             .is_some()
     }
 
-    pub fn undo(&mut self) -> bool {
-        self.history.undo(&mut self.annotations)
+    /// Reverts the latest edit. Undoing a selection change writes the old rect into `selection`.
+    pub fn undo(&mut self, selection: &mut Option<Rect>) -> bool {
+        self.history.undo(&mut self.annotations, selection)
     }
 
-    pub fn redo(&mut self) -> bool {
-        self.history.redo(&mut self.annotations)
+    /// Re-applies the latest undone edit. Redoing a selection change writes the new rect into
+    /// `selection`.
+    pub fn redo(&mut self, selection: &mut Option<Rect>) -> bool {
+        self.history.redo(&mut self.annotations, selection)
+    }
+
+    /// Records a finished move or resize of the capture selection on the undo stack. Returns
+    /// `false`, recording nothing, when the rect did not change.
+    pub fn record_selection_change(&mut self, before: Rect, after: Rect) -> bool {
+        if before == after {
+            return false;
+        }
+        self.history.push(EditCommand::Selection { before, after });
+        true
     }
 
     pub fn can_undo(&self) -> bool {
@@ -520,9 +533,9 @@ mod tests {
             mode: MosaicMode::Pixelate,
         });
         assert_eq!(doc.annotations().len(), 2);
-        assert!(doc.undo());
+        assert!(doc.undo(&mut None));
         assert_eq!(doc.annotations().len(), 1);
-        assert!(doc.redo());
+        assert!(doc.redo(&mut None));
         assert_eq!(doc.annotations().len(), 2);
 
         let flattened = doc.flatten();
@@ -549,7 +562,7 @@ mod tests {
         assert_ne!(px_mid, RgbaColor::WHITE);
         assert!(px_mid.r > 240 && px_mid.g > 220 && px_mid.b < 200);
 
-        assert!(doc.undo());
+        assert!(doc.undo(&mut None));
         assert_eq!(
             doc.flatten_mosaics_only().get_pixel(30, 32),
             Some(RgbaColor::WHITE)
@@ -585,7 +598,7 @@ mod tests {
             doc.hit_test_annotation(Point::new(40.0, 30.0), 4.0),
             Some(single_id)
         );
-        assert!(doc.undo());
+        assert!(doc.undo(&mut None));
         assert!(doc.annotation(single_id).is_none());
     }
 
@@ -615,7 +628,7 @@ mod tests {
         let baked = doc.flatten_mosaics_only();
         assert_eq!(baked.width(), 48);
         assert!(doc.can_undo());
-        assert!(doc.undo());
+        assert!(doc.undo(&mut None));
         assert!(!doc.can_undo());
     }
 
@@ -670,11 +683,64 @@ mod tests {
         );
         assert_eq!(doc.annotation(id).map(|a| a.color), Some(RgbaColor::BLUE));
 
-        assert!(doc.undo());
+        assert!(doc.undo(&mut None));
         assert_eq!(
             doc.annotation(id).and_then(Annotation::box_bounds),
             Some(Rect::new(20.0, 20.0, 80.0, 60.0))
         );
         assert_eq!(doc.annotation(id).map(|a| a.color), Some(RgbaColor::RED));
+    }
+
+    #[test]
+    fn selection_changes_undo_in_order_with_annotation_edits() {
+        let base = RgbaImage::filled(200, 200, RgbaColor::WHITE);
+        let mut doc = EditorDocument::new(base);
+        let first = Rect::new(10.0, 10.0, 100.0, 80.0);
+        let moved = Rect::new(40.0, 30.0, 100.0, 80.0);
+        let resized = Rect::new(40.0, 30.0, 140.0, 120.0);
+
+        doc.set_active_tool(ToolKind::Rectangle);
+        let id = doc.add_annotation(AnnotationShape::Rectangle {
+            bounds: Rect::new(20.0, 20.0, 30.0, 30.0),
+            corner_radius: 0.0,
+            filled: false,
+        });
+        assert!(doc.record_selection_change(first, moved));
+        assert!(!doc.record_selection_change(moved, moved));
+        assert!(doc.record_selection_change(moved, resized));
+        // The app's selection sits at the last recorded rect.
+        let mut selection = Some(resized);
+
+        // Undo walks back resize, move, then the rectangle.
+        assert!(doc.undo(&mut selection));
+        assert_eq!(selection, Some(moved));
+        assert!(doc.annotation(id).is_some());
+        assert!(doc.undo(&mut selection));
+        assert_eq!(selection, Some(first));
+        assert!(doc.annotation(id).is_some());
+        assert!(doc.undo(&mut selection));
+        assert_eq!(selection, Some(first));
+        assert!(doc.annotation(id).is_none());
+        assert!(!doc.undo(&mut selection));
+
+        // Redo replays them forward.
+        assert!(doc.redo(&mut selection));
+        assert!(doc.annotation(id).is_some());
+        assert_eq!(selection, Some(first));
+        assert!(doc.redo(&mut selection));
+        assert_eq!(selection, Some(moved));
+        assert!(doc.redo(&mut selection));
+        assert_eq!(selection, Some(resized));
+        assert!(!doc.redo(&mut selection));
+
+        // A new selection change after an undo drops the redo branch.
+        assert!(doc.undo(&mut selection));
+        assert_eq!(selection, Some(moved));
+        let other = Rect::new(0.0, 0.0, 50.0, 50.0);
+        selection = Some(other);
+        assert!(doc.record_selection_change(moved, other));
+        assert!(!doc.can_redo());
+        assert!(doc.undo(&mut selection));
+        assert_eq!(selection, Some(moved));
     }
 }

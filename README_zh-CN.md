@@ -49,6 +49,17 @@
 | Windows (x64) | `SeePUI-v*-windows-x86_64.zip` | 解压后运行 `SeePUI.exe` |
 | Windows (arm64) | `SeePUI-v*-windows-aarch64.zip` | 解压后运行 `SeePUI.exe` |
 
+### 标准版与 `-without-ocr` 轻量版的区别
+
+每个版本都会同时提供**标准版**与体积更小的 **`-without-ocr` 轻量版**（编译时使用 `--no-default-features`，移除内置的本地 ONNX / FrankenOCR 推理引擎）：
+
+| 版本 | 包含的 OCR 引擎 | macOS | Windows | Linux |
+| --- | --- | --- | --- | --- |
+| **标准版**（`SeePUI-v*-<os>-<arch>.*`） | 系统原生 OCR + Pure-Rust ONNX（`tract` / PP-OCRv5/v6）+ FrankenOCR | Apple Vision + 可下载本地模型 | Windows 原生 OCR（WinRT）+ 可下载本地模型 | 可下载本地模型 |
+| **轻量版**（`SeePUI-v*-<os>-<arch>-without-ocr.*`） | 仅系统原生 OCR（体积更小） | Apple Vision（开箱即用） | Windows 原生 OCR（WinRT，开箱即用） | 不含 OCR 功能 |
+
+> **选择建议：** **macOS** 与 **Windows** 用户如果只需要系统自带的 OCR，推荐下载 `-without-ocr` 版本，安装包体积更小；如需使用可下载的本地 ONNX / FrankenOCR 离线模型，请选择标准版。**Linux** 用户如需使用 OCR，请选择标准版。
+
 > **macOS 提示：** 截图需要授予 **屏幕录制** 权限；如需智能元素识别、全局快捷键与自动滚动，请同时授予 **辅助功能** 权限。若首次打开提示"无法验证开发者"，可执行：
 >
 > ```bash
@@ -66,8 +77,11 @@ cd SeePUI
 # 运行并打开设置窗口
 cargo run -- --show
 
-# 编译 Release 版本
+# 编译 Release 标准版（包含本地 ONNX / FrankenOCR 引擎）
 cargo build --release --bin SeePUI
+
+# 编译 Release 轻量版（-without-ocr，仅保留系统原生 OCR）
+cargo build --release --no-default-features --bin SeePUI
 ```
 
 ### 打包各平台安装包

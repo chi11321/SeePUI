@@ -7,11 +7,16 @@ pub mod geometry;
 pub mod hdr;
 pub mod history;
 pub mod image;
+pub mod proxy;
 
 pub use color::RgbaColor;
-pub use config::{AppConfig, HotkeyConfig, OcrConfig, ScreenshotFormat, ToolHotkeyConfig};
+pub use config::{
+    AppConfig, CodeImageColors, CodeImageConfig, HotkeyConfig, OcrConfig, ScreenshotFormat,
+    ToolHotkeyConfig, ToolbarConfig, ToolbarItem,
+};
 pub use error::{CoreError, Result};
 pub use geometry::{NormalizedRect, Point, Quad, Rect, Size};
 pub use hdr::HdrImage;
 pub use history::{HistoryAction, HistoryEntry, HistoryStore, MAX_HISTORY_ENTRIES};
 pub use image::RgbaImage;
+pub use proxy::resolve_http_proxy;

@@ -7,11 +7,15 @@
 //! 2. **FrankenOCR (`focr` v0.10.0)** standalone binary download from GitHub Releases + `focr pull`
 //!    for `.focrq` quantized CPU VLM weights.
 
+#[cfg(any(feature = "pure-rust-ocr", feature = "franken-ocr"))]
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+#[cfg(feature = "franken-ocr")]
 use std::process::Command;
+#[cfg(any(feature = "pure-rust-ocr", feature = "franken-ocr"))]
 use std::time::{Duration, Instant};
 
+#[cfg(any(feature = "pure-rust-ocr", feature = "franken-ocr"))]
 use seepui_core::AppConfig;
 
 /// Which OCR model bundle to download automatically.
@@ -42,40 +46,58 @@ impl OcrDownloadProgress {
     }
 }
 
+#[cfg(any(feature = "pure-rust-ocr", test))]
 struct ModelFileSpec {
     rel_path: &'static str,
+    #[cfg(feature = "pure-rust-ocr")]
     hf_repo: &'static str,
+    #[cfg(feature = "pure-rust-ocr")]
     hf_file: &'static str,
+    #[cfg(feature = "pure-rust-ocr")]
     label: &'static str,
 }
 
+#[cfg(any(feature = "pure-rust-ocr", test))]
 const PPOCRV6_SMALL_FILES: [ModelFileSpec; 4] = [
     ModelFileSpec {
         rel_path: "small_det/inference.yml",
+        #[cfg(feature = "pure-rust-ocr")]
         hf_repo: "PaddlePaddle/PP-OCRv6_small_det_onnx",
+        #[cfg(feature = "pure-rust-ocr")]
         hf_file: "inference.yml",
+        #[cfg(feature = "pure-rust-ocr")]
         label: "PP-OCRv6 det config",
     },
     ModelFileSpec {
         rel_path: "small_det/inference.onnx",
+        #[cfg(feature = "pure-rust-ocr")]
         hf_repo: "PaddlePaddle/PP-OCRv6_small_det_onnx",
+        #[cfg(feature = "pure-rust-ocr")]
         hf_file: "inference.onnx",
+        #[cfg(feature = "pure-rust-ocr")]
         label: "PP-OCRv6 det model",
     },
     ModelFileSpec {
         rel_path: "small_rec/inference.yml",
+        #[cfg(feature = "pure-rust-ocr")]
         hf_repo: "PaddlePaddle/PP-OCRv6_small_rec_onnx",
+        #[cfg(feature = "pure-rust-ocr")]
         hf_file: "inference.yml",
+        #[cfg(feature = "pure-rust-ocr")]
         label: "PP-OCRv6 rec config",
     },
     ModelFileSpec {
         rel_path: "small_rec/inference.onnx",
+        #[cfg(feature = "pure-rust-ocr")]
         hf_repo: "PaddlePaddle/PP-OCRv6_small_rec_onnx",
+        #[cfg(feature = "pure-rust-ocr")]
         hf_file: "inference.onnx",
+        #[cfg(feature = "pure-rust-ocr")]
         label: "PP-OCRv6 rec model",
     },
 ];
 
+#[cfg(feature = "franken-ocr")]
 const FRANKEN_OCR_RELEASE_TAG: &str = "v0.10.0";
 
 /// Downloads the requested OCR model bundle into `model_dir` (or [`AppConfig::default_ocr_model_dir`]).
@@ -87,47 +109,63 @@ pub fn download_ocr_models<F>(
 where
     F: FnMut(OcrDownloadProgress),
 {
-    let dest_root = model_dir
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(Path::to_path_buf)
-        .unwrap_or_else(AppConfig::default_ocr_model_dir);
-
-    std::fs::create_dir_all(&dest_root).map_err(|e| {
-        format!(
-            "failed to create OCR model directory {}: {e}",
-            dest_root.display()
-        )
-    })?;
-
-    match target {
-        OcrDownloadTarget::PureRustPpOcrV6Small => {
-            download_ppocrv6_small(&dest_root, &mut on_progress)?;
-        }
-        OcrDownloadTarget::FrankenOcr => {
-            download_franken_ocr(&dest_root, &mut on_progress)?;
-        }
+    #[cfg(not(any(feature = "pure-rust-ocr", feature = "franken-ocr")))]
+    {
+        let _ = (target, model_dir, &mut on_progress);
+        Err("local OCR engines are not included in this build".into())
     }
 
-    Ok(dest_root)
+    #[cfg(any(feature = "pure-rust-ocr", feature = "franken-ocr"))]
+    {
+        let dest_root = model_dir
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(AppConfig::default_ocr_model_dir);
+
+        std::fs::create_dir_all(&dest_root).map_err(|e| {
+            format!(
+                "failed to create OCR model directory {}: {e}",
+                dest_root.display()
+            )
+        })?;
+
+        match target {
+            OcrDownloadTarget::PureRustPpOcrV6Small => {
+                #[cfg(feature = "pure-rust-ocr")]
+                {
+                    download_ppocrv6_small(&dest_root, &mut on_progress)?;
+                }
+                #[cfg(not(feature = "pure-rust-ocr"))]
+                {
+                    let _ = &mut on_progress;
+                    return Err("Pure-Rust ONNX OCR is not included in this build".into());
+                }
+            }
+            OcrDownloadTarget::FrankenOcr => {
+                #[cfg(feature = "franken-ocr")]
+                {
+                    download_franken_ocr(&dest_root, &mut on_progress)?;
+                }
+                #[cfg(not(feature = "franken-ocr"))]
+                {
+                    let _ = &mut on_progress;
+                    return Err("FrankenOCR is not included in this build".into());
+                }
+            }
+        }
+
+        Ok(dest_root)
+    }
 }
 
-fn build_http_agent() -> ureq::Agent {
-    let tls = ureq::tls::TlsConfig::builder()
-        .provider(ureq::tls::TlsProvider::NativeTls)
-        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-        .build();
-    let config = ureq::Agent::config_builder()
-        .tls_config(tls)
-        .timeout_connect(Some(Duration::from_secs(15)))
-        .timeout_recv_response(Some(Duration::from_secs(30)))
-        .timeout_recv_body(Some(Duration::from_secs(600)))
-        .max_redirects(8)
-        .build();
-    config.into()
-}
+/// Total wall-clock deadline (seconds) for an OCR model/binary download request.
+/// (`minreq` applies `with_timeout` as a total request deadline rather than a per-read idle
+/// timeout, so allow enough headroom for large weights on slower links.)
+#[cfg(any(feature = "pure-rust-ocr", feature = "franken-ocr", test))]
+const DOWNLOAD_TIMEOUT_SECS: u64 = 1800;
 
+#[cfg(any(feature = "pure-rust-ocr", feature = "franken-ocr"))]
 fn download_url_to_file<F>(
-    agent: &ureq::Agent,
     url: &str,
     dest: &Path,
     target: OcrDownloadTarget,
@@ -144,29 +182,39 @@ where
             .map_err(|e| format!("failed to create directory {}: {e}", parent.display()))?;
     }
 
-    let mut response = agent
-        .get(url)
-        .header("User-Agent", "SeePUI/0.1")
-        .call()
+    let mut req = minreq::get(url)
+        .with_header("User-Agent", "SeePUI/0.1")
+        .with_timeout(DOWNLOAD_TIMEOUT_SECS)
+        .with_max_redirects(8);
+    if let Some(proxy_url) = seepui_core::resolve_http_proxy(url)
+        && let Ok(proxy) = minreq::Proxy::new(proxy_url)
+    {
+        req = req.with_proxy(proxy);
+    }
+    let mut response = req
+        .send_lazy()
         .map_err(|e| format!("HTTP request failed for {url}: {e}"))?;
 
+    if !(200..300).contains(&response.status_code) {
+        return Err(format!("HTTP request failed for {url}: status {}", response.status_code));
+    }
+
     let total_bytes = response
-        .headers()
-        .get("content-length")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<u64>().ok());
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, v)| v.trim().parse::<u64>().ok());
 
     let part_path = dest.with_extension("part");
     let mut out = std::fs::File::create(&part_path)
         .map_err(|e| format!("failed to create {}: {e}", part_path.display()))?;
 
-    let mut reader = response.body_mut().as_reader();
     let mut buf = vec![0u8; 64 * 1024];
     let mut downloaded: u64 = 0;
     let mut last_emit = Instant::now() - Duration::from_secs(1);
 
     loop {
-        let n = reader.read(&mut buf).map_err(|e| {
+        let n = response.read(&mut buf).map_err(|e| {
             let _ = std::fs::remove_file(&part_path);
             format!("download stream error for {label}: {e}")
         })?;
@@ -219,11 +267,11 @@ where
     Ok(())
 }
 
+#[cfg(feature = "pure-rust-ocr")]
 fn download_ppocrv6_small<F>(dest_root: &Path, on_progress: &mut F) -> Result<(), String>
 where
     F: FnMut(OcrDownloadProgress),
 {
-    let agent = build_http_agent();
     let mirrors = ["https://huggingface.co", "https://hf-mirror.com"];
     let total_files = PPOCRV6_SMALL_FILES.len();
 
@@ -252,7 +300,6 @@ where
         for host in mirrors {
             let url = format!("{host}/{}/resolve/main/{}", spec.hf_repo, spec.hf_file);
             match download_url_to_file(
-                &agent,
                 &url,
                 &dest,
                 OcrDownloadTarget::PureRustPpOcrV6Small,
@@ -278,6 +325,7 @@ where
     Ok(())
 }
 
+#[cfg(feature = "franken-ocr")]
 fn franken_ocr_release_asset() -> Option<&'static str> {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
@@ -316,6 +364,7 @@ fn franken_ocr_release_asset() -> Option<&'static str> {
     }
 }
 
+#[cfg(feature = "franken-ocr")]
 fn download_franken_ocr<F>(dest_root: &Path, on_progress: &mut F) -> Result<(), String>
 where
     F: FnMut(OcrDownloadProgress),
@@ -334,9 +383,7 @@ where
         let url = format!(
             "https://github.com/Dicklesworthstone/franken_ocr/releases/download/{FRANKEN_OCR_RELEASE_TAG}/{asset}"
         );
-        let agent = build_http_agent();
         download_url_to_file(
-            &agent,
             &url,
             &local_bin,
             OcrDownloadTarget::FrankenOcr,
@@ -411,12 +458,8 @@ mod tests {
     }
 
     #[test]
-    fn http_agent_uses_native_tls_provider() {
-        let agent = build_http_agent();
-        assert_eq!(
-            agent.config().tls_config().provider(),
-            ureq::tls::TlsProvider::NativeTls
-        );
+    fn download_timeout_is_positive() {
+        const { assert!(DOWNLOAD_TIMEOUT_SECS > 0) };
     }
 
     #[test]

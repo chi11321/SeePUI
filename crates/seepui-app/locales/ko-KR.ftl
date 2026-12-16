@@ -4,6 +4,7 @@ app-subtitle = 스크린샷, 주석, OCR 및 화면 고정
 # 시스템 메뉴 및 트레이
 menu-capture = 캡처 시작
 menu-pin-clipboard = 클립보드 고정
+menu-code-image = 클립보드에서 코드 이미지
 menu-settings = 설정…
 menu-about = SeePUI 정보
 menu-quit = SeePUI 종료
@@ -121,16 +122,19 @@ settings-tab-ocr = OCR
 settings-language = 언어
 settings-language-system = 시스템 기본값
 settings-launch-at-login = 로그인 시 자동 실행
+settings-show-on-launch = 실행 시 설정 창 표시
 settings-save-dir = 저장 폴더
 settings-save-dir-placeholder = 비워 두면 매번 묻기
 settings-pick-dir = 선택
 
 settings-hotkey-capture = 캡처
 settings-hotkey-pin = 클립보드 고정
+settings-hotkey-code-image = 클립보드에서 코드 이미지
 
 settings-ocr-backend = 인식 엔진
 settings-ocr-backend-auto = 자동
 settings-ocr-backend-apple = Apple Vision
+settings-ocr-backend-windows = Windows OCR
 settings-ocr-backend-rust = Pure-Rust 모델 (ONNX)
 settings-ocr-backend-franken = FrankenOCR (VLM)
 settings-ocr-model-dir = 모델 폴더
@@ -148,6 +152,7 @@ settings-capture-tips = Tab으로 영역 전환, F로 전체 화면, Enter로 �
 settings-general-section = 기본 설정
 settings-save-section = 파일 저장
 settings-launch-at-login-desc = 로그인 시 메인 창 없이 상태 표시줄에서 조용히 실행합니다
+settings-show-on-launch-desc = SeePUI를 직접 실행하면 이 창을 엽니다. 로그인 시 자동 실행은 항상 상태 표시줄에서만 동작합니다
 settings-save-dir-desc = 비워 두면 저장할 때마다 시스템 파일 대화상자가 열립니다
 settings-hotkeys-global-section = 전역 단축키
 settings-hotkeys-tools-section = 캡처 도구 단축키
@@ -199,3 +204,48 @@ settings-update-up-to-date = 최신 버전입니다
 settings-update-available = 새 버전 { $version }을(를) 사용할 수 있습니다
 settings-update-download = 다운로드
 settings-update-failed = 업데이트 확인 실패: { $error }
+
+# Toolbar settings tab
+settings-tab-toolbar = 툴바
+settings-toolbar-enabled-section = 활성화된 도구
+settings-toolbar-available-section = 모든 도구
+settings-toolbar-hint = 두 영역 사이에서 아이콘을 드래그하여 활성화, 비활성화 또는 순서를 변경하세요. 클릭으로도 전환할 수 있습니다.
+settings-toolbar-placeholder-enable = 도구를 여기로 드래그하여 활성화
+settings-toolbar-placeholder-disable = 도구를 여기로 드래그하여 비활성화
+settings-toolbar-icon-size = 아이콘 크기
+settings-toolbar-drop-remove = 여기로 드래그하여 제거
+# Code Image
+code-image-language-title = 언어 선택
+code-image-language-desc = 언어를 자동으로 감지하지 못했습니다. 언어를 선택하여 코드 이미지를 생성하세요.
+code-image-language-field = 언어
+code-image-language-confirm = 이미지 생성
+code-image-clipboard-empty = 변환할 텍스트가 클립보드에 없습니다
+code-image-failed = 코드 이미지 생성 실패: { $error }
+status-code-image-created = 코드 이미지: { $language }
+
+# Code Image settings tab
+settings-tab-code-image = 코드 이미지
+settings-code-image-font-section = 글꼴 및 레이아웃
+settings-code-image-font = 글꼴
+settings-code-image-font-default = 시스템 고정폭 글꼴
+settings-code-image-line-numbers = 줄 번호
+settings-code-image-line-numbers-desc = 코드 옆에 줄 번호를 표시합니다
+settings-code-image-theme-section = 색상 테마
+settings-code-image-theme = 테마
+settings-code-image-colors-section = 사용자 지정 색상
+settings-code-image-colors-desc = 색상을 변경하지 않으면 테마 색상을 그대로 사용합니다
+settings-code-image-colors-reset = 색상 초기화
+settings-code-image-color-background = 배경
+settings-code-image-color-title-bar = 제목 표시줄
+settings-code-image-color-text = 텍스트
+settings-code-image-color-keyword = 키워드
+settings-code-image-color-type = 타입
+settings-code-image-color-constant = 상수
+settings-code-image-color-string = 문자열
+settings-code-image-color-number = 숫자
+settings-code-image-color-comment = 주석
+settings-code-image-color-function = 함수
+settings-code-image-color-property = 속성
+settings-code-image-color-operator = 연산자
+settings-code-image-color-attribute = 속성 / 주석
+settings-code-image-reset = 코드 이미지 설정 초기화

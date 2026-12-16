@@ -4,6 +4,7 @@ app-subtitle = 截图、标注、OCR与钉住
 # 系统菜单与状态栏托盘
 menu-capture = 开始截图
 menu-pin-clipboard = 钉住剪贴板
+menu-code-image = 剪贴板生成代码图片
 menu-settings = 设置…
 menu-about = 关于SeePUI
 menu-quit = 退出SeePUI
@@ -121,16 +122,19 @@ settings-tab-ocr = OCR
 settings-language = 界面语言
 settings-language-system = 跟随系统
 settings-launch-at-login = 开机自启
+settings-show-on-launch = 启动时显示设置窗口
 settings-save-dir = 保存目录
 settings-save-dir-placeholder = 留空则每次询问
 settings-pick-dir = 选择
 
 settings-hotkey-capture = 截图
 settings-hotkey-pin = 钉住剪贴板
+settings-hotkey-code-image = 剪贴板生成代码图片
 
 settings-ocr-backend = 识别引擎
 settings-ocr-backend-auto = 自动
 settings-ocr-backend-apple = AppleVision
+settings-ocr-backend-windows = Windows OCR
 settings-ocr-backend-rust = 纯Rust模型(ONNX)
 settings-ocr-backend-franken = FrankenOCR(VLM)
 settings-ocr-model-dir = 模型目录
@@ -148,6 +152,7 @@ settings-capture-tips = 截图时按Tab切换选区，按F截取全屏，回车�
 settings-general-section = 基础设置
 settings-save-section = 文件保存
 settings-launch-at-login-desc = 登录系统时静默启动后台截图服务与状态栏图标，不弹出主窗口
+settings-show-on-launch-desc = 手动启动 SeePUI 时打开本窗口；开机自启时始终只在状态栏后台运行
 settings-save-dir-desc = 留空则在每次保存时弹出系统文件对话框
 settings-hotkeys-global-section = 全局快捷键
 settings-hotkeys-tools-section = 截图工具快捷键
@@ -199,3 +204,48 @@ settings-update-up-to-date = 已是最新版本
 settings-update-available = 发现新版本 { $version }
 settings-update-download = 前往下载
 settings-update-failed = 检查更新失败：{ $error }
+
+# Toolbar settings tab
+settings-tab-toolbar = 工具栏
+settings-toolbar-enabled-section = 已启用工具
+settings-toolbar-available-section = 所有工具
+settings-toolbar-hint = 在两个区域之间拖动图标即可启用、禁用或调整顺序，点击图标可快速切换。
+settings-toolbar-placeholder-enable = 将工具拖动到此处以启用
+settings-toolbar-placeholder-disable = 将工具拖动到此处以禁用
+settings-toolbar-icon-size = 图标大小
+settings-toolbar-drop-remove = 拖到此处移除
+# Code Image
+code-image-language-title = 选择语言
+code-image-language-desc = 未能自动识别代码语言，请手动选择后生成代码图片。
+code-image-language-field = 语言
+code-image-language-confirm = 生成图片
+code-image-clipboard-empty = 剪贴板中没有可转换的文本
+code-image-failed = 生成代码图片失败：{ $error }
+status-code-image-created = 代码图片：{ $language }
+
+# Code Image settings tab
+settings-tab-code-image = 代码图片
+settings-code-image-font-section = 字体与排版
+settings-code-image-font = 字体
+settings-code-image-font-default = 系统等宽字体
+settings-code-image-line-numbers = 行号
+settings-code-image-line-numbers-desc = 在代码旁显示行号栏
+settings-code-image-theme-section = 配色主题
+settings-code-image-theme = 主题
+settings-code-image-colors-section = 自定义颜色
+settings-code-image-colors-desc = 保持某个颜色不变即继承当前主题的颜色
+settings-code-image-colors-reset = 重置颜色
+settings-code-image-color-background = 背景
+settings-code-image-color-title-bar = 标题栏
+settings-code-image-color-text = 文本
+settings-code-image-color-keyword = 关键字
+settings-code-image-color-type = 类型
+settings-code-image-color-constant = 常量
+settings-code-image-color-string = 字符串
+settings-code-image-color-number = 数字
+settings-code-image-color-comment = 注释
+settings-code-image-color-function = 函数
+settings-code-image-color-property = 属性
+settings-code-image-color-operator = 运算符
+settings-code-image-color-attribute = 特性 / 注解
+settings-code-image-reset = 重置代码图片设置

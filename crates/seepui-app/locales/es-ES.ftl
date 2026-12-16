@@ -4,6 +4,7 @@ app-subtitle = Captura, anotación, OCR y fijación
 # Menú del sistema y bandeja
 menu-capture = Capturar
 menu-pin-clipboard = Fijar portapapeles
+menu-code-image = Imagen de código desde el portapapeles
 menu-settings = Configuración…
 menu-about = Acerca de SeePUI
 menu-quit = Salir de SeePUI
@@ -121,16 +122,19 @@ settings-tab-ocr = OCR
 settings-language = Idioma
 settings-language-system = Sistema
 settings-launch-at-login = Iniciar al iniciar sesión
+settings-show-on-launch = Mostrar ajustes al iniciar
 settings-save-dir = Carpeta de guardado
 settings-save-dir-placeholder = Preguntar cada vez
 settings-pick-dir = Examinar
 
 settings-hotkey-capture = Captura
 settings-hotkey-pin = Fijar portapapeles
+settings-hotkey-code-image = Imagen de código desde el portapapeles
 
 settings-ocr-backend = Motor
 settings-ocr-backend-auto = Automático
 settings-ocr-backend-apple = Apple Vision
+settings-ocr-backend-windows = Windows OCR
 settings-ocr-backend-rust = Modelo Pure-Rust (ONNX)
 settings-ocr-backend-franken = FrankenOCR (VLM)
 settings-ocr-model-dir = Carpeta de modelos
@@ -148,6 +152,7 @@ settings-capture-tips = Tab cambia región, F pantalla completa, Enter copia, Es
 settings-general-section = General
 settings-save-section = Guardado de archivos
 settings-launch-at-login-desc = Inicia en silencio en la barra de estado al iniciar sesión sin abrir la ventana principal
+settings-show-on-launch-desc = Abre esta ventana cuando inicias SeePUI tú mismo. Al iniciar sesión siempre arranca solo en la barra de estado
 settings-save-dir-desc = Deja vacío para elegir ubicación cada vez que guardes
 settings-hotkeys-global-section = Atajos globales
 settings-hotkeys-tools-section = Atajos de herramientas
@@ -199,3 +204,48 @@ settings-update-up-to-date = Tienes la última versión
 settings-update-available = Nueva versión { $version } disponible
 settings-update-download = Descargar
 settings-update-failed = Error al buscar actualizaciones: { $error }
+
+# Toolbar settings tab
+settings-tab-toolbar = Barra de herramientas
+settings-toolbar-enabled-section = Herramientas activas
+settings-toolbar-available-section = Todas las herramientas
+settings-toolbar-hint = Arrastra los iconos entre ambas áreas para activarlos, desactivarlos o reordenarlos. Haz clic para alternar.
+settings-toolbar-placeholder-enable = Arrastra herramientas aquí para activar
+settings-toolbar-placeholder-disable = Arrastra herramientas aquí para desactivar
+settings-toolbar-icon-size = Tamaño del icono
+settings-toolbar-drop-remove = Arrastra aquí para quitar
+# Code Image
+code-image-language-title = Elegir lenguaje
+code-image-language-desc = No se pudo detectar el lenguaje automáticamente. Elige uno para generar la imagen de código.
+code-image-language-field = Lenguaje
+code-image-language-confirm = Crear imagen
+code-image-clipboard-empty = El portapapeles no tiene texto que convertir
+code-image-failed = Error al crear la imagen de código: { $error }
+status-code-image-created = Imagen de código: { $language }
+
+# Code Image settings tab
+settings-tab-code-image = Imagen de código
+settings-code-image-font-section = Tipografía y diseño
+settings-code-image-font = Fuente
+settings-code-image-font-default = Monoespaciada del sistema
+settings-code-image-line-numbers = Números de línea
+settings-code-image-line-numbers-desc = Mostrar una columna de números junto al código
+settings-code-image-theme-section = Tema de color
+settings-code-image-theme = Tema
+settings-code-image-colors-section = Colores personalizados
+settings-code-image-colors-desc = Un color sin cambiar hereda el del tema
+settings-code-image-colors-reset = Restablecer colores
+settings-code-image-color-background = Fondo
+settings-code-image-color-title-bar = Barra de título
+settings-code-image-color-text = Texto
+settings-code-image-color-keyword = Palabra clave
+settings-code-image-color-type = Tipo
+settings-code-image-color-constant = Constante
+settings-code-image-color-string = Cadena
+settings-code-image-color-number = Número
+settings-code-image-color-comment = Comentario
+settings-code-image-color-function = Función
+settings-code-image-color-property = Propiedad
+settings-code-image-color-operator = Operador
+settings-code-image-color-attribute = Atributo / anotación
+settings-code-image-reset = Restablecer ajustes de imagen de código

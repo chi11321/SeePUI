@@ -47,6 +47,17 @@ Grab the latest build from the [Releases](https://github.com/chi11321/SeePUI/rel
 | Windows (x64) | `SeePUI-v*-windows-x86_64.zip` | Extract and run `SeePUI.exe` |
 | Windows (arm64) | `SeePUI-v*-windows-aarch64.zip` | Extract and run `SeePUI.exe` |
 
+### Standard vs. `-without-ocr` Builds
+
+Each release provides both a **standard** build and a smaller **`-without-ocr`** build (built with `--no-default-features`, omitting the bundled local ONNX / FrankenOCR runtimes):
+
+| Variant | Included OCR Engines | macOS | Windows | Linux |
+| --- | --- | --- | --- | --- |
+| **Standard** (`SeePUI-v*-<os>-<arch>.*`) | OS-native OCR + Pure-Rust ONNX (`tract`, PP-OCRv5/v6) + FrankenOCR | Apple Vision + downloadable local models | Windows OCR (WinRT) + downloadable local models | Downloadable local models |
+| **Lightweight** (`SeePUI-v*-<os>-<arch>-without-ocr.*`) | OS-native OCR only (smaller binary) | Apple Vision (built-in) | Windows OCR (WinRT, built-in) | OCR disabled |
+
+> **Recommendation:** On **macOS** and **Windows**, `-without-ocr` still gives you built-in system OCR with a much smaller binary size—pick the standard build only if you want local ONNX / FrankenOCR models. On **Linux**, choose the standard build if you need OCR.
+
 > **macOS note:** Grant **Screen Recording** for capturing screens, and **Accessibility** for UI element snapping, global shortcuts, and auto-scroll. If macOS shows a "cannot verify developer" warning on first launch, run:
 >
 > ```bash
@@ -64,8 +75,11 @@ cd SeePUI
 # Run with the settings window visible
 cargo run -- --show
 
-# Build release binary
+# Build release binary (standard, with local ONNX / FrankenOCR engines)
 cargo build --release --bin SeePUI
+
+# Build lightweight release binary (`-without-ocr`, OS-native OCR only)
+cargo build --release --no-default-features --bin SeePUI
 ```
 
 ### Package Installers

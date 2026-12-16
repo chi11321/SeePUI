@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 pub enum HotkeyAction {
     Capture,
     PinClipboard,
+    CodeImage,
 }
 
 /// Manages OS-level global hotkeys that trigger even while SeePUI runs in the background.
@@ -27,7 +28,7 @@ pub struct GlobalHotkeyService {
     #[cfg(all(feature = "os-hotkey", not(target_os = "macos")))]
     registered_actions: HashSet<HotkeyAction>,
     #[cfg(all(feature = "os-hotkey", not(target_os = "macos")))]
-    active_specs: Option<(String, String)>,
+    active_specs: Option<(String, String, String)>,
 }
 
 impl GlobalHotkeyService {
@@ -96,19 +97,29 @@ impl GlobalHotkeyService {
         }
     }
 
-    /// Registers (or updates) global capture and pin hotkeys from persisted shortcut specs.
+    /// Registers (or updates) global capture, pin, and code-image hotkeys from persisted shortcut specs.
     ///
     /// Returns any non-fatal registration error descriptions (e.g. if another app already
     /// reserved a shortcut).
-    pub fn sync_bindings(&mut self, capture_spec: &str, pin_spec: &str) -> Result<(), String> {
+    pub fn sync_bindings(
+        &mut self,
+        capture_spec: &str,
+        pin_spec: &str,
+        code_image_spec: &str,
+    ) -> Result<(), String> {
         #[cfg(all(feature = "os-hotkey", target_os = "macos"))]
         {
-            self.backend.sync_bindings(capture_spec, pin_spec)
+            self.backend
+                .sync_bindings(capture_spec, pin_spec, code_image_spec)
         }
 
         #[cfg(all(feature = "os-hotkey", not(target_os = "macos")))]
         {
-            let desired = (capture_spec.to_owned(), pin_spec.to_owned());
+            let desired = (
+                capture_spec.to_owned(),
+                pin_spec.to_owned(),
+                code_image_spec.to_owned(),
+            );
             if self.active_specs.as_ref() == Some(&desired) {
                 return Ok(());
             }
@@ -123,6 +134,7 @@ impl GlobalHotkeyService {
             let pairs = [
                 (HotkeyAction::Capture, capture_spec),
                 (HotkeyAction::PinClipboard, pin_spec),
+                (HotkeyAction::CodeImage, code_image_spec),
             ];
             for (action, spec) in pairs {
                 let trimmed = spec.trim();
@@ -170,7 +182,7 @@ impl GlobalHotkeyService {
 
         #[cfg(not(feature = "os-hotkey"))]
         {
-            let _ = (capture_spec, pin_spec);
+            let _ = (capture_spec, pin_spec, code_image_spec);
             Ok(())
         }
     }

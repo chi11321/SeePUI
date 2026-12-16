@@ -66,8 +66,11 @@ jobs:
       - name: Run workspace tests
         run: cargo test --locked --workspace
 
+      - name: Check no-local-OCR build
+        run: cargo check --locked -p seepui-app --no-default-features
+
   build:
-    name: Build ${{ matrix.os }}-${{ matrix.arch }}
+    name: Build ${{ matrix.os }}-${{ matrix.arch }}${{ matrix.label }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -79,35 +82,105 @@ jobs:
             runner: macos-15
             bundle_format: osx
             artifact_ext: dmg
+            features: ""
+            suffix: ""
+            label: ""
           - os: macos
             arch: aarch64
             target: aarch64-apple-darwin
             runner: macos-15
             bundle_format: osx
             artifact_ext: dmg
+            features: ""
+            suffix: ""
+            label: ""
           - os: linux
             arch: x86_64
             target: x86_64-unknown-linux-gnu
             runner: ubuntu-24.04
             bundle_format: appimage
             artifact_ext: AppImage
+            features: ""
+            suffix: ""
+            label: ""
           - os: linux
             arch: aarch64
             target: aarch64-unknown-linux-gnu
             runner: ubuntu-24.04-arm
             bundle_format: appimage
             artifact_ext: AppImage
+            features: ""
+            suffix: ""
+            label: ""
           - os: windows
             arch: x86_64
             target: x86_64-pc-windows-msvc
             runner: windows-2022
             artifact_ext: zip
+            features: ""
+            suffix: ""
+            label: ""
           - os: windows
             arch: aarch64
             target: aarch64-pc-windows-msvc
             runner: windows-2022
             artifact_ext: zip
+            features: ""
+            suffix: ""
+            label: ""
 
+          - os: macos
+            arch: x86_64
+            target: x86_64-apple-darwin
+            runner: macos-15
+            bundle_format: osx
+            artifact_ext: dmg
+            features: "--no-default-features"
+            suffix: "-without-ocr"
+            label: " (without OCR)"
+          - os: macos
+            arch: aarch64
+            target: aarch64-apple-darwin
+            runner: macos-15
+            bundle_format: osx
+            artifact_ext: dmg
+            features: "--no-default-features"
+            suffix: "-without-ocr"
+            label: " (without OCR)"
+          - os: linux
+            arch: x86_64
+            target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+            bundle_format: appimage
+            artifact_ext: AppImage
+            features: "--no-default-features"
+            suffix: "-without-ocr"
+            label: " (without OCR)"
+          - os: linux
+            arch: aarch64
+            target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            bundle_format: appimage
+            artifact_ext: AppImage
+            features: "--no-default-features"
+            suffix: "-without-ocr"
+            label: " (without OCR)"
+          - os: windows
+            arch: x86_64
+            target: x86_64-pc-windows-msvc
+            runner: windows-2022
+            artifact_ext: zip
+            features: "--no-default-features"
+            suffix: "-without-ocr"
+            label: " (without OCR)"
+          - os: windows
+            arch: aarch64
+            target: aarch64-pc-windows-msvc
+            runner: windows-2022
+            artifact_ext: zip
+            features: "--no-default-features"
+            suffix: "-without-ocr"
+            label: " (without OCR)"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -152,9 +225,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-${{ matrix.arch }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ matrix.arch }}-cargo${{ matrix.suffix }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-${{ matrix.arch }}-cargo-
+            ${{ runner.os }}-${{ matrix.arch }}-cargo${{ matrix.suffix }}-
 
       # Build `.app`, seal it with a complete ad-hoc signature (so Info.plist and
       # Resources are bound instead of leaving a broken `linker-signed` Mach-O that
@@ -163,7 +236,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           set -euo pipefail
-          cargo bundle -p seepui-app --release --target ${{ matrix.target }} --format osx
+          cargo bundle -p seepui-app --release --target ${{ matrix.target }} ${{ matrix.features }} --format osx
           app_path="$(find "target/${{ matrix.target }}/release/bundle/osx" -maxdepth 2 -type d -name '*.app' | head -n1)"
           xattr -cr "$app_path"
           codesign --force --deep --sign - "$app_path"
@@ -171,7 +244,7 @@ jobs:
 
           ref="${GITHUB_REF_NAME//\//-}"
           sha="${GITHUB_SHA::7}"
-          name="SeePUI-${ref}-${sha}-${{ matrix.os }}-${{ matrix.arch }}.${{ matrix.artifact_ext }}"
+          name="SeePUI-${ref}-${sha}-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.suffix }}.${{ matrix.artifact_ext }}"
           dmg_stage="$RUNNER_TEMP/dmg-stage"
           rm -rf "$dmg_stage"
           mkdir -p "$dmg_stage"
@@ -184,11 +257,11 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          cargo bundle -p seepui-app --release --target ${{ matrix.target }} --format ${{ matrix.bundle_format }}
+          cargo bundle -p seepui-app --release --target ${{ matrix.target }} ${{ matrix.features }} --format ${{ matrix.bundle_format }}
           bundle_dir="target/${{ matrix.target }}/release/bundle/${{ matrix.bundle_format }}"
           ref="${GITHUB_REF_NAME//\//-}"
           sha="${GITHUB_SHA::7}"
-          name="SeePUI-${ref}-${sha}-${{ matrix.os }}-${{ matrix.arch }}.${{ matrix.artifact_ext }}"
+          name="SeePUI-${ref}-${sha}-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.suffix }}.${{ matrix.artifact_ext }}"
           artifact_path="$(find "$bundle_dir" -maxdepth 2 -type f -name '*.${{ matrix.artifact_ext }}' | head -n1)"
           cp "$artifact_path" "$RUNNER_TEMP/$name"
           echo "artifact=$RUNNER_TEMP/$name" >> "$GITHUB_ENV"
@@ -197,18 +270,18 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          cargo build --release --locked --bin SeePUI --target ${{ matrix.target }}
+          cargo build --release --locked --bin SeePUI --target ${{ matrix.target }} ${{ matrix.features }}
           $exePath = "target\${{ matrix.target }}\release\SeePUI.exe"
           $ref = "${{ github.ref_name }}" -replace '/', '-'
           $sha = "${{ github.sha }}".Substring(0, 7)
-          $name = "SeePUI-$ref-$sha-windows-${{ matrix.arch }}.zip"
+          $name = "SeePUI-$ref-$sha-windows-${{ matrix.arch }}${{ matrix.suffix }}.zip"
           Compress-Archive -Path $exePath -DestinationPath "$env:RUNNER_TEMP\$name" -Force
           "artifact=$env:RUNNER_TEMP\$name" >> $env:GITHUB_ENV
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SeePUI-${{ matrix.os }}-${{ matrix.arch }}
+          name: SeePUI-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.suffix }}
           path: ${{ env.artifact }}
           if-no-files-found: error
           retention-days: 14

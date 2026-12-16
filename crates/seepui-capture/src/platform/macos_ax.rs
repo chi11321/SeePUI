@@ -114,7 +114,7 @@ pub fn request_accessibility_permission() -> bool {
         }
         let key = kAXTrustedCheckOptionPrompt;
         let val_ref = CFBoolean::new(true);
-        let val: *const c_void = (&*val_ref as *const CFBoolean).cast();
+        let val: *const c_void = (val_ref as *const CFBoolean).cast();
         let keys = [key];
         let values = [val];
         let dict = CFDictionaryCreate(
@@ -142,11 +142,10 @@ pub fn request_accessibility_permission() -> bool {
 fn ensure_dom_accessibility_enabled(app_ax: *const c_void, pid: i32, app_name: &str) -> bool {
     static ENABLED_PIDS: OnceLock<Mutex<HashSet<i32>>> = OnceLock::new();
     let set = ENABLED_PIDS.get_or_init(|| Mutex::new(HashSet::new()));
-    if let Ok(guard) = set.lock() {
-        if guard.contains(&pid) {
+    if let Ok(guard) = set.lock()
+        && guard.contains(&pid) {
             return false;
         }
-    }
 
     let lower = app_name.to_ascii_lowercase();
     let needs_manual_dom = lower.contains("chrome")
@@ -170,7 +169,7 @@ fn ensure_dom_accessibility_enabled(app_ax: *const c_void, pid: i32, app_name: &
 
     if needs_manual_dom {
         let cf_true = CFBoolean::new(true);
-        let val_ptr: *const c_void = (&*cf_true as *const CFBoolean).cast();
+        let val_ptr: *const c_void = (cf_true as *const CFBoolean).cast();
         for attr_name in ["AXEnhancedUserInterface", "AXManualAccessibility"] {
             let attr = CFString::from_str(attr_name);
             let attr_ptr: *const c_void = (&*attr as *const CFString).cast();
@@ -284,17 +283,15 @@ fn drill_down_container(start: OwnedCf, gx: f32, gy: f32) -> OwnedCf {
             if ptr.is_null() {
                 continue;
             }
-            if let Some(r) = copy_element_rect(ptr) {
-                if r.width >= MIN_SMART_W && r.height >= MIN_SMART_H && r.area() >= MIN_SMART_AREA && r.contains(pt) {
+            if let Some(r) = copy_element_rect(ptr)
+                && r.width >= MIN_SMART_W && r.height >= MIN_SMART_H && r.area() >= MIN_SMART_AREA && r.contains(pt) {
                     let area = r.area();
                     let is_better = best_child.as_ref().is_none_or(|(_, best_a)| area < *best_a);
-                    if is_better && area <= cur_area * 1.02 {
-                        if let Some(retained) = OwnedCf::retain(ptr) {
+                    if is_better && area <= cur_area * 1.02
+                        && let Some(retained) = OwnedCf::retain(ptr) {
                             best_child = Some((retained, area));
                         }
-                    }
                 }
-            }
         }
 
         if let Some((next, _)) = best_child {

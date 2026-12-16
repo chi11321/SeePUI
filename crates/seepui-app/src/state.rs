@@ -52,6 +52,61 @@ pub fn about_window() -> Window {
     Window::named("about")
 }
 
+/// Language picker dialog shown when clipboard code language auto-detection fails.
+pub fn code_image_language_window() -> Window {
+    Window::named("code-image-language")
+}
+
+/// Pending clipboard snippet awaiting a manual language choice in the picker window.
+pub struct PendingCodeImage {
+    /// Raw clipboard text captured when the hotkey fired.
+    pub source: String,
+    /// Pre-formatted, bounded preview lines displayed in the picker dialog (computed once so
+    /// repaints never re-format huge clipboard buffers).
+    pub preview_lines: Vec<String>,
+    /// Language currently highlighted in the picker.
+    pub language: seepui_codeimage::Language,
+}
+
+impl PendingCodeImage {
+    pub fn new(source: String) -> Self {
+        let preview_lines = build_code_image_preview_lines(&source);
+        Self {
+            source,
+            preview_lines,
+            language: seepui_codeimage::Language::Rust,
+        }
+    }
+}
+
+fn build_code_image_preview_lines(source: &str) -> Vec<String> {
+    const MAX_PREVIEW_LINES: usize = 40;
+    const MAX_PREVIEW_CHARS: usize = 2400;
+    let lines = seepui_codeimage::format_source_limited(source, MAX_PREVIEW_LINES);
+    let mut out = Vec::with_capacity(lines.len());
+    let mut remaining = MAX_PREVIEW_CHARS;
+    for line in lines {
+        let char_count = line.chars().count();
+        if char_count <= remaining {
+            remaining -= char_count;
+            out.push(line);
+            if remaining == 0 {
+                out.push("…".to_string());
+                break;
+            }
+            remaining = remaining.saturating_sub(1); // account for newline
+        } else {
+            let truncated: String = line.chars().take(remaining).collect();
+            if !truncated.is_empty() {
+                out.push(truncated);
+            }
+            out.push("…".to_string());
+            break;
+        }
+    }
+    out
+}
+
 /// Progress of the manual "Check for updates" action shown in Settings → General.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum UpdateStatus {
@@ -73,6 +128,8 @@ pub enum SettingsTab {
     History,
     General,
     Hotkeys,
+    Toolbar,
+    CodeImage,
     Ocr,
 }
 
@@ -80,6 +137,7 @@ pub enum SettingsTab {
 pub enum HotkeyField {
     Capture,
     Pin,
+    CodeImage,
     ToolRect,
     ToolLine,
     ToolEllipse,
@@ -450,19 +508,17 @@ impl SpilledDocumentBackup {
     pub fn restore(self) -> Option<RgbaImage> {
         let pixels = std::fs::read(&self.sdr_path).ok()?;
         let mut img = RgbaImage::from_raw(self.width, self.height, pixels).ok()?;
-        if let Some((ref hp, hw, hh, headroom)) = self.hdr_path {
-            if let Ok(raw) = std::fs::read(hp) {
-                if raw.len() % 2 == 0 {
+        if let Some((ref hp, hw, hh, headroom)) = self.hdr_path
+            && let Ok(raw) = std::fs::read(hp)
+                && raw.len() % 2 == 0 {
                     let samples: Vec<u16> = raw
-                        .chunks_exact(2)
+                        .as_chunks::<2>().0.iter()
                         .map(|c| u16::from_le_bytes([c[0], c[1]]))
                         .collect();
                     if let Ok(hdr) = HdrImage::from_pq_rgba16(hw, hh, samples, headroom) {
                         img.set_hdr(Some(hdr));
                     }
                 }
-            }
-        }
         Some(img)
     }
 }
@@ -635,6 +691,8 @@ pub struct CaptureSession {
     pub toolbar_drag: Option<ToolbarDragState>,
     /// Last applied logical size `(w, h)` of the floating toolbar window (including tooltip headroom).
     pub toolbar_last_size: (f32, f32),
+    /// Logical height of the main toolbar pill for this session's icon size.
+    pub toolbar_pill_h: f32,
     /// Whether the secondary tool/OCR options bar was rendered in the previous frame.
     pub toolbar_had_secondary: bool,
     /// Whether the secondary tool/OCR bar is currently stacked ABOVE the main bar.
@@ -642,6 +700,9 @@ pub struct CaptureSession {
     /// Top-left logical screen coordinates of the main toolbar pill (kept stationary on bar toggle/flip).
     pub toolbar_main_origin_tl: Option<(f32, f32)>,
     pub toolbar_extra_top: f32,
+    /// Set once the user drags the toolbar by hand; it then stops following the selection for
+    /// the rest of this capture.
+    pub toolbar_user_moved: bool,
     pub color_picker_open: bool,
     pub color_picker_hex: String,
     pub color_picker_hsv: (f32, f32, f32),
@@ -720,10 +781,12 @@ impl CaptureSession {
             toolbar_promoted: false,
             toolbar_drag: None,
             toolbar_last_size: (704.0, 118.0),
+            toolbar_pill_h: 46.0,
             toolbar_had_secondary: false,
             toolbar_secondary_above: false,
             toolbar_main_origin_tl: None,
             toolbar_extra_top: 0.0,
+            toolbar_user_moved: false,
             color_picker_open: false,
             color_picker_hex: "#EF4444".to_owned(),
             color_picker_hsv: (0.0, 0.72, 0.94),
@@ -842,6 +905,7 @@ impl CaptureSession {
             self.toolbar_had_secondary = false;
             self.toolbar_main_origin_tl = None;
             self.toolbar_secondary_above = false;
+            self.toolbar_user_moved = false;
             self.ime_window_level_active = false;
             self.ocr_result = None;
             self.ocr_result_rect = None;
@@ -873,11 +937,10 @@ impl CaptureSession {
         if let Some(scale) = self.locked_scale {
             return scale;
         }
-        if let Some(mon) = self.monitor(self.active_monitor_id) {
-            if mon.monitor_bounds.width > 1.0 && mon.image.width() > 1 {
+        if let Some(mon) = self.monitor(self.active_monitor_id)
+            && mon.monitor_bounds.width > 1.0 && mon.image.width() > 1 {
                 return (mon.image.width() as f32 / mon.monitor_bounds.width).clamp(1.0, 4.0);
             }
-        }
         if self.monitor_bounds.width > 1.0 {
             return (self.display_image().width() as f32 / self.monitor_bounds.width)
                 .clamp(1.0, 4.0);
@@ -927,6 +990,7 @@ impl CaptureSession {
         self.toolbar_promoted = false;
         self.toolbar_had_secondary = false;
         self.toolbar_main_origin_tl = None;
+        self.toolbar_user_moved = false;
         self.ime_window_level_active = false;
         self.bump_revision();
     }
@@ -1070,6 +1134,7 @@ pub struct AppState {
     pub settings_form: SettingsFormState,
     pub active_capture: Option<CaptureSession>,
     pub pins: BTreeMap<u64, PinWindowState>,
+    pub pending_code_image: Option<PendingCodeImage>,
     pub next_pin_id: u64,
     pub history_dir: PathBuf,
     pub history: HistoryStore,
@@ -1090,6 +1155,7 @@ impl AppState {
             settings_form,
             active_capture: None,
             pins: BTreeMap::new(),
+            pending_code_image: None,
             next_pin_id: 1,
             history_dir,
             history,

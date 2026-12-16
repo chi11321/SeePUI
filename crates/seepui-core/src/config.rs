@@ -88,6 +88,9 @@ pub struct AppConfig {
     pub stay_in_background: bool,
     /// Launch SeePUI silently at OS login (background capture service + tray icon, no main window).
     pub launch_at_login: bool,
+    /// Open the Settings window when SeePUI is started by hand. Login autostart always stays in
+    /// the tray, whatever this says.
+    pub show_settings_on_launch: bool,
     /// Preferred image format when saving screenshots (`png`, `jpeg`, `webp`, `bmp`, `tiff`).
     pub image_format: ScreenshotFormat,
     /// JPEG compression quality (`50..=100`, default `92`) used when `image_format == Jpeg`.
@@ -98,6 +101,8 @@ pub struct AppConfig {
     pub copy_to_clipboard_on_finish: bool,
     pub hotkeys: HotkeyConfig,
     pub ocr: OcrConfig,
+    pub toolbar: ToolbarConfig,
+    pub code_image: CodeImageConfig,
 }
 
 impl Default for AppConfig {
@@ -106,6 +111,7 @@ impl Default for AppConfig {
             language: "system".into(),
             stay_in_background: true,
             launch_at_login: false,
+            show_settings_on_launch: false,
             image_format: ScreenshotFormat::Png,
             jpeg_quality: 92,
             capture_hdr: true,
@@ -113,6 +119,8 @@ impl Default for AppConfig {
             copy_to_clipboard_on_finish: true,
             hotkeys: HotkeyConfig::default(),
             ocr: OcrConfig::default(),
+            toolbar: ToolbarConfig::default(),
+            code_image: CodeImageConfig::default(),
         }
     }
 }
@@ -242,24 +250,21 @@ impl AppConfig {
             return cfg;
         }
         let legacy_json = path.with_extension("json");
-        if legacy_json != path {
-            if let Ok(content) = std::fs::read_to_string(&legacy_json) {
-                if let Ok(cfg) = serde_json::from_str::<Self>(&content) {
+        if legacy_json != path
+            && let Ok(content) = std::fs::read_to_string(&legacy_json)
+                && let Ok(cfg) = serde_json::from_str::<Self>(&content) {
                     let _ = cfg.save_to(path);
                     return cfg;
                 }
-            }
-        }
         Self::default()
     }
 
     pub fn save_to(&self, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref();
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)?;
             }
-        }
         let encoded = toml::to_string_pretty(self)
             .map_err(|e| CoreError::Config(format!("failed to serialize config TOML: {e}")))?;
         std::fs::write(path, encoded)?;
@@ -275,6 +280,8 @@ pub struct HotkeyConfig {
     pub capture: String,
     /// Pin the current clipboard image onto the screen.
     pub pin_clipboard: String,
+    /// Turn clipboard text into a syntax-highlighted code image.
+    pub code_image: String,
     /// In-overlay shortcuts for post-capture annotation tools and actions.
     pub tools: ToolHotkeyConfig,
 }
@@ -284,6 +291,7 @@ impl Default for HotkeyConfig {
         Self {
             capture: "CmdOrCtrl+Shift+A".into(),
             pin_clipboard: "CmdOrCtrl+Shift+P".into(),
+            code_image: "CmdOrCtrl+Alt+C".into(),
             tools: ToolHotkeyConfig::default(),
         }
     }
@@ -331,7 +339,7 @@ impl Default for ToolHotkeyConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OcrConfig {
-    /// Preferred OCR backend (`"auto"`, `"apple_vision"`, `"pure_rust"`, `"franken_ocr"`).
+    /// Preferred OCR backend (`"auto"`, `"apple_vision"`, `"windows_ocr"`, `"pure_rust"`, `"franken_ocr"`).
     pub backend: String,
     /// Automatically run OCR silently after locking a capture selection so double-clicking text selects it directly.
     pub silent_ocr: bool,
@@ -352,6 +360,185 @@ impl Default for OcrConfig {
     }
 }
 
+/// Every item that can appear in the capture editing toolbar, in the default order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToolbarItem {
+    Rectangle,
+    Line,
+    Ellipse,
+    Arrow,
+    Brush,
+    Highlighter,
+    Mosaic,
+    Text,
+    Watermark,
+    Undo,
+    Redo,
+    Scroll,
+    Ocr,
+    Save,
+    Pin,
+    Close,
+    Confirm,
+}
+
+impl ToolbarItem {
+    /// Every toolbar item in the default enabled order.
+    pub const ALL: [Self; 17] = [
+        Self::Rectangle,
+        Self::Line,
+        Self::Ellipse,
+        Self::Arrow,
+        Self::Brush,
+        Self::Highlighter,
+        Self::Mosaic,
+        Self::Text,
+        Self::Watermark,
+        Self::Undo,
+        Self::Redo,
+        Self::Scroll,
+        Self::Ocr,
+        Self::Save,
+        Self::Pin,
+        Self::Close,
+        Self::Confirm,
+    ];
+
+    /// Stable identifier used in persisted configuration.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Rectangle => "rectangle",
+            Self::Line => "line",
+            Self::Ellipse => "ellipse",
+            Self::Arrow => "arrow",
+            Self::Brush => "brush",
+            Self::Highlighter => "highlighter",
+            Self::Mosaic => "mosaic",
+            Self::Text => "text",
+            Self::Watermark => "watermark",
+            Self::Undo => "undo",
+            Self::Redo => "redo",
+            Self::Scroll => "scroll",
+            Self::Ocr => "ocr",
+            Self::Save => "save",
+            Self::Pin => "pin",
+            Self::Close => "close",
+            Self::Confirm => "confirm",
+        }
+    }
+
+    /// Parses a persisted item id.
+    pub fn parse_id(raw: &str) -> Option<Self> {
+        let lower = raw.trim().to_ascii_lowercase();
+        Self::ALL.into_iter().find(|item| item.id() == lower)
+    }
+
+    /// Whether this item is an annotation drawing tool.
+    pub const fn is_drawing(self) -> bool {
+        matches!(
+            self,
+            Self::Rectangle
+                | Self::Line
+                | Self::Ellipse
+                | Self::Arrow
+                | Self::Brush
+                | Self::Highlighter
+                | Self::Mosaic
+                | Self::Text
+                | Self::Watermark
+        )
+    }
+
+    /// Visual grouping used to insert separators between adjacent groups.
+    pub const fn group(self) -> u8 {
+        if self.is_drawing() {
+            0
+        } else if matches!(self, Self::Undo | Self::Redo) {
+            1
+        } else {
+            2
+        }
+    }
+}
+
+/// Customizable capture editing toolbar: enabled items, their order, and icon size.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolbarConfig {
+    /// Enabled toolbar items in display order. An empty list makes captures copy straight to the
+    /// clipboard without opening the editing overlay.
+    pub items: Vec<ToolbarItem>,
+    /// Icon size in logical pixels (`10..=28`, default `16`).
+    pub icon_size: u8,
+}
+
+impl Default for ToolbarConfig {
+    fn default() -> Self {
+        Self {
+            items: ToolbarItem::ALL.to_vec(),
+            icon_size: 16,
+        }
+    }
+}
+
+impl ToolbarConfig {
+    /// Clamped icon size in logical pixels.
+    pub fn icon_px(&self) -> f32 {
+        f32::from(self.icon_size.clamp(10, 28))
+    }
+
+    /// Whether no toolbar items are enabled (captures copy directly to the clipboard).
+    pub fn is_disabled(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+
+/// Styling of the generated code image.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CodeImageConfig {
+    /// Whether the rendered code image shows a line-number gutter (off by default).
+    pub line_numbers: bool,
+    /// Built-in color theme id (`"github-dark"`, `"github-light"`, `"one-dark"`).
+    pub theme: String,
+    /// Monospaced font family name (empty = platform default monospaced font).
+    pub font_family: String,
+    /// Optional per-token color overrides (hex strings like `"#FF7B72"`).
+    pub colors: CodeImageColors,
+}
+
+impl Default for CodeImageConfig {
+    fn default() -> Self {
+        Self {
+            line_numbers: false,
+            theme: "github-dark".into(),
+            font_family: String::new(),
+            colors: CodeImageColors::default(),
+        }
+    }
+}
+
+/// Per-token color overrides for the code image. Empty strings inherit the theme color.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CodeImageColors {
+    pub background: String,
+    pub title_bar: String,
+    pub text: String,
+    pub keyword: String,
+    pub type_color: String,
+    pub constant: String,
+    pub string: String,
+    pub number: String,
+    pub comment: String,
+    pub function: String,
+    pub property: String,
+    pub operator: String,
+    pub attribute: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,13 +550,16 @@ mod tests {
         std::fs::create_dir_all(&base).unwrap();
 
         let toml_path = base.join("config.toml");
-        let mut cfg = AppConfig::default();
-        cfg.language = "zh-CN".into();
-        cfg.launch_at_login = true;
-        cfg.image_format = ScreenshotFormat::Webp;
-        cfg.jpeg_quality = 85;
-        cfg.capture_hdr = true;
-        cfg.default_save_dir = Some(PathBuf::from("/tmp/screenshots"));
+        let mut cfg = AppConfig {
+            language: "zh-CN".into(),
+            launch_at_login: true,
+            show_settings_on_launch: true,
+            image_format: ScreenshotFormat::Webp,
+            jpeg_quality: 85,
+            capture_hdr: true,
+            default_save_dir: Some(PathBuf::from("/tmp/screenshots")),
+            ..AppConfig::default()
+        };
         cfg.hotkeys.capture = String::new();
         cfg.hotkeys.tools.rect = "R".into();
         cfg.hotkeys.tools.ocr = String::new();
@@ -396,6 +586,72 @@ mod tests {
         assert!(toml_path.exists());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn code_image_config_defaults_to_github_dark_and_round_trips() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.code_image.theme, "github-dark");
+        assert!(!cfg.code_image.line_numbers);
+        assert!(cfg.code_image.font_family.is_empty());
+        assert_eq!(cfg.hotkeys.code_image, "CmdOrCtrl+Alt+C");
+
+        // Old config files without a `[code_image]` table still load with defaults.
+        let old: AppConfig = toml::from_str("language = \"en-US\"\n").unwrap();
+        assert_eq!(old.code_image, CodeImageConfig::default());
+
+        // Custom values round-trip through TOML.
+        let mut cfg = AppConfig::default();
+        cfg.code_image.theme = "github-light".into();
+        cfg.code_image.line_numbers = true;
+        cfg.code_image.font_family = "JetBrains Mono".into();
+        cfg.code_image.colors.keyword = "#FF7B72".into();
+        let encoded = toml::to_string_pretty(&cfg).unwrap();
+        let decoded: AppConfig = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded, cfg);
+    }
+
+    #[test]
+    fn show_settings_on_launch_defaults_off_and_old_files_still_load() {
+        assert!(!AppConfig::default().show_settings_on_launch);
+
+        // A config written before the field existed keeps its values and gets the default.
+        let old: AppConfig = toml::from_str(
+            "language = \"zh-CN\"\nstay_in_background = true\nlaunch_at_login = true\n",
+        )
+        .unwrap();
+        assert_eq!(old.language, "zh-CN");
+        assert!(old.launch_at_login);
+        assert!(!old.show_settings_on_launch);
+    }
+
+    #[test]
+    fn toolbar_config_round_trips_and_old_configs_default_to_all_items() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.toolbar.items, ToolbarItem::ALL.to_vec());
+        assert_eq!(cfg.toolbar.icon_size, 16);
+        assert!(!cfg.toolbar.is_disabled());
+
+        // Old config files without `[toolbar]` get the defaults.
+        let old: AppConfig = toml::from_str("language = \"en-US\"\n").unwrap();
+        assert_eq!(old.toolbar, ToolbarConfig::default());
+
+        let mut cfg = AppConfig::default();
+        cfg.toolbar.items = vec![ToolbarItem::Rectangle, ToolbarItem::Save];
+        cfg.toolbar.icon_size = 22;
+        let encoded = toml::to_string_pretty(&cfg).unwrap();
+        let decoded: AppConfig = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded, cfg);
+        assert!(ToolbarItem::ALL.iter().all(|i| ToolbarItem::parse_id(i.id()) == Some(*i)));
+
+        // Empty list means "no toolbar" (captures go straight to the clipboard).
+        cfg.toolbar.items.clear();
+        assert!(cfg.toolbar.is_disabled());
+        // Icon size is clamped into the supported range.
+        cfg.toolbar.icon_size = 1;
+        assert_eq!(cfg.toolbar.icon_px(), 10.0);
+        cfg.toolbar.icon_size = 255;
+        assert_eq!(cfg.toolbar.icon_px(), 28.0);
     }
 
     #[test]

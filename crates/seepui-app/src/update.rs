@@ -1,7 +1,5 @@
 //! Update checking against the latest GitHub Release.
 
-use std::time::Duration;
-
 const LATEST_RELEASE_API: &str = "https://api.github.com/repos/chi11321/SeePUI/releases/latest";
 const RELEASES_PAGE: &str = "https://github.com/chi11321/SeePUI/releases/latest";
 
@@ -16,30 +14,22 @@ pub struct ReleaseInfo {
 
 /// Fetches the latest release from GitHub (blocking; call from a worker thread).
 pub fn fetch_latest_release() -> Result<ReleaseInfo, String> {
-    let tls = ureq::tls::TlsConfig::builder()
-        .provider(ureq::tls::TlsProvider::NativeTls)
-        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-        .build();
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .tls_config(tls)
-        .timeout_connect(Some(Duration::from_secs(10)))
-        .timeout_recv_response(Some(Duration::from_secs(15)))
-        .timeout_recv_body(Some(Duration::from_secs(15)))
-        .max_redirects(5)
-        .build()
-        .into();
-
-    let mut response = agent
-        .get(LATEST_RELEASE_API)
-        .header("User-Agent", concat!("SeePUI/", env!("CARGO_PKG_VERSION")))
-        .header("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(|e| e.to_string())?;
-    let body = response
-        .body_mut()
-        .read_to_string()
-        .map_err(|e| e.to_string())?;
-    parse_release(&body)
+    let mut req = minreq::get(LATEST_RELEASE_API)
+        .with_header("User-Agent", concat!("SeePUI/", env!("CARGO_PKG_VERSION")))
+        .with_header("Accept", "application/vnd.github+json")
+        .with_timeout(15)
+        .with_max_redirects(5);
+    if let Some(proxy_url) = seepui_core::resolve_http_proxy(LATEST_RELEASE_API)
+        && let Ok(proxy) = minreq::Proxy::new(proxy_url)
+    {
+        req = req.with_proxy(proxy);
+    }
+    let response = req.send().map_err(|e| e.to_string())?;
+    if !(200..300).contains(&response.status_code) {
+        return Err(format!("HTTP {}", response.status_code));
+    }
+    let body = response.as_str().map_err(|e| e.to_string())?;
+    parse_release(body)
 }
 
 fn parse_release(body: &str) -> Result<ReleaseInfo, String> {

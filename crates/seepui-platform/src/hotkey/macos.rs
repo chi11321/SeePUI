@@ -201,11 +201,10 @@ impl SharedState {
     fn dispatch(&self, action: HotkeyAction) {
         let now = Instant::now();
         if let Ok(mut guard) = self.last_fired.lock() {
-            if let Some(prev) = guard.get(&action) {
-                if now.duration_since(*prev) < DEDUP_WINDOW {
+            if let Some(prev) = guard.get(&action)
+                && now.duration_since(*prev) < DEDUP_WINDOW {
                     return;
                 }
-            }
             guard.insert(action, now);
         }
         (self.callback)(action);
@@ -277,7 +276,7 @@ pub(crate) struct MacHotkeyBackend {
     global_monitor: Option<Retained<AnyObject>>,
     local_monitor: Option<Retained<AnyObject>>,
     registered_actions: HashSet<HotkeyAction>,
-    active_specs: Option<(String, String)>,
+    active_specs: Option<(String, String, String)>,
 }
 
 impl MacHotkeyBackend {
@@ -336,14 +335,13 @@ impl MacHotkeyBackend {
         let local_shared = Arc::clone(&shared);
         let local_block = RcBlock::new(move |event_ptr: NonNull<NSEvent>| -> *mut NSEvent {
             let event = unsafe { event_ptr.as_ref() };
-            if !event.isARepeat() {
-                if let Some(action) =
+            if !event.isARepeat()
+                && let Some(action) =
                     local_shared.match_ns_key_event(event.keyCode(), event.modifierFlags())
                 {
                     local_shared.dispatch(action);
                     return ptr::null_mut();
                 }
-            }
             event_ptr.as_ptr()
         });
         let local_monitor = unsafe {
@@ -376,8 +374,13 @@ impl MacHotkeyBackend {
         &mut self,
         capture_spec: &str,
         pin_spec: &str,
+        code_image_spec: &str,
     ) -> Result<(), String> {
-        let desired = (capture_spec.to_owned(), pin_spec.to_owned());
+        let desired = (
+            capture_spec.to_owned(),
+            pin_spec.to_owned(),
+            code_image_spec.to_owned(),
+        );
         if self.active_specs.as_ref() == Some(&desired) {
             return Ok(());
         }
@@ -389,6 +392,7 @@ impl MacHotkeyBackend {
         let pairs = [
             (1_u32, HotkeyAction::Capture, capture_spec),
             (2_u32, HotkeyAction::PinClipboard, pin_spec),
+            (3_u32, HotkeyAction::CodeImage, code_image_spec),
         ];
 
         for (id, action, raw_spec) in pairs {

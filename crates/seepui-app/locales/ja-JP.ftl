@@ -4,6 +4,7 @@ app-subtitle = スクリーンショット、注釈、OCR、ピン留め
 # システムメニューとトレイ
 menu-capture = キャプチャ開始
 menu-pin-clipboard = クリップボードをピン留め
+menu-code-image = クリップボードからコード画像
 menu-settings = 設定…
 menu-about = SeePUIについて
 menu-quit = SeePUIを終了
@@ -121,16 +122,19 @@ settings-tab-ocr = OCR
 settings-language = 言語
 settings-language-system = システムに従う
 settings-launch-at-login = ログイン時に起動
+settings-show-on-launch = 起動時に設定画面を表示
 settings-save-dir = 保存先フォルダー
 settings-save-dir-placeholder = 空欄で毎回確認
 settings-pick-dir = 選択
 
 settings-hotkey-capture = キャプチャ
 settings-hotkey-pin = クリップボードをピン留め
+settings-hotkey-code-image = クリップボードからコード画像
 
 settings-ocr-backend = 認識エンジン
 settings-ocr-backend-auto = 自動
 settings-ocr-backend-apple = Apple Vision
+settings-ocr-backend-windows = Windows OCR
 settings-ocr-backend-rust = Pure-Rustモデル (ONNX)
 settings-ocr-backend-franken = FrankenOCR (VLM)
 settings-ocr-model-dir = モデルフォルダー
@@ -148,6 +152,7 @@ settings-capture-tips = Tabで領域切替、Fで全画面、Enterでコピー�
 settings-general-section = 基本設定
 settings-save-section = ファイル保存
 settings-launch-at-login-desc = ログイン時にメイン画面を開かずステータスバーで静かに起動します
+settings-show-on-launch-desc = SeePUI を手動で起動したときにこの画面を開きます。ログイン時の自動起動では常にステータスバーで動作します
 settings-save-dir-desc = 空欄の場合は保存ごとにファイル選択ダイアログを表示します
 settings-hotkeys-global-section = グローバルショートカット
 settings-hotkeys-tools-section = ツールショートカット
@@ -199,3 +204,48 @@ settings-update-up-to-date = 最新バージョンです
 settings-update-available = 新しいバージョン { $version } があります
 settings-update-download = ダウンロード
 settings-update-failed = アップデートの確認に失敗しました：{ $error }
+
+# Toolbar settings tab
+settings-tab-toolbar = ツールバー
+settings-toolbar-enabled-section = 有効なツール
+settings-toolbar-available-section = すべてのツール
+settings-toolbar-hint = 2 つの領域の間でアイコンをドラッグして有効化・無効化・並べ替えできます。クリックで切り替えも可能です。
+settings-toolbar-placeholder-enable = ここにツールをドラッグして有効化
+settings-toolbar-placeholder-disable = ここにツールをドラッグして無効化
+settings-toolbar-icon-size = アイコンサイズ
+settings-toolbar-drop-remove = ここへドラッグして削除
+# Code Image
+code-image-language-title = 言語を選択
+code-image-language-desc = 言語を自動判別できませんでした。言語を選択してコード画像を生成してください。
+code-image-language-field = 言語
+code-image-language-confirm = 画像を生成
+code-image-clipboard-empty = クリップボードに変換できるテキストがありません
+code-image-failed = コード画像の生成に失敗しました：{ $error }
+status-code-image-created = コード画像：{ $language }
+
+# Code Image settings tab
+settings-tab-code-image = コード画像
+settings-code-image-font-section = フォントとレイアウト
+settings-code-image-font = フォント
+settings-code-image-font-default = システム等幅フォント
+settings-code-image-line-numbers = 行番号
+settings-code-image-line-numbers-desc = コードの横に行番号を表示する
+settings-code-image-theme-section = 配色テーマ
+settings-code-image-theme = テーマ
+settings-code-image-colors-section = カスタムカラー
+settings-code-image-colors-desc = 変更しない色はテーマの色を継承します
+settings-code-image-colors-reset = 色をリセット
+settings-code-image-color-background = 背景
+settings-code-image-color-title-bar = タイトルバー
+settings-code-image-color-text = テキスト
+settings-code-image-color-keyword = キーワード
+settings-code-image-color-type = 型
+settings-code-image-color-constant = 定数
+settings-code-image-color-string = 文字列
+settings-code-image-color-number = 数値
+settings-code-image-color-comment = コメント
+settings-code-image-color-function = 関数
+settings-code-image-color-property = プロパティ
+settings-code-image-color-operator = 演算子
+settings-code-image-color-attribute = 属性 / アノテーション
+settings-code-image-reset = コード画像設定をリセット

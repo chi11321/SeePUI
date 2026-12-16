@@ -2,8 +2,14 @@
 
 #[cfg(target_os = "macos")]
 pub mod apple_vision;
+#[cfg(feature = "franken-ocr")]
 pub mod franken_ocr;
+#[cfg(feature = "pure-rust-ocr")]
 pub mod pure_rust;
+#[cfg(target_os = "windows")]
+pub mod windows_ocr;
+#[cfg(all(not(target_os = "windows"), test))]
+mod windows_ocr;
 
 use std::path::Path;
 
@@ -14,25 +20,81 @@ use crate::engine::{
 };
 use crate::model::OcrResult;
 
-/// Returns Apple Vision on macOS and the Pure-Rust ONNX model engine on Windows/Linux.
+/// Returns Apple Vision on macOS, Windows OCR on Windows, and the available local engine on Linux.
 pub fn default_engine() -> Box<dyn OcrEngine> {
     #[cfg(target_os = "macos")]
     {
         Box::new(apple_vision::AppleVisionOcr::default())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        Box::new(windows_ocr::WindowsOcr)
+    }
+    #[cfg(all(
+        not(any(target_os = "macos", target_os = "windows")),
+        feature = "pure-rust-ocr"
+    ))]
     {
         Box::new(pure_rust::PureRustOcr::default())
+    }
+    #[cfg(all(
+        not(any(target_os = "macos", target_os = "windows")),
+        not(feature = "pure-rust-ocr"),
+        feature = "franken-ocr"
+    ))]
+    {
+        Box::new(franken_ocr::FrankenOcr::default())
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "windows",
+        feature = "pure-rust-ocr",
+        feature = "franken-ocr"
+    )))]
+    {
+        Box::new(UnavailableOcr)
+    }
+}
+
+/// Placeholder engine used when a build has no OCR backend compiled in.
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "windows",
+    feature = "pure-rust-ocr",
+    feature = "franken-ocr"
+)))]
+#[derive(Debug, Default)]
+struct UnavailableOcr;
+
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "windows",
+    feature = "pure-rust-ocr",
+    feature = "franken-ocr"
+)))]
+impl OcrEngine for UnavailableOcr {
+    fn backend_kind(&self) -> OcrBackendKind {
+        OcrBackendKind::PureRustModel
+    }
+
+    fn recognize(&self, _image: &RgbaImage, _options: &OcrOptions) -> Result<OcrResult> {
+        Err(crate::engine::OcrError::BackendUnavailable(
+            "this build was compiled without OCR engines".into(),
+        ))
     }
 }
 
 /// Stateful cross-platform OCR router that caches loaded neural models across calls and
-/// dynamically dispatches according to user preference (`auto` / `apple_vision` / `pure_rust` / `franken_ocr`).
+/// dynamically dispatches according to user preference (`auto` / `apple_vision` / `windows_ocr` / `pure_rust` / `franken_ocr`).
 #[derive(Debug, Default)]
 pub struct OcrRouter {
     #[cfg(target_os = "macos")]
     apple: apple_vision::AppleVisionOcr,
+    #[cfg(target_os = "windows")]
+    windows: windows_ocr::WindowsOcr,
+    #[cfg(feature = "pure-rust-ocr")]
     pure_rust: pure_rust::PureRustOcr,
+    #[cfg(feature = "franken-ocr")]
     franken: franken_ocr::FrankenOcr,
 }
 
@@ -44,7 +106,11 @@ impl OcrRouter {
         Self {
             #[cfg(target_os = "macos")]
             apple: apple_vision::AppleVisionOcr::new_subprocess(),
+            #[cfg(target_os = "windows")]
+            windows: windows_ocr::WindowsOcr,
+            #[cfg(feature = "pure-rust-ocr")]
             pure_rust: pure_rust::PureRustOcr::default(),
+            #[cfg(feature = "franken-ocr")]
             franken: franken_ocr::FrankenOcr::default(),
         }
     }
@@ -60,6 +126,7 @@ impl OcrRouter {
     pub fn clear_cached_models(&self) {
         #[cfg(target_os = "macos")]
         self.apple.shutdown_worker();
+        #[cfg(feature = "pure-rust-ocr")]
         self.pure_rust.clear_cache();
     }
 
@@ -69,7 +136,7 @@ impl OcrRouter {
         preference: OcrBackendPreference,
         model_dir: Option<&Path>,
     ) -> ModelStatus {
-        match preference {
+        match preference.effective() {
             OcrBackendPreference::AppleVision => {
                 #[cfg(target_os = "macos")]
                 {
@@ -86,8 +153,9 @@ impl OcrRouter {
                     }
                 }
             }
-            OcrBackendPreference::PureRustModel => self.pure_rust.probe_status(model_dir),
-            OcrBackendPreference::FrankenOcr => self.franken.probe_status(model_dir),
+            OcrBackendPreference::WindowsOcr => self.probe_windows(),
+            OcrBackendPreference::PureRustModel => self.probe_pure_rust(model_dir),
+            OcrBackendPreference::FrankenOcr => self.probe_franken(model_dir),
             OcrBackendPreference::Auto => {
                 #[cfg(target_os = "macos")]
                 {
@@ -97,18 +165,78 @@ impl OcrRouter {
                         detail: "Apple Vision (built-in)".into(),
                     }
                 }
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(target_os = "windows")]
                 {
-                    let onnx = self.pure_rust.probe_status(model_dir);
+                    let win = self.probe_windows();
+                    if win.ready {
+                        return win;
+                    }
+                    let onnx = self.probe_pure_rust(model_dir);
                     if onnx.ready {
                         return onnx;
                     }
-                    let focr = self.franken.probe_status(model_dir);
+                    let focr = self.probe_franken(model_dir);
+                    if focr.ready {
+                        return focr;
+                    }
+                    win
+                }
+                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                {
+                    let onnx = self.probe_pure_rust(model_dir);
+                    if onnx.ready {
+                        return onnx;
+                    }
+                    let focr = self.probe_franken(model_dir);
                     if focr.ready {
                         return focr;
                     }
                     onnx
                 }
+            }
+        }
+    }
+
+    fn probe_windows(&self) -> ModelStatus {
+        #[cfg(target_os = "windows")]
+        {
+            self.windows.probe_status()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            ModelStatus {
+                ready: false,
+                detail: "Windows OCR is only available on Windows".into(),
+            }
+        }
+    }
+
+    fn probe_pure_rust(&self, model_dir: Option<&Path>) -> ModelStatus {
+        #[cfg(feature = "pure-rust-ocr")]
+        {
+            self.pure_rust.probe_status(model_dir)
+        }
+        #[cfg(not(feature = "pure-rust-ocr"))]
+        {
+            let _ = model_dir;
+            ModelStatus {
+                ready: false,
+                detail: "Pure-Rust ONNX OCR is not included in this build".into(),
+            }
+        }
+    }
+
+    fn probe_franken(&self, model_dir: Option<&Path>) -> ModelStatus {
+        #[cfg(feature = "franken-ocr")]
+        {
+            self.franken.probe_status(model_dir)
+        }
+        #[cfg(not(feature = "franken-ocr"))]
+        {
+            let _ = model_dir;
+            ModelStatus {
+                ready: false,
+                detail: "FrankenOCR is not included in this build".into(),
             }
         }
     }
@@ -120,7 +248,7 @@ impl OcrRouter {
         image: &RgbaImage,
         options: &OcrOptions,
     ) -> Result<(OcrBackendKind, OcrResult)> {
-        match preference {
+        match preference.effective() {
             OcrBackendPreference::AppleVision => {
                 #[cfg(target_os = "macos")]
                 {
@@ -131,49 +259,110 @@ impl OcrRouter {
                 {
                     let _ = (image, options);
                     Err(crate::engine::OcrError::BackendUnavailable(
-                        "Apple Vision is only available on macOS; switch OCR engine to Pure-Rust ONNX or FrankenOCR"
-                            .into(),
+                        "Apple Vision is only available on macOS".into(),
                     ))
                 }
             }
-            OcrBackendPreference::PureRustModel => {
-                let res = self.pure_rust.recognize(image, options)?;
-                Ok((OcrBackendKind::PureRustModel, res))
-            }
-            OcrBackendPreference::FrankenOcr => {
-                let res = self.franken.recognize(image, options)?;
-                Ok((OcrBackendKind::FrankenOcr, res))
-            }
+            OcrBackendPreference::WindowsOcr => self.recognize_windows(image, options),
+            OcrBackendPreference::PureRustModel => self.recognize_pure_rust(image, options),
+            OcrBackendPreference::FrankenOcr => self.recognize_franken(image, options),
             OcrBackendPreference::Auto => {
                 #[cfg(target_os = "macos")]
                 {
                     let res = self.apple.recognize(image, options)?;
                     Ok((OcrBackendKind::AppleVision, res))
                 }
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(target_os = "windows")]
                 {
-                    // On Windows & Linux: prefer cached Pure-Rust ONNX models if present, then FrankenOCR (`focr`).
+                    match self.recognize_windows(image, options) {
+                        Ok(res) => Ok(res),
+                        Err(win_err) => {
+                            if self.probe_pure_rust(options.model_dir.as_deref()).ready {
+                                return self.recognize_pure_rust(image, options);
+                            }
+                            if self.probe_franken(options.model_dir.as_deref()).ready {
+                                return self.recognize_franken(image, options);
+                            }
+                            Err(win_err)
+                        }
+                    }
+                }
+                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                {
+                    // On Linux: prefer cached Pure-Rust ONNX models if present, then FrankenOCR (`focr`).
                     if self
-                        .pure_rust
-                        .probe_status(options.model_dir.as_deref())
+                        .probe_pure_rust(options.model_dir.as_deref())
                         .ready
                     {
-                        let res = self.pure_rust.recognize(image, options)?;
-                        return Ok((OcrBackendKind::PureRustModel, res));
+                        return self.recognize_pure_rust(image, options);
                     }
                     if self
-                        .franken
-                        .probe_status(options.model_dir.as_deref())
+                        .probe_franken(options.model_dir.as_deref())
                         .ready
                     {
-                        let res = self.franken.recognize(image, options)?;
-                        return Ok((OcrBackendKind::FrankenOcr, res));
+                        return self.recognize_franken(image, options);
                     }
-                    // Neither configured yet: surface a clear actionable error via PureRustOcr.
-                    let res = self.pure_rust.recognize(image, options)?;
-                    Ok((OcrBackendKind::PureRustModel, res))
+                    // Neither configured yet: surface a clear actionable error.
+                    self.recognize_pure_rust(image, options)
                 }
             }
+        }
+    }
+
+    fn recognize_windows(
+        &self,
+        image: &RgbaImage,
+        options: &OcrOptions,
+    ) -> Result<(OcrBackendKind, OcrResult)> {
+        #[cfg(target_os = "windows")]
+        {
+            let res = self.windows.recognize(image, options)?;
+            Ok((OcrBackendKind::WindowsOcr, res))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (image, options);
+            Err(crate::engine::OcrError::BackendUnavailable(
+                "Windows OCR is only available on Windows".into(),
+            ))
+        }
+    }
+
+    fn recognize_pure_rust(
+        &self,
+        image: &RgbaImage,
+        options: &OcrOptions,
+    ) -> Result<(OcrBackendKind, OcrResult)> {
+        #[cfg(feature = "pure-rust-ocr")]
+        {
+            let res = self.pure_rust.recognize(image, options)?;
+            Ok((OcrBackendKind::PureRustModel, res))
+        }
+        #[cfg(not(feature = "pure-rust-ocr"))]
+        {
+            let _ = (image, options);
+            Err(crate::engine::OcrError::BackendUnavailable(
+                "Pure-Rust ONNX OCR is not included in this build".into(),
+            ))
+        }
+    }
+
+    fn recognize_franken(
+        &self,
+        image: &RgbaImage,
+        options: &OcrOptions,
+    ) -> Result<(OcrBackendKind, OcrResult)> {
+        #[cfg(feature = "franken-ocr")]
+        {
+            let res = self.franken.recognize(image, options)?;
+            Ok((OcrBackendKind::FrankenOcr, res))
+        }
+        #[cfg(not(feature = "franken-ocr"))]
+        {
+            let _ = (image, options);
+            Err(crate::engine::OcrError::BackendUnavailable(
+                "FrankenOCR is not included in this build".into(),
+            ))
         }
     }
 }

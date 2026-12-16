@@ -375,6 +375,9 @@ pub struct ScrollStitcher {
     preview_row_scratch: Vec<u8>,
 }
 
+/// Dimensions `(width, height)` paired with streamed PNG bytes produced by [`ScrollStitcher`].
+pub type StreamedPng = ((u32, u32), Vec<u8>);
+
 impl ScrollStitcher {
     pub fn new(config: ScrollStitchConfig) -> Self {
         Self {
@@ -522,7 +525,7 @@ impl ScrollStitcher {
     /// Streams the stitched image directly from `header_rows` + [`PagedRows`] + `footer_rows` into
     /// a PNG byte vector in 64-row strips (~0.5 MB scratch), NEVER allocating a full contiguous
     /// uncompressed RGBA buffer (saves 150-300+ MB on long scrolling screenshots).
-    pub fn encode_png_streaming(&mut self) -> Result<Option<((u32, u32), Vec<u8>)>> {
+    pub fn encode_png_streaming(&mut self) -> Result<Option<StreamedPng>> {
         use std::io::Write as _;
 
         let _ = self.flush_pending();
@@ -592,7 +595,7 @@ impl ScrollStitcher {
 
     /// Streams the stitched image directly to PNG bytes and immediately releases all paged segments
     /// and temporary spill files.
-    pub fn take_png_streaming(&mut self) -> Result<Option<((u32, u32), Vec<u8>)>> {
+    pub fn take_png_streaming(&mut self) -> Result<Option<StreamedPng>> {
         let res = self.encode_png_streaming();
         self.clear_and_shrink();
         res
@@ -716,11 +719,10 @@ impl ScrollStitcher {
         }
         if self.committed.is_some() && w == self.width && h == self.frame_height {
             let grid = sample_grid(next.as_bytes(), w as usize, h as usize);
-            if let Some(prev) = self.prev.as_ref() {
-                if prev.profile.grid == grid && prev.image.as_bytes() == next.as_bytes() {
+            if let Some(prev) = self.prev.as_ref()
+                && prev.profile.grid == grid && prev.image.as_bytes() == next.as_bytes() {
                     return Ok(ScrollStitchOutcome::Unchanged);
                 }
-            }
         }
         self.push_frame_owned(next.clone_sdr())
     }
@@ -749,11 +751,10 @@ impl ScrollStitcher {
 
         // Fast exact-duplicate check using 8x8 sample grid + raw byte equality.
         let grid = sample_grid(next.as_bytes(), w as usize, h as usize);
-        if let Some(prev) = self.prev.as_ref() {
-            if prev.profile.grid == grid && prev.image.as_bytes() == next.as_bytes() {
+        if let Some(prev) = self.prev.as_ref()
+            && prev.profile.grid == grid && prev.image.as_bytes() == next.as_bytes() {
                 return Ok(ScrollStitchOutcome::Unchanged);
             }
-        }
 
         let image = Arc::new(next);
         let curr = Arc::new(FrameProfile::from_image(&image, &self.config));
@@ -945,15 +946,13 @@ impl ScrollStitcher {
             .filter(|dir| *dir != 0);
         if pending_direction
             .is_some_and(|dir| step_from_prev != 0 && dir != step_from_prev.signum())
-        {
-            if let Some((prev_profile, prev_image, prev_y)) = self
+            && let Some((prev_profile, prev_image, prev_y)) = self
                 .prev
                 .as_ref()
                 .map(|p| (p.profile.clone(), p.image.clone(), p.y))
             {
                 self.commit_frame(prev_profile, &prev_image, prev_y)?;
             }
-        }
 
         if step_from_prev > 0 {
             self.last_direction = Some(ScrollDirection::Down);
@@ -1726,11 +1725,10 @@ fn coarse_band_scores_two_step(
         }
         c_dy += 2;
     }
-    if (c_hi - c_lo) % 2 != 0 {
-        if let Some(entry) = eval_coarse_shift(prev, curr, c_top, c_bot, c_hi, weights) {
+    if (c_hi - c_lo) % 2 != 0
+        && let Some(entry) = eval_coarse_shift(prev, curr, c_top, c_bot, c_hi, weights) {
             scores.push(entry);
         }
-    }
     if scores.is_empty() {
         return (Vec::new(), 0.0);
     }
@@ -1775,11 +1773,10 @@ fn coarse_band_scores_two_step(
 
     let mut pass2 = Vec::new();
     for n_dy in neighbors {
-        if scores.binary_search_by_key(&n_dy, |&(d, _)| d).is_err() {
-            if let Some(entry) = eval_coarse_shift(prev, curr, c_top, c_bot, n_dy, weights) {
+        if scores.binary_search_by_key(&n_dy, |&(d, _)| d).is_err()
+            && let Some(entry) = eval_coarse_shift(prev, curr, c_top, c_bot, n_dy, weights) {
                 pass2.push(entry);
             }
-        }
     }
     if !pass2.is_empty() {
         scores.extend(pass2);
@@ -1878,11 +1875,10 @@ impl<'a> FineSearch<'a> {
         let hi = (center + COARSE_STRIDE as i32).min(self.max_shift);
         let mut best_local: Option<(i32, FineScore)> = None;
         for dy in lo..=hi {
-            if let Some(score) = self.score_at(dy) {
-                if best_local.is_none_or(|(_, b)| score.effective_mad() < b.effective_mad()) {
+            if let Some(score) = self.score_at(dy)
+                && best_local.is_none_or(|(_, b)| score.effective_mad() < b.effective_mad()) {
                     best_local = Some((dy, score));
                 }
-            }
         }
         best_local
     }
@@ -1960,8 +1956,8 @@ fn estimate_shift(
     );
 
     // Momentum-guided narrow-window fast path for steady scrolling.
-    if let Some(pred) = last_dy {
-        if pred != 0 && pred.abs() <= active_h * 80 / 100 {
+    if let Some(pred) = last_dy
+        && pred != 0 && pred.abs() <= active_h * 80 / 100 {
             let c_pred = (pred as f32 / COARSE_STRIDE as f32).round() as i32;
             let half_win = (c_pred.abs() / 3).clamp(16, 48);
             let win_lo = (c_pred - half_win).max(-c_max);
@@ -1991,15 +1987,14 @@ fn estimate_shift(
                         {
                             continue;
                         }
-                        if let Some((other_dy, other_score)) = fine_search.refine_one(other_c) {
-                            if (other_dy - best_dy).abs() >= 12
+                        if let Some((other_dy, other_score)) = fine_search.refine_one(other_c)
+                            && (other_dy - best_dy).abs() >= 12
                                 && (other_score.effective_mad() <= best_eff + 2.0
                                     || other_score.textured_mad <= best_score.textured_mad + 3.0)
                             {
                                 conflict = true;
                                 break;
                             }
-                        }
                     }
                     if !conflict {
                         return Ok(best_dy);
@@ -2007,7 +2002,6 @@ fn estimate_shift(
                 }
             }
         }
-    }
 
     // Full symmetric coarse search over BOTH signs: [-c_max ..= +c_max].
     let (coarse_scores, median_coarse_score) = if c_max >= 32 {
@@ -2072,8 +2066,8 @@ fn estimate_shift(
             })
             .collect();
 
-        if near_ties.len() > 1 && near_ties.iter().any(|(dy, _)| (dy - best_dy).abs() >= 12) {
-            if let Some(prev_dy) = last_dy {
+        if near_ties.len() > 1 && near_ties.iter().any(|(dy, _)| (dy - best_dy).abs() >= 12)
+            && let Some(prev_dy) = last_dy {
                 let chosen = near_ties
                     .iter()
                     .copied()
@@ -2087,7 +2081,6 @@ fn estimate_shift(
                     .unwrap();
                 return Ok(chosen.0);
             }
-        }
         return Ok(best_dy);
     }
 
@@ -2394,7 +2387,7 @@ mod tests {
                 // Distinct per-line horizontal glyph dashes & colored badges so every row band is unique.
                 if (3..12).contains(&in_line) && x >= 16 && x + 24 < width {
                     let hash = (line_idx.wrapping_mul(2654435761) ^ (x / 7).wrapping_mul(2246822519))
-                        .rotate_left((in_line % 13) as u32);
+                        .rotate_left(in_line % 13);
                     if (hash & 3) == 0 {
                         r = ((line_idx * 37 + x * 5) % 180) as u8;
                         g = ((line_idx * 71 + 40) % 180) as u8;
@@ -2534,9 +2527,9 @@ mod tests {
             assert_ne!(outcome, ScrollStitchOutcome::LowMatch, "failed at y={y}");
         }
         let (fixed_top, fixed_bottom) = stitcher.fixed_margins();
-        assert!(fixed_top >= 36 && fixed_top <= 48, "fixed_top={fixed_top}");
+        assert!((36..=48).contains(&fixed_top), "fixed_top={fixed_top}");
         assert!(
-            fixed_bottom >= 32 && fixed_bottom <= 44,
+            (32..=44).contains(&fixed_bottom),
             "fixed_bottom={fixed_bottom}"
         );
         let stitched = stitcher.finish().unwrap();

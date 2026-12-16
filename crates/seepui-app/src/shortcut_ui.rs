@@ -99,10 +99,10 @@ pub fn shortcut_triggered(ui: &Ui<'_>, spec: &str) -> bool {
 
     // 3. For unmodified single-character shortcuts (e.g. `1`, `O`, `P`, `L`), CPUI delivers the key
     //    via `ui.input().text` rather than `ui.input().shortcuts`.
-    if expected.mods == LiveModifiers::default() && live == LiveModifiers::default() {
-        if expected.key.chars().count() == 1 {
-            if let Some(expected_ch) = expected.key.chars().next() {
-                if ui
+    if expected.mods == LiveModifiers::default() && live == LiveModifiers::default()
+        && expected.key.chars().count() == 1
+            && let Some(expected_ch) = expected.key.chars().next()
+                && ui
                     .input()
                     .text
                     .chars()
@@ -110,20 +110,15 @@ pub fn shortcut_triggered(ui: &Ui<'_>, spec: &str) -> bool {
                 {
                     return true;
                 }
-            }
-        }
-    }
 
     // 4. Windows fallback for `Ctrl+Alt+<key>` combos where `winit`'s `ToUnicodeEx` reports
     //    `Key::Unidentified` on non-AltGr layouts (US/Chinese) and `cpui` omits `input.shortcuts`.
-    if expected.mods.ctrl && expected.mods.alt && live == expected.mods {
-        if let Some(key_name) = peek_windows_fallback_key() {
-            if key_name.eq_ignore_ascii_case(&expected.key) {
+    if expected.mods.ctrl && expected.mods.alt && live == expected.mods
+        && let Some(key_name) = peek_windows_fallback_key()
+            && key_name.eq_ignore_ascii_case(&expected.key) {
                 consume_windows_fallback_key(key_name);
                 return true;
             }
-        }
-    }
 
     false
 }
@@ -161,7 +156,7 @@ fn render_shortcut_recorder_impl(
         }
     }
 
-    let theme = ui.theme().clone();
+    let theme = ui.theme();
     let (display_text, text_color, text_size) = if *recording {
         let held = format_live_modifiers(live);
         if held.is_empty() {
@@ -313,11 +308,10 @@ fn capture_shortcut_from_input(
         let merged = merge_shortcut_mods(sc.mods, live);
         let has_mod = merged.cmd || merged.ctrl || merged.alt;
         let is_fn = matches!(sc.key, KeyCode::Named(k) if is_function_key(k));
-        if allow_single_key || has_mod || is_fn {
-            if let Some(formatted) = format_shortcut(*sc, live) {
+        if (allow_single_key || has_mod || is_fn)
+            && let Some(formatted) = format_shortcut(*sc, live) {
                 return Some(formatted);
             }
-        }
     }
 
     // 2. Fallback: editing/named keys in `input.keys` merged with live OS modifiers.
@@ -334,8 +328,8 @@ fn capture_shortcut_from_input(
     }
 
     // 3. Typed character (with modifiers, or single ASCII letter/digit for in-overlay tool hotkeys).
-    if has_primary_mod || allow_single_key {
-        if let Some(ch) = ui.input().text.chars().find(|c| {
+    if (has_primary_mod || allow_single_key)
+        && let Some(ch) = ui.input().text.chars().find(|c| {
             if has_primary_mod {
                 !c.is_control() && !c.is_whitespace()
             } else {
@@ -352,16 +346,14 @@ fn capture_shortcut_from_input(
                 ch.to_ascii_uppercase().to_string(),
             ));
         }
-    }
 
     // 4. Windows physical-key fallback for combos such as `Ctrl+Alt+A` where `winit` emits
     //    `Key::Unidentified` on non-AltGr layouts and `cpui` drops the key from `input.shortcuts`.
-    if let Some(key_name) = peek_windows_fallback_key() {
-        if let Some(formatted) = format_fallback_shortcut(live, key_name, allow_single_key) {
+    if let Some(key_name) = peek_windows_fallback_key()
+        && let Some(formatted) = format_fallback_shortcut(live, key_name, allow_single_key) {
             consume_windows_fallback_key(key_name);
             return Some(formatted);
         }
-    }
 
     None
 }

@@ -6,19 +6,35 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-default = ["pure-rust-ocr"]
-apple-vision = []
-pure-rust-ocr = ["dep:pure-onnx-ocr"]
+default = ["pure-rust-ocr", "franken-ocr"]
+pure-rust-ocr = ["dep:pure-onnx-ocr", "dep:minreq"]
+franken-ocr = ["dep:minreq"]
 
 [dependencies]
 seepui-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-ureq.workspace = true
 
 pure-onnx-ocr = { workspace = true, optional = true }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+minreq = { workspace = true, features = ["https-native-tls"], optional = true }
+
+[target.'cfg(not(any(target_os = "macos", target_os = "windows")))'.dependencies]
+minreq = { workspace = true, features = ["https-rustls"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
 objc2-foundation.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { workspace = true, features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
+    "Win32_System_WinRT",
+] }

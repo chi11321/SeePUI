@@ -1,5 +1,7 @@
 use std::collections::VecDeque;
 
+use seepui_core::Rect;
+
 use crate::annotation::{Annotation, AnnotationId};
 
 /// Maximum number of undo commands retained in memory per editing session.
@@ -16,6 +18,12 @@ pub enum EditCommand {
     Update {
         before: Annotation,
         after: Annotation,
+    },
+    /// The capture selection was moved or resized. It shares the stack with annotation edits so
+    /// undo walks back through both in the order they happened.
+    Selection {
+        before: Rect,
+        after: Rect,
     },
 }
 
@@ -43,7 +51,8 @@ impl EditHistory {
         !self.redo_stack.is_empty()
     }
 
-    pub fn undo(&mut self, annotations: &mut Vec<Annotation>) -> bool {
+    /// Reverts the latest command. A selection command writes its old rect into `selection`.
+    pub fn undo(&mut self, annotations: &mut Vec<Annotation>, selection: &mut Option<Rect>) -> bool {
         let Some(cmd) = self.undo_stack.pop_back() else {
             return false;
         };
@@ -62,12 +71,17 @@ impl EditHistory {
                     *slot = before.clone();
                 }
             }
+            EditCommand::Selection { before, .. } => {
+                *selection = Some(*before);
+            }
         }
         self.redo_stack.push(cmd);
         true
     }
 
-    pub fn redo(&mut self, annotations: &mut Vec<Annotation>) -> bool {
+    /// Re-applies the latest undone command. A selection command writes its new rect into
+    /// `selection`.
+    pub fn redo(&mut self, annotations: &mut Vec<Annotation>, selection: &mut Option<Rect>) -> bool {
         let Some(cmd) = self.redo_stack.pop() else {
             return false;
         };
@@ -84,6 +98,9 @@ impl EditHistory {
                 if let Some(slot) = annotations.iter_mut().find(|a| a.id == after.id) {
                     *slot = after.clone();
                 }
+            }
+            EditCommand::Selection { after, .. } => {
+                *selection = Some(*after);
             }
         }
         if self.undo_stack.len() >= MAX_HISTORY_DEPTH {

@@ -26,7 +26,7 @@ impl ScreenCapturer for GenericCapturer {
     fn list_monitors(&self) -> Result<Vec<MonitorInfo>> {
         #[cfg(feature = "xcap-backend")]
         {
-            return xcap_list_monitors();
+            xcap_list_monitors()
         }
         #[cfg(not(feature = "xcap-backend"))]
         Ok(vec![MonitorInfo {
@@ -41,7 +41,7 @@ impl ScreenCapturer for GenericCapturer {
     fn list_windows(&self) -> Result<Vec<WindowTarget>> {
         #[cfg(feature = "xcap-backend")]
         {
-            return xcap_list_windows();
+            xcap_list_windows()
         }
         #[cfg(not(feature = "xcap-backend"))]
         Ok(Vec::new())
@@ -50,7 +50,7 @@ impl ScreenCapturer for GenericCapturer {
     fn capture_monitor(&self, monitor_id: u32) -> Result<RgbaImage> {
         #[cfg(feature = "xcap-backend")]
         {
-            return xcap_capture_monitor(monitor_id);
+            xcap_capture_monitor(monitor_id)
         }
         #[cfg(not(feature = "xcap-backend"))]
         {
@@ -62,7 +62,7 @@ impl ScreenCapturer for GenericCapturer {
     fn capture_region(&self, monitor_id: u32, region: Rect) -> Result<RgbaImage> {
         #[cfg(feature = "xcap-backend")]
         {
-            return xcap_capture_region(monitor_id, region);
+            xcap_capture_region(monitor_id, region)
         }
         #[cfg(not(feature = "xcap-backend"))]
         {
@@ -157,13 +157,12 @@ impl FastRegionCapturer {
         #[cfg(feature = "xcap-backend")]
         {
             #[cfg(target_os = "macos")]
-            if let Some(cg_rect) = self.macos_cg_rect {
-                if let Ok(img) =
+            if let Some(cg_rect) = self.macos_cg_rect
+                && let Ok(img) =
                     crate::platform::macos::macos_fast_capture_cg_rect(cg_rect, self.sub_crop)
                 {
                     return Ok(img);
                 }
-            }
             #[cfg(target_os = "windows")]
             if let Some((ax, ay, aw, ah)) = self.windows_abs_rect {
                 if let Ok(img) =

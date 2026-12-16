@@ -28,7 +28,7 @@ impl ScreenCapturer for MacOsCapturer {
     fn list_monitors(&self) -> Result<Vec<MonitorInfo>> {
         #[cfg(feature = "xcap-backend")]
         {
-            return crate::platform::generic::xcap_list_monitors();
+            crate::platform::generic::xcap_list_monitors()
         }
         #[cfg(not(feature = "xcap-backend"))]
         Ok(vec![MonitorInfo {
@@ -59,7 +59,7 @@ impl ScreenCapturer for MacOsCapturer {
             if let Ok(img) = macos_fast_capture_monitor(monitor_id) {
                 return Ok(img);
             }
-            return crate::platform::generic::xcap_capture_monitor(monitor_id);
+            crate::platform::generic::xcap_capture_monitor(monitor_id)
         }
         #[cfg(not(feature = "xcap-backend"))]
         {
@@ -95,7 +95,7 @@ impl ScreenCapturer for MacOsCapturer {
                     "missing macOS Screen Recording permission".into(),
                 ));
             }
-            return crate::platform::generic::xcap_capture_region(monitor_id, region);
+            crate::platform::generic::xcap_capture_region(monitor_id, region)
         }
         #[cfg(not(feature = "xcap-backend"))]
         {
@@ -449,7 +449,12 @@ fn bgra_to_rgba_parallel(src: &[u8], dst: &mut [u8], width: usize, height: usize
 #[cfg(feature = "xcap-backend")]
 #[inline]
 fn swap_bgra_row(src: &[u8], dst: &mut [u8]) {
-    for (from, to) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+    for (from, to) in src
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dst.as_chunks_mut::<4>().0.iter_mut())
+    {
         to[0] = from[2];
         to[1] = from[1];
         to[2] = from[0];

@@ -508,19 +508,17 @@ impl SpilledDocumentBackup {
     pub fn restore(self) -> Option<RgbaImage> {
         let pixels = std::fs::read(&self.sdr_path).ok()?;
         let mut img = RgbaImage::from_raw(self.width, self.height, pixels).ok()?;
-        if let Some((ref hp, hw, hh, headroom)) = self.hdr_path {
-            if let Ok(raw) = std::fs::read(hp) {
-                if raw.len() % 2 == 0 {
+        if let Some((ref hp, hw, hh, headroom)) = self.hdr_path
+            && let Ok(raw) = std::fs::read(hp)
+                && raw.len() % 2 == 0 {
                     let samples: Vec<u16> = raw
-                        .chunks_exact(2)
+                        .as_chunks::<2>().0.iter()
                         .map(|c| u16::from_le_bytes([c[0], c[1]]))
                         .collect();
                     if let Ok(hdr) = HdrImage::from_pq_rgba16(hw, hh, samples, headroom) {
                         img.set_hdr(Some(hdr));
                     }
                 }
-            }
-        }
         Some(img)
     }
 }
@@ -939,11 +937,10 @@ impl CaptureSession {
         if let Some(scale) = self.locked_scale {
             return scale;
         }
-        if let Some(mon) = self.monitor(self.active_monitor_id) {
-            if mon.monitor_bounds.width > 1.0 && mon.image.width() > 1 {
+        if let Some(mon) = self.monitor(self.active_monitor_id)
+            && mon.monitor_bounds.width > 1.0 && mon.image.width() > 1 {
                 return (mon.image.width() as f32 / mon.monitor_bounds.width).clamp(1.0, 4.0);
             }
-        }
         if self.monitor_bounds.width > 1.0 {
             return (self.display_image().width() as f32 / self.monitor_bounds.width)
                 .clamp(1.0, 4.0);

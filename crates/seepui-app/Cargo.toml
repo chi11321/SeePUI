@@ -25,12 +25,11 @@ info_plist_exts = ["crates/seepui-app/Info.plist.ext"]
 
 [features]
 default = ["pure-rust-ocr", "franken-ocr"]
-# Local OCR engines (ONNX + FrankenOCR). Build with `--no-default-features --features
-# without_ocr_engine` to drop `pure-onnx-ocr` (tract) and shrink the binary: macOS keeps Apple
-# Vision, other platforms compile OCR out entirely.
+# Local OCR engines (ONNX + FrankenOCR). Build with `--no-default-features` to drop
+# `pure-onnx-ocr` (tract) and shrink the binary: macOS keeps Apple Vision, while other
+# platforms compile OCR out cleanly.
 pure-rust-ocr = ["seepui-ocr/pure-rust-ocr"]
 franken-ocr = ["seepui-ocr/franken-ocr"]
-without_ocr_engine = ["seepui-ocr/without_ocr_engine"]
 
 [dependencies]
 cpui.workspace = true
@@ -43,7 +42,12 @@ seepui-editor.workspace = true
 seepui-ocr = { workspace = true, default-features = false }
 seepui-platform.workspace = true
 serde_json.workspace = true
-minreq.workspace = true
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+minreq = { workspace = true, features = ["https-native-tls"] }
+
+[target.'cfg(not(any(target_os = "macos", target_os = "windows")))'.dependencies]
+minreq = { workspace = true, features = ["https-rustls"] }
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
 embed-resource = "3.0"

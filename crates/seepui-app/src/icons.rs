@@ -23,7 +23,7 @@ pub fn rasterize_app_icon_rgba(size_px: u32) -> Vec<u8> {
     // Convert tiny-skia premultiplied RGBA -> straight RGBA so edges stay crisp on all backgrounds.
     let src = pixmap.data();
     let mut rgba = Vec::with_capacity(src.len());
-    for px in src.chunks_exact(4) {
+    for px in src.as_chunks::<4>().0 {
         let a = px[3];
         if a == 0 {
             rgba.extend_from_slice(&[0, 0, 0, 0]);
@@ -221,7 +221,7 @@ fn rasterize_lucide(icon: LucideIcon, color: Color, size_px: u32) -> Bitmap {
 
     let src = pixmap.data();
     let mut rgba = Vec::with_capacity(src.len());
-    for px in src.chunks_exact(4) {
+    for px in src.as_chunks::<4>().0 {
         let out_a = (f32::from(px[3]) * ta).round().clamp(0.0, 255.0) as u8;
         if out_a == 0 {
             rgba.extend_from_slice(&[0, 0, 0, 0]);

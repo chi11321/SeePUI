@@ -215,11 +215,10 @@ fn count_enabled_seats(items: &[ToolbarItem], is_stitched: bool) -> (f32, f32) {
             continue;
         }
         let group = item.group();
-        if let Some(prev) = prev_group {
-            if prev != group {
+        if let Some(prev) = prev_group
+            && prev != group {
                 separators += 1.0;
             }
-        }
         prev_group = Some(group);
         seats += 1.0;
     }
@@ -279,6 +278,7 @@ fn toolbar_item_tool(item: ToolbarItem) -> Option<ToolKind> {
 
 /// Renders one toolbar icon button with a configurable icon size, ghost/primary look and hover
 /// highlight, showing `tip` as its tooltip.
+#[expect(clippy::too_many_arguments)]
 fn toolbar_icon_button(
     ui: &mut Ui<'_>,
     bmp: &cpui::Bitmap,
@@ -678,8 +678,8 @@ fn render_color_picker_panel(
         if sv_resp.hovered() {
             ui.set_cursor(CursorIcon::Crosshair);
         }
-        if sv_resp.pressed() || (sv_resp.hovered() && ui.input().down) {
-            if let Some((px, py)) = ui.input().pointer {
+        if (sv_resp.pressed() || (sv_resp.hovered() && ui.input().down))
+            && let Some((px, py)) = ui.input().pointer {
                 let r = sv_resp.rect();
                 if r.w > 1.0 && r.h > 1.0 {
                     let ns = ((px - r.x) / r.w).clamp(0.0, 1.0);
@@ -693,7 +693,6 @@ fn render_color_picker_panel(
                     }
                 }
             }
-        }
 
         // 2. Hue rainbow slider bar (228×16).
         let hue_w = 228.0_f32;
@@ -722,8 +721,8 @@ fn render_color_picker_panel(
         if hue_resp.hovered() {
             ui.set_cursor(CursorIcon::Pointer);
         }
-        if hue_resp.pressed() || (hue_resp.hovered() && ui.input().down) {
-            if let Some((px, _)) = ui.input().pointer {
+        if (hue_resp.pressed() || (hue_resp.hovered() && ui.input().down))
+            && let Some((px, _)) = ui.input().pointer {
                 let r = hue_resp.rect();
                 if r.w > 1.0 {
                     let nh = (((px - r.x) / r.w).clamp(0.0, 1.0) * 359.9).clamp(0.0, 359.9);
@@ -735,7 +734,6 @@ fn render_color_picker_panel(
                     }
                 }
             }
-        }
 
         // 3. Footer: live color preview swatch + editable `#RRGGBB` input + close button.
         let live_rgb = picked_color.unwrap_or_else(|| hsv_to_rgb(h, sat, val));
@@ -754,15 +752,14 @@ fn render_color_picker_panel(
 
                 let prev_hex = hex_str.clone();
                 ui.text_input(&mut hex_str).w(104).placeholder("#RRGGBB");
-                if hex_str != prev_hex {
-                    if let Some(parsed) = parse_hex_color(&hex_str) {
+                if hex_str != prev_hex
+                    && let Some(parsed) = parse_hex_color(&hex_str) {
                         let (ph, ps, pv) = rgb_to_hsv(parsed);
                         h = ph;
                         sat = ps;
                         val = pv;
                         picked_color = Some(parsed);
                     }
-                }
 
                 ui.spacer();
 
@@ -1031,8 +1028,8 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
     // Elevate the native toolbar window above the fullscreen capture overlay and exclude it from
     // screen capture (`NSWindowSharingType::None` / `WDA_EXCLUDEFROMCAPTURE`) so it never appears
     // in live scroll captures.
-    if let Some(session) = app.state.active_capture.as_mut() {
-        if !session.toolbar_promoted
+    if let Some(session) = app.state.active_capture.as_mut()
+        && !session.toolbar_promoted
             && seepui_platform::promote_capture_toolbar_window(CAPTURE_TOOLBAR_TITLE)
         {
             session.toolbar_promoted = true;
@@ -1057,7 +1054,6 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                 owner_title.as_deref(),
             );
         }
-    }
 
     // Keep macOS toolbar window level in sync with IME state (level 19 when typing text/watermark).
     app.sync_capture_ime_window_level();
@@ -1073,8 +1069,8 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
     // pointer movement exceeds 4px, so simple clicks never move or flash the toolbar.
     let mut is_actively_moving_toolbar = false;
     if native_drag {
-        if let Some(session) = app.state.active_capture.as_mut() {
-            if let Some(mut drag) = session.toolbar_drag {
+        if let Some(session) = app.state.active_capture.as_mut()
+            && let Some(mut drag) = session.toolbar_drag {
                 let still_down =
                     !ui.input().released && seepui_platform::primary_mouse_button_down();
                 if !still_down {
@@ -1124,7 +1120,6 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                     ui.request_repaint_after(Duration::from_millis(8));
                 }
             }
-        }
     } else if let Some(session) = app.state.active_capture.as_mut() {
         session.toolbar_drag = None;
     }
@@ -1423,7 +1418,7 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                 bmp: icon_ocr.clone(),
                 tip: with_shortcut_tip(&t!("action-ocr").to_string(), &tool_hk.ocr),
                 selected: false,
-                // Builds without OCR (non-macOS `without_ocr_engine`) keep the button visible but inert.
+                // Builds without OCR (non-macOS `--no-default-features`) keep the button visible but inert.
                 disabled: !seepui_ocr::OCR_AVAILABLE,
                 primary: ocr_mode,
             },
@@ -1797,11 +1792,10 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
             let mut prev_group: Option<u8> = None;
             for spec in &toolbar_specs {
                 let group = spec.item.group();
-                if let Some(prev) = prev_group {
-                    if prev != group {
+                if let Some(prev) = prev_group
+                    && prev != group {
                         ui.vertical_separator();
                     }
-                }
                 prev_group = Some(group);
 
                 let resp = toolbar_icon_button(
@@ -1961,10 +1955,8 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                         cur_x as f32 + TOOLTIP_PAD_X,
                         cur_y as f32 + TOOLTIP_PAD_TOP + prev_extra_top,
                     )
-                } else if let Some(origin) = session.toolbar_main_origin_tl {
-                    origin
                 } else {
-                    (0.0, 0.0)
+                    session.toolbar_main_origin_tl.unwrap_or((0.0, 0.0))
                 };
                 let win_x = (main_x - TOOLTIP_PAD_X).round();
                 let win_y = (main_y - new_extra_top - TOOLTIP_PAD_TOP).round();
@@ -2002,8 +1994,8 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
             .active_capture
             .as_ref()
             .is_some_and(|s| s.toolbar_drag.is_some());
-        if !already_armed {
-            if let (Some((mx0, my0)), Some((wx0, wy0))) = (
+        if !already_armed
+            && let (Some((mx0, my0)), Some((wx0, wy0))) = (
                 seepui_platform::current_mouse_location_screen(),
                 seepui_platform::get_window_origin_screen(CAPTURE_TOOLBAR_TITLE),
             ) {
@@ -2020,7 +2012,6 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                 }
                 ui.request_repaint_after(Duration::from_millis(8));
             }
-        }
     }
 
     // Apply style changes to both active tool defaults and live text draft / selected annotation / watermark.
@@ -2132,8 +2123,8 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
             session
                 .document
                 .update_active_style(|s| s.mosaic_block_size = b);
-            if let Some(sel_id) = editing_selected_id {
-                if session
+            if let Some(sel_id) = editing_selected_id
+                && session
                     .document
                     .update_annotation(sel_id, |a| match &mut a.shape {
                         AnnotationShape::Mosaic { block_size, .. }
@@ -2145,7 +2136,6 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                 {
                     session.refresh_mosaic_layer();
                 }
-            }
         }
         if let Some(f) = updated_font {
             let display_scale = session.display_scale_factor();
@@ -2157,15 +2147,14 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                 draft.font_size = img_font_size;
                 session.bump_revision();
                 refocus_overlay = true;
-            } else if let Some(sel_id) = editing_selected_id {
-                if session.document.update_annotation(sel_id, |a| {
+            } else if let Some(sel_id) = editing_selected_id
+                && session.document.update_annotation(sel_id, |a| {
                     if let AnnotationShape::Text { font_size, .. } = &mut a.shape {
                         *font_size = img_font_size;
                     }
                 }) {
                     session.bump_revision();
                 }
-            }
         }
         if watermark_dirty {
             sync_active_watermarks(session, editing_selected_id);
@@ -2254,8 +2243,8 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
         }
         app.run_ocr_on_active_capture();
     }
-    if actions.ocr_copy_all {
-        if let Some(full_text) = app
+    if actions.ocr_copy_all
+        && let Some(full_text) = app
             .state
             .active_capture
             .as_ref()
@@ -2270,9 +2259,8 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                     Some((t!("ocr-copied").to_string(), std::time::Instant::now()));
             }
         }
-    }
-    if actions.ocr_copy_selected {
-        if let Some(sel_text) = app
+    if actions.ocr_copy_selected
+        && let Some(sel_text) = app
             .state
             .active_capture
             .as_ref()
@@ -2290,12 +2278,10 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                     Some((t!("ocr-copied").to_string(), std::time::Instant::now()));
             }
         }
-    }
-    if actions.ocr_toggle_panel {
-        if let Some(session) = app.state.active_capture.as_mut() {
+    if actions.ocr_toggle_panel
+        && let Some(session) = app.state.active_capture.as_mut() {
             session.ocr_panel_visible = !session.ocr_panel_visible;
         }
-    }
     if actions.ocr_exit {
         app.exit_ocr_mode();
     }

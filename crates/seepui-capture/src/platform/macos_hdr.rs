@@ -66,9 +66,9 @@ pub fn try_capture_monitor_hdr(monitor_id: u32) -> Result<Option<RgbaImage>> {
 fn try_capture_monitor_hdr_inner(monitor_id: u32) -> Result<Option<RgbaImage>> {
     // Ultra-fast AppKit EDR pre-check when called on the main thread: skip ScreenCaptureKit on
     // SDR-only displays (avoiding ~150ms of IPC/compositor latency). Off the main thread, callers
-    // such as `prepare_capture_session` should pre-check `monitor_supports_hdr(monitor_id)` on the
-    // UI thread before spawning worker threads.
-    if !monitor_supports_hdr(monitor_id) {
+    // such as `prepare_capture_session` must pre-check `monitor_supports_hdr(monitor_id)` on the
+    // UI thread before spawning worker threads and passing `hdr = true`.
+    if monitor_supports_hdr_on_main_thread(monitor_id) == Some(false) {
         return Ok(None);
     }
 
@@ -115,12 +115,11 @@ fn try_capture_monitor_hdr_inner(monitor_id: u32) -> Result<Option<RgbaImage>> {
                 let _ = sc_tx.send(Err(err.localizedDescription().to_string()));
                 return;
             }
-            if let Some(nn) = NonNull::new(content_ptr) {
-                if let Some(retained) = unsafe { Retained::retain(nn.as_ptr()) } {
+            if let Some(nn) = NonNull::new(content_ptr)
+                && let Some(retained) = unsafe { Retained::retain(nn.as_ptr()) } {
                     let _ = sc_tx.send(Ok(SendShareableContent(retained)));
                     return;
                 }
-            }
             let _ = sc_tx.send(Err("empty SCShareableContent".into()));
         },
     );
@@ -164,11 +163,10 @@ fn try_capture_monitor_hdr_inner(monitor_id: u32) -> Result<Option<RgbaImage>> {
     let mut excluded_vec: Vec<Retained<SCWindow>> = Vec::new();
     for i in 0..all_windows.count() {
         let win = all_windows.objectAtIndex(i);
-        if let Some(app) = unsafe { win.owningApplication() } {
-            if unsafe { app.processID() } == my_pid {
+        if let Some(app) = unsafe { win.owningApplication() }
+            && unsafe { app.processID() } == my_pid {
                 excluded_vec.push(win);
             }
-        }
     }
     let excluded_refs: Vec<&SCWindow> = excluded_vec.iter().map(|w| &**w).collect();
     let excluded_array = NSArray::from_slice(&excluded_refs);
@@ -278,7 +276,7 @@ fn try_capture_monitor_hdr_inner(monitor_id: u32) -> Result<Option<RgbaImage>> {
     // Check if the frame actually contains any super-white HDR luminance (> 1.02) or if the display
     // simply had EDR enabled without HDR pixels on screen.
     let mut peak = 0.0_f32;
-    for chunk in linear_rgba.chunks_exact(4) {
+    for chunk in linear_rgba.as_chunks::<4>().0 {
         peak = peak.max(chunk[0]).max(chunk[1]).max(chunk[2]);
     }
     if peak <= 1.02 {
@@ -321,6 +319,24 @@ fn edr_capability_is_hdr(max_edr: f64, max_reference_edr: f64) -> bool {
     max_reference_edr > 0.0 || max_edr > 1.01
 }
 
+/// Inspects `NSScreen` on the macOS main thread, returning `None` if invoked off the main thread.
+fn monitor_supports_hdr_on_main_thread(monitor_id: u32) -> Option<bool> {
+    let mtm = MainThreadMarker::new()?;
+    Some(autoreleasepool(|_| {
+        let screens = NSScreen::screens(mtm);
+        for i in 0..screens.count() {
+            let screen = screens.objectAtIndex(i);
+            if screen_display_id(&screen) == Some(monitor_id) {
+                return edr_capability_is_hdr(
+                    screen.maximumExtendedDynamicRangeColorComponentValue(),
+                    screen.maximumReferenceExtendedDynamicRangeColorComponentValue(),
+                );
+            }
+        }
+        false
+    }))
+}
+
 /// Returns `true` when `monitor_id` can actually render extended-range content, i.e. it is an
 /// XDR/reference panel (`maximumReferenceExtendedDynamicRangeColorComponentValue > 0.0`) or its EDR
 /// headroom is already active (`maximumExtendedDynamicRangeColorComponentValue > 1.01`).
@@ -330,25 +346,10 @@ fn edr_capability_is_hdr(max_edr: f64, max_reference_edr: f64) -> bool {
 /// reference EDR), which would route every screenshot through ScreenCaptureKit HDR capture and force
 /// the window compositor into global EDR mode (visible brightness/contrast shifts plus dim exports).
 ///
-/// Inspects `NSScreen` directly when called on the macOS main thread. Off the main thread, returns
-/// `true` conservatively so background callers can still probe ScreenCaptureKit.
+/// Must be called on the macOS main thread; returns `false` conservatively off the main thread so
+/// SDR displays are never accidentally routed into HDR compositing.
 pub fn monitor_supports_hdr(monitor_id: u32) -> bool {
-    let Some(mtm) = MainThreadMarker::new() else {
-        return true;
-    };
-    autoreleasepool(|_| {
-        let screens = NSScreen::screens(mtm);
-        for i in 0..screens.count() {
-            let screen = screens.objectAtIndex(i);
-            if screen_display_id(&screen) == Some(monitor_id) {
-                return edr_capability_is_hdr(
-                    f64::from(screen.maximumExtendedDynamicRangeColorComponentValue()),
-                    f64::from(screen.maximumReferenceExtendedDynamicRangeColorComponentValue()),
-                );
-            }
-        }
-        false
-    })
+    monitor_supports_hdr_on_main_thread(monitor_id).unwrap_or(false)
 }
 
 /// Fast hardware-accelerated ColorSync conversion from `CGImage` directly into 8-bit sRGB RGBA.
@@ -379,7 +380,7 @@ fn cg_image_to_sdr_rgba(cg_image: &CGImage, width: u32, height: u32) -> Result<R
     );
     CGContext::draw_image(Some(&ctx), draw_rect, Some(cg_image));
     drop(ctx);
-    for px in pixels.chunks_exact_mut(4) {
+    for px in pixels.as_chunks_mut::<4>().0 {
         let a = px[3];
         if a > 0 && a < 255 {
             let af = f32::from(a) / 255.0;
@@ -416,15 +417,12 @@ fn display_pixel_scale(monitor_id: u32, logical_w: usize) -> f64 {
     }
     #[cfg(feature = "xcap-backend")]
     {
-        if let Ok(mons) = xcap::Monitor::all() {
-            if let Some(m) = mons.into_iter().find(|m| m.id().ok() == Some(monitor_id)) {
-                if let Ok(scale) = m.scale_factor() {
-                    if scale >= 1.0 {
+        if let Ok(mons) = xcap::Monitor::all()
+            && let Some(m) = mons.into_iter().find(|m| m.id().ok() == Some(monitor_id))
+                && let Ok(scale) = m.scale_factor()
+                    && scale >= 1.0 {
                         return f64::from(scale);
                     }
-                }
-            }
-        }
     }
     let _ = monitor_id;
     2.0

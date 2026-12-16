@@ -226,17 +226,15 @@ pub fn paint_custom(app: &mut SeePuiApp, tag: u32, frame: &mut Frame<'_>, rect: 
     }
 
     // 5. Secondary-editing selection outline & draggable handles for the selected annotation.
-    if session.text_draft.is_none() && !session.is_scroll_active() && !session.ocr_mode {
-        if let Some(sel_id) = session.selected_annotation {
-            if let Some(ann) = session.document.annotation(sel_id) {
+    if session.text_draft.is_none() && !session.is_scroll_active() && !session.ocr_mode
+        && let Some(sel_id) = session.selected_annotation
+            && let Some(ann) = session.document.annotation(sel_id) {
                 paint_selected_annotation_chrome(frame, ann, img_rect, scale_x, scale_y, sel_clip);
             }
-        }
-    }
 
     // 6. On-image OCR bounding boxes (neutral monochrome contrast outline matching Settings theme) & active selection highlights.
-    if session.ocr_mode {
-        if let Some(ocr) = session.ocr_result.as_ref() {
+    if session.ocr_mode
+        && let Some(ocr) = session.ocr_result.as_ref() {
             let box_tint = Color::hex(0xffffff).alpha(0.12);
             let box_outer = Color::hex(0x18181b).alpha(0.62);
             let box_inner = Color::hex(0xf4f4f5).alpha(0.82);
@@ -255,7 +253,6 @@ pub fn paint_custom(app: &mut SeePuiApp, tag: u32, frame: &mut Frame<'_>, rect: 
                 frame.stroke_rounded(r, 2.0, StrokeStyle::new(1.2), sel_border, rect);
             }
         }
-    }
 }
 
 /// Blits `img` into `img_rect`, clipped to `clip`: a 1:1 physical copy when the sizes match the
@@ -286,6 +283,7 @@ fn intersect_rect(a: Rect, b: Rect) -> Rect {
     Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
 }
 
+#[expect(clippy::too_many_arguments)]
 fn paint_arrow(
     frame: &mut Frame<'_>,
     start: Point,

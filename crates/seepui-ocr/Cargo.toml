@@ -7,21 +7,22 @@ license.workspace = true
 
 [features]
 default = ["pure-rust-ocr", "franken-ocr"]
-apple-vision = []
-pure-rust-ocr = ["dep:pure-onnx-ocr"]
-franken-ocr = []
-# Compile out the local ONNX/FrankenOCR engines (used to shrink release builds).
-# On macOS Apple Vision stays available; on other platforms OCR is unavailable.
-without_ocr_engine = []
+pure-rust-ocr = ["dep:pure-onnx-ocr", "dep:minreq"]
+franken-ocr = ["dep:minreq"]
 
 [dependencies]
 seepui-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-minreq.workspace = true
 
 pure-onnx-ocr = { workspace = true, optional = true }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+minreq = { workspace = true, features = ["https-native-tls"], optional = true }
+
+[target.'cfg(not(any(target_os = "macos", target_os = "windows")))'.dependencies]
+minreq = { workspace = true, features = ["https-rustls"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true

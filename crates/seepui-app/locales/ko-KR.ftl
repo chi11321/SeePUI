@@ -134,6 +134,7 @@ settings-hotkey-code-image = 클립보드에서 코드 이미지
 settings-ocr-backend = 인식 엔진
 settings-ocr-backend-auto = 자동
 settings-ocr-backend-apple = Apple Vision
+settings-ocr-backend-windows = Windows OCR
 settings-ocr-backend-rust = Pure-Rust 모델 (ONNX)
 settings-ocr-backend-franken = FrankenOCR (VLM)
 settings-ocr-model-dir = 모델 폴더

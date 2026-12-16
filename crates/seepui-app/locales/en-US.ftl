@@ -134,6 +134,7 @@ settings-hotkey-code-image = Code Image from Clipboard
 settings-ocr-backend = Engine
 settings-ocr-backend-auto = Auto
 settings-ocr-backend-apple = Apple Vision
+settings-ocr-backend-windows = Windows OCR
 settings-ocr-backend-rust = Pure-Rust Model (ONNX)
 settings-ocr-backend-franken = FrankenOCR (VLM)
 settings-ocr-model-dir = Model folder

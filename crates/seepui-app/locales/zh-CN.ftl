@@ -134,6 +134,7 @@ settings-hotkey-code-image = 剪贴板生成代码图片
 settings-ocr-backend = 识别引擎
 settings-ocr-backend-auto = 自动
 settings-ocr-backend-apple = AppleVision
+settings-ocr-backend-windows = Windows OCR
 settings-ocr-backend-rust = 纯Rust模型(ONNX)
 settings-ocr-backend-franken = FrankenOCR(VLM)
 settings-ocr-model-dir = 模型目录

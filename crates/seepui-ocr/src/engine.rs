@@ -14,9 +14,11 @@ pub const PURE_RUST_OCR_ENABLED: bool = cfg!(feature = "pure-rust-ocr");
 /// Whether the FrankenOCR (`focr`) engine is compiled into this build.
 pub const FRANKEN_OCR_ENABLED: bool = cfg!(feature = "franken-ocr");
 
-/// Whether this build has any OCR engine: Apple Vision on macOS, or a compiled local engine.
-pub const OCR_AVAILABLE: bool =
-    cfg!(target_os = "macos") || PURE_RUST_OCR_ENABLED || FRANKEN_OCR_ENABLED;
+/// Whether this build has any OCR engine: Apple Vision on macOS, Windows OCR on Windows,
+/// or a compiled local engine (Pure-Rust ONNX / FrankenOCR).
+pub const OCR_AVAILABLE: bool = cfg!(any(target_os = "macos", target_os = "windows"))
+    || PURE_RUST_OCR_ENABLED
+    || FRANKEN_OCR_ENABLED;
 
 #[derive(Debug, Error)]
 pub enum OcrError {
@@ -32,6 +34,8 @@ pub enum OcrError {
 pub enum OcrBackendKind {
     /// macOS native Vision framework (`VNRecognizeTextRequest`).
     AppleVision,
+    /// Windows 10/11 native WinRT OCR (`Windows.Media.Ocr`).
+    WindowsOcr,
     /// In-process pure-Rust ONNX neural OCR (`pure-onnx-ocr` over `tract` for PaddleOCR PP-OCRv5/v6).
     PureRustModel,
     /// Pure-Rust CPU VLM OCR via `franken_ocr` (`focr` + `.focrq` models such as Unlimited-OCR).
@@ -42,6 +46,7 @@ impl OcrBackendKind {
     pub fn display_name(self) -> &'static str {
         match self {
             Self::AppleVision => "Apple Vision",
+            Self::WindowsOcr => "Windows OCR",
             Self::PureRustModel => "Pure-Rust ONNX",
             Self::FrankenOcr => "FrankenOCR",
         }
@@ -53,6 +58,7 @@ impl OcrBackendKind {
 pub enum OcrBackendPreference {
     Auto,
     AppleVision,
+    WindowsOcr,
     PureRustModel,
     FrankenOcr,
 }
@@ -61,6 +67,7 @@ impl OcrBackendPreference {
     pub fn parse(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {
             "apple_vision" | "apple" => Self::AppleVision,
+            "windows_ocr" | "windows" | "winrt" => Self::WindowsOcr,
             "pure_rust" | "onnx" | "paddle" => Self::PureRustModel,
             "franken_ocr" | "franken" | "focr" => Self::FrankenOcr,
             _ => Self::Auto,
@@ -132,17 +139,24 @@ mod tests {
                 }
             );
         }
-        // Apple Vision and Auto keep their preference.
+        // Apple Vision, Windows OCR, and Auto keep their preference.
         assert_eq!(
             OcrBackendPreference::AppleVision.effective(),
             OcrBackendPreference::AppleVision
+        );
+        assert_eq!(
+            OcrBackendPreference::WindowsOcr.effective(),
+            OcrBackendPreference::WindowsOcr
         );
         assert_eq!(
             OcrBackendPreference::Auto.effective(),
             OcrBackendPreference::Auto
         );
         let any_local = PURE_RUST_OCR_ENABLED || FRANKEN_OCR_ENABLED;
-        assert_eq!(OCR_AVAILABLE, cfg!(target_os = "macos") || any_local);
+        assert_eq!(
+            OCR_AVAILABLE,
+            cfg!(any(target_os = "macos", target_os = "windows")) || any_local
+        );
     }
 
     #[test]
@@ -158,6 +172,10 @@ mod tests {
         assert_eq!(
             OcrBackendPreference::parse("apple_vision"),
             OcrBackendPreference::AppleVision
+        );
+        assert_eq!(
+            OcrBackendPreference::parse("windows_ocr"),
+            OcrBackendPreference::WindowsOcr
         );
         assert_eq!(OcrBackendPreference::parse(""), OcrBackendPreference::Auto);
     }

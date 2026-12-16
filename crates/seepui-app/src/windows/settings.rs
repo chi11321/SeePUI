@@ -888,6 +888,7 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                         .effective();
                                         let effective_backend = match effective_pref {
                                             OcrBackendPreference::AppleVision => "apple_vision",
+                                            OcrBackendPreference::WindowsOcr => "windows_ocr",
                                             OcrBackendPreference::PureRustModel => "pure_rust",
                                             OcrBackendPreference::FrankenOcr => "franken_ocr",
                                             OcrBackendPreference::Auto => "auto",
@@ -905,6 +906,11 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                         ocr_backends.push((
                                             "apple_vision".to_owned(),
                                             t!("settings-ocr-backend-apple").to_string(),
+                                        ));
+                                        #[cfg(target_os = "windows")]
+                                        ocr_backends.push((
+                                            "windows_ocr".to_owned(),
+                                            t!("settings-ocr-backend-windows").to_string(),
                                         ));
                                         if seepui_ocr::PURE_RUST_OCR_ENABLED {
                                             ocr_backends.push((
@@ -956,7 +962,10 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                             && pref == OcrBackendPreference::PureRustModel)
                                             || (seepui_ocr::FRANKEN_OCR_ENABLED
                                                 && pref == OcrBackendPreference::FrankenOcr)
-                                            || (cfg!(not(target_os = "macos"))
+                                            || (cfg!(not(any(
+                                                target_os = "macos",
+                                                target_os = "windows"
+                                            )))
                                                 && (seepui_ocr::PURE_RUST_OCR_ENABLED
                                                     || seepui_ocr::FRANKEN_OCR_ENABLED)
                                                 && pref == OcrBackendPreference::Auto);

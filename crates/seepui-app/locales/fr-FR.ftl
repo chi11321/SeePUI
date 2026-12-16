@@ -134,6 +134,7 @@ settings-hotkey-code-image = Image de code depuis le presse-papiers
 settings-ocr-backend = Moteur
 settings-ocr-backend-auto = Auto
 settings-ocr-backend-apple = Apple Vision
+settings-ocr-backend-windows = Windows OCR
 settings-ocr-backend-rust = Modèle Pure-Rust (ONNX)
 settings-ocr-backend-franken = FrankenOCR (VLM)
 settings-ocr-model-dir = Dossier des modèles

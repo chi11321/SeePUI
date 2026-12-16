@@ -2586,12 +2586,13 @@ impl SeePuiApp {
             return;
         }
 
-        let preference = OcrBackendPreference::parse(&self.state.config.ocr.backend);
-        let needs_local_model = matches!(
-            preference,
-            OcrBackendPreference::PureRustModel | OcrBackendPreference::FrankenOcr
-        ) || (cfg!(not(target_os = "macos"))
-            && preference == OcrBackendPreference::Auto);
+        let preference = OcrBackendPreference::parse(&self.state.config.ocr.backend).effective();
+        let needs_local_model = (seepui_ocr::PURE_RUST_OCR_ENABLED
+            && preference == OcrBackendPreference::PureRustModel)
+            || (seepui_ocr::FRANKEN_OCR_ENABLED && preference == OcrBackendPreference::FrankenOcr)
+            || (cfg!(not(any(target_os = "macos", target_os = "windows")))
+                && (seepui_ocr::PURE_RUST_OCR_ENABLED || seepui_ocr::FRANKEN_OCR_ENABLED)
+                && preference == OcrBackendPreference::Auto);
         if needs_local_model {
             let status = self
                 .ocr_router
@@ -2646,12 +2647,13 @@ impl SeePuiApp {
             return;
         }
 
-        let preference = OcrBackendPreference::parse(&self.state.config.ocr.backend);
-        let needs_local_download = matches!(
-            preference,
-            OcrBackendPreference::PureRustModel | OcrBackendPreference::FrankenOcr
-        ) || (cfg!(not(target_os = "macos"))
-            && preference == OcrBackendPreference::Auto);
+        let preference = OcrBackendPreference::parse(&self.state.config.ocr.backend).effective();
+        let needs_local_download = (seepui_ocr::PURE_RUST_OCR_ENABLED
+            && preference == OcrBackendPreference::PureRustModel)
+            || (seepui_ocr::FRANKEN_OCR_ENABLED && preference == OcrBackendPreference::FrankenOcr)
+            || (cfg!(not(any(target_os = "macos", target_os = "windows")))
+                && (seepui_ocr::PURE_RUST_OCR_ENABLED || seepui_ocr::FRANKEN_OCR_ENABLED)
+                && preference == OcrBackendPreference::Auto);
 
         if needs_local_download {
             let status = self

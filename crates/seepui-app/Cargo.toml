@@ -26,8 +26,8 @@ info_plist_exts = ["crates/seepui-app/Info.plist.ext"]
 [features]
 default = ["pure-rust-ocr", "franken-ocr"]
 # Local OCR engines (ONNX + FrankenOCR). Build with `--no-default-features` to drop
-# `pure-onnx-ocr` (tract) and shrink the binary: macOS keeps Apple Vision, while other
-# platforms compile OCR out cleanly.
+# `pure-onnx-ocr` (tract) and shrink the binary: macOS keeps Apple Vision, Windows keeps native
+# Windows OCR, and Linux compiles OCR out cleanly.
 pure-rust-ocr = ["seepui-ocr/pure-rust-ocr"]
 franken-ocr = ["seepui-ocr/franken-ocr"]
 

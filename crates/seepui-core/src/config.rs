@@ -339,7 +339,7 @@ impl Default for ToolHotkeyConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OcrConfig {
-    /// Preferred OCR backend (`"auto"`, `"apple_vision"`, `"pure_rust"`, `"franken_ocr"`).
+    /// Preferred OCR backend (`"auto"`, `"apple_vision"`, `"windows_ocr"`, `"pure_rust"`, `"franken_ocr"`).
     pub backend: String,
     /// Automatically run OCR silently after locking a capture selection so double-clicking text selects it directly.
     pub silent_ocr: bool,

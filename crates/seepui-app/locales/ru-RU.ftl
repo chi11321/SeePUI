@@ -134,6 +134,7 @@ settings-hotkey-code-image = Изображение кода из буфера �
 settings-ocr-backend = Движок
 settings-ocr-backend-auto = Авто
 settings-ocr-backend-apple = Apple Vision
+settings-ocr-backend-windows = Windows OCR
 settings-ocr-backend-rust = Pure-Rust модель (ONNX)
 settings-ocr-backend-franken = FrankenOCR (VLM)
 settings-ocr-model-dir = Папка моделей

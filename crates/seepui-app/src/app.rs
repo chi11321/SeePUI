@@ -3070,7 +3070,8 @@ impl App for SeePuiApp {
         // Initialize OS status bar / system tray icon (plus native macOS Apple application menu bar).
         if !self.tray_init_attempted {
             self.tray_init_attempted = true;
-            if let Some(png) = crate::icons::render_app_icon_png(256) {
+            #[cfg(target_os = "macos")]
+            if let Some(png) = crate::icons::render_app_icon_png(512) {
                 seepui_platform::set_app_icon_png(&png);
             }
             let labels = Self::build_tray_labels();

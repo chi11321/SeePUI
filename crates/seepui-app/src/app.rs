@@ -55,6 +55,34 @@ enum HistoryActionResult {
     PinReady(RgbaImage),
 }
 
+/// Request sent to the persistent background `seepui-codeimage` worker thread.
+enum CodeImageJob {
+    /// Auto-detect the language from clipboard text, and render+encode PNG immediately if detected.
+    DetectAndRender {
+        source: String,
+        opts: CodeImageOptions,
+    },
+    /// Render+encode PNG for an explicit language chosen in the language picker dialog.
+    Render {
+        source: String,
+        opts: CodeImageOptions,
+    },
+}
+
+/// Result delivered from the background `seepui-codeimage` worker thread back to the UI thread.
+enum CodeImageWorkerResult {
+    NeedsLanguagePicker {
+        source: String,
+    },
+    Rendered {
+        language: CodeLanguage,
+        width: u32,
+        height: u32,
+        png: Vec<u8>,
+    },
+    Failed(String),
+}
+
 /// What the toolbar customization tab's drag preview paints in its custom area: the icon bitmap
 /// plus the box geometry/colors the settings UI computed for the current frame.
 pub struct ToolbarDragPreviewPaint {
@@ -132,6 +160,10 @@ pub struct SeePuiApp {
     /// Channel delivering asynchronous History Copy / Pin results back to the UI thread.
     history_action_tx: Sender<HistoryActionResult>,
     history_action_rx: Receiver<HistoryActionResult>,
+    /// Persistent background worker request/result channels for clipboard code-image detection,
+    /// rendering, and PNG encoding (keeps the worker's `FontSystem` warm without blocking the UI).
+    code_image_req_tx: Option<Sender<CodeImageJob>>,
+    code_image_res_rx: Option<Receiver<CodeImageWorkerResult>>,
     /// PNG bytes loaded on a background thread for History Copy, flushed on the next UI pass.
     pending_clipboard_png: Option<Vec<u8>>,
     /// Deferred post-window-close memory trim timestamp so `release_unused_memory()` runs AFTER
@@ -197,6 +229,8 @@ impl SeePuiApp {
             history_thumb_failed: HashSet::new(),
             history_action_tx,
             history_action_rx,
+            code_image_req_tx: None,
+            code_image_res_rx: None,
             pending_clipboard_png: None,
             pending_memory_trim_at: None,
             toolbar_drag_preview: None,
@@ -2050,78 +2084,52 @@ impl SeePuiApp {
         })
     }
 
-    /// Triggers the `Code Image` action: reads clipboard text, auto-detects the language,
-    /// and either renders+copies the code image immediately (language detected) or opens the
-    /// language picker dialog.
-    fn trigger_code_image_from_clipboard(&mut self, app: &mut AppControl<'_>) -> bool {
-        if self.state.active_capture.is_some() {
-            return false;
-        }
-        let text = match self.clipboard.read_text() {
-            Ok(Some(text)) => text,
-            _ => {
-                self.state.status_message = t!("code-image-clipboard-empty").to_string();
-                self.wake_now();
-                return false;
-            }
-        };
-        match seepui_codeimage::detect(&text) {
-            Some(language) => {
-                self.render_code_image_and_copy_no_ui(&text, language);
-                false
-            }
-            None => {
-                self.state.pending_code_image = Some(PendingCodeImage::new(text));
-                seepui_platform::activate_app_for_capture();
-                if app.windows().contains(&code_image_language_window()) {
-                    app.show_window(code_image_language_window());
-                    app.focus_window(code_image_language_window());
-                } else {
-                    let mut opts = Options::new(t!("code-image-language-title").to_string())
-                        .icon(self.icons.brand(64))
-                        .size(460, 380)
-                        .resizable(false)
-                        .centered()
-                        .always_on_top(true);
-                    #[cfg(target_os = "macos")]
-                    {
-                        opts = opts.integrated_title_bar(true);
-                    }
-                    #[cfg(not(target_os = "macos"))]
-                    {
-                        opts = opts.decorations(false);
-                    }
-                    app.open_window(code_image_language_window(), opts);
-                }
-                true
-            }
-        }
-    }
-
-    /// Confirm handler for the language picker dialog: renders the code image and copies it.
-    pub fn confirm_pending_code_image(&mut self, ui: &mut Ui<'_>) {
-        let Some(pending) = self.state.pending_code_image.take() else {
-            ui.close_window();
+    /// Lazily spawns the persistent background `seepui-codeimage` worker thread so detection,
+    /// CPU rasterization, and PNG encoding never stall the UI event loop while keeping the
+    /// worker thread's `FontSystem` cache warm across repeated requests.
+    fn ensure_code_image_worker(&mut self) {
+        if self.code_image_req_tx.is_some() {
             return;
-        };
-        ui.close_window();
-        self.render_code_image_and_copy(ui, &pending.source, pending.language);
+        }
+        let (req_tx, req_rx) = channel::<CodeImageJob>();
+        let (res_tx, res_rx) = channel::<CodeImageWorkerResult>();
+        let waker = self.waker.clone();
+        let _ = std::thread::Builder::new()
+            .name("seepui-codeimage".into())
+            .spawn(move || {
+                while let Ok(job) = req_rx.recv() {
+                    let result = match job {
+                        CodeImageJob::DetectAndRender { source, mut opts } => {
+                            match seepui_codeimage::detect(&source) {
+                                Some(language) => {
+                                    opts.language = language;
+                                    render_code_image_job(&source, &opts)
+                                }
+                                None => CodeImageWorkerResult::NeedsLanguagePicker { source },
+                            }
+                        }
+                        CodeImageJob::Render { source, opts } => {
+                            render_code_image_job(&source, &opts)
+                        }
+                    };
+                    let should_trim = matches!(result, CodeImageWorkerResult::Rendered { .. });
+                    let _ = res_tx.send(result);
+                    if let Some(w) = waker.as_ref() {
+                        w.wake();
+                    }
+                    if should_trim {
+                        seepui_platform::release_unused_memory();
+                    }
+                }
+            });
+        self.code_image_req_tx = Some(req_tx);
+        self.code_image_res_rx = Some(res_rx);
     }
 
-    /// Cancel handler for the language picker dialog.
-    pub fn cancel_pending_code_image(&mut self, ui: &mut Ui<'_>) {
-        self.state.pending_code_image = None;
-        ui.close_window();
-    }
-
-    /// Renders `source` into a code-image PNG (long image: full height, no screen clipping).
-    fn build_code_image_png(
-        &mut self,
-        source: &str,
-        language: CodeLanguage,
-    ) -> Option<(u32, u32, Vec<u8>)> {
+    /// Builds [`CodeImageOptions`] from the current user settings.
+    fn code_image_options(&self, language: CodeLanguage) -> CodeImageOptions {
         let cfg = &self.state.config.code_image;
-        let opts = CodeImageOptions {
+        CodeImageOptions {
             language,
             line_numbers: cfg.line_numbers,
             // Long image: no width/height budget, height grows with the line count.
@@ -2131,66 +2139,78 @@ impl SeePuiApp {
             font_family: Some(cfg.font_family.clone()).filter(|s| !s.trim().is_empty()),
             overrides: code_image_palette_overrides(&cfg.colors),
             ..Default::default()
-        };
-        let image = match seepui_codeimage::render_code_image(source, &opts) {
-            Ok(img) => img,
-            Err(err) => {
-                self.state.status_message = t!("code-image-failed", error = err).to_string();
-                self.wake_now();
-                return None;
-            }
-        };
-        let (w, h) = (image.width(), image.height());
-        match image.encode_png() {
-            Ok(png) => Some((w, h, png)),
-            Err(err) => {
-                self.state.status_message =
-                    t!("code-image-failed", error = err.to_string()).to_string();
-                self.wake_now();
-                None
-            }
         }
     }
 
-    /// Renders `source` as a code image, copies the PNG to the clipboard, and records History.
-    pub fn render_code_image_and_copy(
-        &mut self,
-        ui: &mut Ui<'_>,
-        source: &str,
-        language: CodeLanguage,
-    ) {
-        let Some((w, h, png)) = self.build_code_image_png(source, language) else {
-            return;
-        };
-        self.record_history_png(w, h, &png, HistoryAction::Copy, None);
-        if self.copy_png_to_clipboard(ui, png, None) {
-            self.state.status_message = t!(
-                "status-code-image-created",
-                language = language.display_name()
-            )
-            .to_string();
-        }
-        self.wake_now();
-    }
-
-    /// Same as [`Self::render_code_image_and_copy`] without a `Ui` (hotkey/tray path):
-    /// writes the PNG directly to the clipboard when supported, otherwise queues it for the
-    /// next UI frame.
-    fn render_code_image_and_copy_no_ui(&mut self, source: &str, language: CodeLanguage) {
-        let Some((w, h, png)) = self.build_code_image_png(source, language) else {
-            return;
-        };
-        self.record_history_png(w, h, &png, HistoryAction::Copy, None);
-        if self.clipboard.copy_png_bytes(&png).is_ok() {
-            self.state.status_message = t!(
-                "status-code-image-created",
-                language = language.display_name()
-            )
-            .to_string();
+    /// Opens or focuses the manual language picker dialog for `source`.
+    fn open_code_image_language_picker(&mut self, app: &mut AppControl<'_>, source: String) {
+        self.state.pending_code_image = Some(PendingCodeImage::new(source));
+        seepui_platform::activate_app_for_capture();
+        if app.windows().contains(&code_image_language_window()) {
+            app.show_window(code_image_language_window());
+            app.focus_window(code_image_language_window());
         } else {
-            self.pending_clipboard_png = Some(png);
+            let mut opts = Options::new(t!("code-image-language-title").to_string())
+                .icon(self.icons.brand(64))
+                .size(460, 380)
+                .resizable(false)
+                .centered()
+                .always_on_top(true);
+            #[cfg(target_os = "macos")]
+            {
+                opts = opts.integrated_title_bar(true);
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                opts = opts.decorations(false);
+            }
+            app.open_window(code_image_language_window(), opts);
         }
-        self.wake_now();
+    }
+
+    /// Triggers the `Code Image` action: reads clipboard text and dispatches language detection +
+    /// rendering to the background worker thread so the UI never freezes on large snippets.
+    fn trigger_code_image_from_clipboard(&mut self) {
+        if self.state.active_capture.is_some() {
+            return;
+        }
+        let text = match self.clipboard.read_text() {
+            Ok(Some(text)) => text,
+            _ => {
+                self.state.status_message = t!("code-image-clipboard-empty").to_string();
+                self.wake_now();
+                return;
+            }
+        };
+        let opts = self.code_image_options(CodeLanguage::PlainText);
+        self.ensure_code_image_worker();
+        if let Some(tx) = self.code_image_req_tx.as_ref() {
+            let _ = tx.send(CodeImageJob::DetectAndRender { source: text, opts });
+        }
+    }
+
+    /// Confirm handler for the language picker dialog: closes the picker immediately and
+    /// dispatches code-image rendering to the background worker thread.
+    pub fn confirm_pending_code_image(&mut self, ui: &mut Ui<'_>) {
+        let Some(pending) = self.state.pending_code_image.take() else {
+            ui.close_window();
+            return;
+        };
+        ui.close_window();
+        let opts = self.code_image_options(pending.language);
+        self.ensure_code_image_worker();
+        if let Some(tx) = self.code_image_req_tx.as_ref() {
+            let _ = tx.send(CodeImageJob::Render {
+                source: pending.source,
+                opts,
+            });
+        }
+    }
+
+    /// Cancel handler for the language picker dialog.
+    pub fn cancel_pending_code_image(&mut self, ui: &mut Ui<'_>) {
+        self.state.pending_code_image = None;
+        ui.close_window();
     }
 
     /// Triggers capture from a background global hotkey or tray command.
@@ -2807,6 +2827,24 @@ impl SeePuiApp {
 }
 
 
+/// Executes code-image rendering and PNG encoding on the background worker thread.
+fn render_code_image_job(source: &str, opts: &CodeImageOptions) -> CodeImageWorkerResult {
+    let image = match seepui_codeimage::render_code_image(source, opts) {
+        Ok(img) => img,
+        Err(err) => return CodeImageWorkerResult::Failed(err),
+    };
+    let (width, height) = (image.width(), image.height());
+    match image.encode_png() {
+        Ok(png) => CodeImageWorkerResult::Rendered {
+            language: opts.language,
+            width,
+            height,
+            png,
+        },
+        Err(err) => CodeImageWorkerResult::Failed(err.to_string()),
+    }
+}
+
 /// Converts configured `#RRGGBB` strings into [`seepui_codeimage::PaletteOverrides`].
 fn code_image_palette_overrides(
     colors: &seepui_core::CodeImageColors,
@@ -3132,9 +3170,45 @@ impl App for SeePuiApp {
                     }
                 }
                 HotkeyAction::CodeImage => {
-                    if self.trigger_code_image_from_clipboard(app) {
-                        opened_foreground_window = true;
+                    self.trigger_code_image_from_clipboard();
+                }
+            }
+        }
+
+        // Drain asynchronous background code-image detection & rendering results.
+        let code_image_results: Vec<CodeImageWorkerResult> = self
+            .code_image_res_rx
+            .as_ref()
+            .map(|rx| rx.try_iter().collect())
+            .unwrap_or_default();
+        for res in code_image_results {
+            match res {
+                CodeImageWorkerResult::NeedsLanguagePicker { source } => {
+                    self.open_code_image_language_picker(app, source);
+                    opened_foreground_window = true;
+                }
+                CodeImageWorkerResult::Rendered {
+                    language,
+                    width,
+                    height,
+                    png,
+                } => {
+                    self.record_history_png(width, height, &png, HistoryAction::Copy, None);
+                    if self.clipboard.copy_png_bytes(&png).is_ok() {
+                        self.state.status_message = t!(
+                            "status-code-image-created",
+                            language = language.display_name()
+                        )
+                        .to_string();
+                    } else {
+                        self.pending_clipboard_png = Some(png);
                     }
+                    self.schedule_memory_trim();
+                    self.wake_now();
+                }
+                CodeImageWorkerResult::Failed(err) => {
+                    self.state.status_message = t!("code-image-failed", error = err).to_string();
+                    self.wake_now();
                 }
             }
         }
@@ -3733,9 +3807,7 @@ impl App for SeePuiApp {
                     }
                 }
                 TrayCommand::CodeImageFromClipboard => {
-                    if self.trigger_code_image_from_clipboard(app) {
-                        opened_foreground_window = true;
-                    }
+                    self.trigger_code_image_from_clipboard();
                 }
                 TrayCommand::Quit => {
                     app.quit();

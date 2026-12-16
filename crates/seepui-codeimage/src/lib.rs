@@ -10,7 +10,9 @@ pub mod language;
 pub mod render;
 pub mod theme;
 
-pub use highlight::{HighlightedLine, Token, TokenKind, format_source, highlight_lines};
+pub use highlight::{
+    HighlightedLine, Token, TokenKind, format_source, format_source_limited, highlight_lines,
+};
 pub use language::{Language, detect};
 pub use render::{CodeImageOptions, render_code_image};
 pub use theme::{CodeTheme, Palette, PaletteOverrides};

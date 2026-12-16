@@ -873,6 +873,7 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                         render_code_image_tab(
                                             ui,
                                             &mut app.state.config.code_image,
+                                            &app.state.config.language,
                                             muted,
                                         );
                                     }
@@ -2856,10 +2857,32 @@ fn render_toolbar_tab(ui: &mut Ui<'_>, app: &mut SeePuiApp, muted: Color) {
     });
 }
 
+/// Cached monospace font combobox options so repaints never re-clone every installed font family.
+#[derive(Default)]
+struct CachedFontOptions {
+    language: String,
+    extra_family: String,
+    options: std::sync::Arc<[(String, String)]>,
+}
+
 /// Renders the dedicated Code Image settings tab: typography, theme selection, and per-token
 /// color overrides (defaults to the GitHub Dark highlighter theme).
-fn render_code_image_tab(ui: &mut Ui<'_>, cfg: &mut seepui_core::CodeImageConfig, muted: Color) {
+fn render_code_image_tab(
+    ui: &mut Ui<'_>,
+    cfg: &mut seepui_core::CodeImageConfig,
+    language: &str,
+    muted: Color,
+) {
     use seepui_codeimage::{CodeTheme, Palette};
+
+    const THEME_OPTIONS: [(CodeTheme, &str); 3] = [
+        (CodeTheme::GithubDark, CodeTheme::GithubDark.display_name()),
+        (
+            CodeTheme::GithubLight,
+            CodeTheme::GithubLight.display_name(),
+        ),
+        (CodeTheme::OneDark, CodeTheme::OneDark.display_name()),
+    ];
 
     let to_cpui = |c: seepui_core::RgbaColor| Color {
         r: f32::from(c.r) / 255.0,
@@ -2882,17 +2905,44 @@ fn render_code_image_tab(ui: &mut Ui<'_>, cfg: &mut seepui_core::CodeImageConfig
         .bordered()
         .children(|ui| {
             // Monospaced font family picker (System mono + installed monospaced families).
-            let mono_families = seepui_codeimage::installed_monospace_families();
-            let mut font_options: Vec<(String, String)> = vec![(
-                String::new(),
-                t!("settings-code-image-font-default").to_string(),
-            )];
-            for family in mono_families {
-                font_options.push((family.clone(), family.clone()));
-            }
-            if !cfg.font_family.is_empty() && !mono_families.iter().any(|f| f == &cfg.font_family) {
-                font_options.push((cfg.font_family.clone(), cfg.font_family.clone()));
-            }
+            let font_options = ui.local_mut(
+                "code-image-font-options",
+                CachedFontOptions::default,
+                |cache| {
+                    let mono_families = seepui_codeimage::installed_monospace_families();
+                    let extra = if !cfg.font_family.is_empty()
+                        && !mono_families.iter().any(|f| f == &cfg.font_family)
+                    {
+                        cfg.font_family.as_str()
+                    } else {
+                        ""
+                    };
+                    if cache.options.is_empty()
+                        || cache.language != language
+                        || cache.extra_family != extra
+                    {
+                        let mut opts = Vec::with_capacity(
+                            1 + mono_families.len() + usize::from(!extra.is_empty()),
+                        );
+                        opts.push((
+                            String::new(),
+                            t!("settings-code-image-font-default").to_string(),
+                        ));
+                        for family in mono_families {
+                            opts.push((family.clone(), family.clone()));
+                        }
+                        if !extra.is_empty() {
+                            opts.push((extra.to_owned(), extra.to_owned()));
+                        }
+                        cache.language.clear();
+                        cache.language.push_str(language);
+                        cache.extra_family.clear();
+                        cache.extra_family.push_str(extra);
+                        cache.options = opts.into();
+                    }
+                    std::sync::Arc::clone(&cache.options)
+                },
+            );
             ui.container(Style::row().w_fill().items_center().gap(12))
                 .children(|ui| {
                     ui.text(t!("settings-code-image-font"));
@@ -2917,18 +2967,16 @@ fn render_code_image_tab(ui: &mut Ui<'_>, cfg: &mut seepui_core::CodeImageConfig
         .bg_surface()
         .bordered()
         .children(|ui| {
-            let theme_options: Vec<(String, String)> = CodeTheme::ALL
-                .iter()
-                .map(|t| (t.id().to_string(), t.display_name().to_string()))
-                .collect();
-            let mut theme_id = CodeTheme::parse(&cfg.theme).id().to_string();
+            let mut selected_theme = CodeTheme::parse(&cfg.theme);
             ui.container(Style::row().w_fill().items_center().gap(12))
                 .children(|ui| {
                     ui.text(t!("settings-code-image-theme"));
                     ui.spacer();
-                    ui.select(&mut theme_id, &theme_options);
+                    ui.select(&mut selected_theme, &THEME_OPTIONS);
                 });
-            cfg.theme = theme_id;
+            if cfg.theme != selected_theme.id() {
+                cfg.theme = selected_theme.id().to_owned();
+            }
         });
 
     render_section_header(ui, t!("settings-code-image-colors-section"));

@@ -61,17 +61,50 @@ pub fn code_image_language_window() -> Window {
 pub struct PendingCodeImage {
     /// Raw clipboard text captured when the hotkey fired.
     pub source: String,
+    /// Pre-formatted, bounded preview lines displayed in the picker dialog (computed once so
+    /// repaints never re-format huge clipboard buffers).
+    pub preview_lines: Vec<String>,
     /// Language currently highlighted in the picker.
     pub language: seepui_codeimage::Language,
 }
 
 impl PendingCodeImage {
     pub fn new(source: String) -> Self {
+        let preview_lines = build_code_image_preview_lines(&source);
         Self {
             source,
+            preview_lines,
             language: seepui_codeimage::Language::Rust,
         }
     }
+}
+
+fn build_code_image_preview_lines(source: &str) -> Vec<String> {
+    const MAX_PREVIEW_LINES: usize = 40;
+    const MAX_PREVIEW_CHARS: usize = 2400;
+    let lines = seepui_codeimage::format_source_limited(source, MAX_PREVIEW_LINES);
+    let mut out = Vec::with_capacity(lines.len());
+    let mut remaining = MAX_PREVIEW_CHARS;
+    for line in lines {
+        let char_count = line.chars().count();
+        if char_count <= remaining {
+            remaining -= char_count;
+            out.push(line);
+            if remaining == 0 {
+                out.push("…".to_string());
+                break;
+            }
+            remaining = remaining.saturating_sub(1); // account for newline
+        } else {
+            let truncated: String = line.chars().take(remaining).collect();
+            if !truncated.is_empty() {
+                out.push(truncated);
+            }
+            out.push("…".to_string());
+            break;
+        }
+    }
+    out
 }
 
 /// Progress of the manual "Check for updates" action shown in Settings → General.

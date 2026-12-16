@@ -3,20 +3,15 @@
 use seepui_core::RgbaColor;
 
 /// Built-in code image color themes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CodeTheme {
     /// GitHub Dark (default).
+    #[default]
     GithubDark,
     /// GitHub Light.
     GithubLight,
     /// One Dark.
     OneDark,
-}
-
-impl Default for CodeTheme {
-    fn default() -> Self {
-        Self::GithubDark
-    }
 }
 
 impl CodeTheme {
@@ -205,11 +200,14 @@ impl Palette {
     /// Parses `#RGB`, `#RRGGBB` or bare `RRGGBB` into an opaque [`RgbaColor`].
     pub fn parse_hex(raw: &str) -> Option<RgbaColor> {
         let s = raw.trim().trim_start_matches('#');
+        if !s.is_ascii() {
+            return None;
+        }
         match s.len() {
             3 => {
-                let r = u8::from_str_radix(&s[0..1].repeat(2), 16).ok()?;
-                let g = u8::from_str_radix(&s[1..2].repeat(2), 16).ok()?;
-                let b = u8::from_str_radix(&s[2..3].repeat(2), 16).ok()?;
+                let r = u8::from_str_radix(&s[0..1], 16).ok()? * 17;
+                let g = u8::from_str_radix(&s[1..2], 16).ok()? * 17;
+                let b = u8::from_str_radix(&s[2..3], 16).ok()? * 17;
                 Some(RgbaColor::rgb(r, g, b))
             }
             6 => {
@@ -250,6 +248,7 @@ mod tests {
             Some(RgbaColor::rgb(0xaa, 0xbb, 0xcc))
         );
         assert_eq!(Palette::parse_hex("nope"), None);
+        assert_eq!(Palette::parse_hex("你好"), None);
 
         let base = Palette::for_theme(CodeTheme::GithubDark);
         let overrides = PaletteOverrides {

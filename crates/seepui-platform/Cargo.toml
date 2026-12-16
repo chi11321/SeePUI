@@ -16,6 +16,8 @@ thiserror.workspace = true
 tray-icon.workspace = true
 
 arboard = { workspace = true, optional = true }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
 global-hotkey = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]

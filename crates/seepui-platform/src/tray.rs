@@ -147,16 +147,13 @@ impl DesktopTrayService {
 
         HANDLER_INSTALLED.get_or_init(|| {
             MenuEvent::set_event_handler(Some(|event: MenuEvent| {
-                if let Some(cmd) = command_for_menu_id(event.id()) {
-                    if let Some(slot) = MENU_DISPATCH.get() {
-                        if let Ok(guard) = slot.lock() {
-                            if let Some(state) = guard.as_ref() {
+                if let Some(cmd) = command_for_menu_id(event.id())
+                    && let Some(slot) = MENU_DISPATCH.get()
+                        && let Ok(guard) = slot.lock()
+                            && let Some(state) = guard.as_ref() {
                                 let _ = state.tx.send(cmd);
                                 (state.on_command)();
                             }
-                        }
-                    }
-                }
             }));
         });
 

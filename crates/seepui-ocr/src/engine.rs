@@ -9,16 +9,10 @@ use crate::model::OcrResult;
 pub type Result<T> = std::result::Result<T, OcrError>;
 
 /// Whether the Pure-Rust ONNX OCR engine is compiled into this build.
-pub const PURE_RUST_OCR_ENABLED: bool = cfg!(all(
-    feature = "pure-rust-ocr",
-    not(feature = "without_ocr_engine")
-));
+pub const PURE_RUST_OCR_ENABLED: bool = cfg!(feature = "pure-rust-ocr");
 
 /// Whether the FrankenOCR (`focr`) engine is compiled into this build.
-pub const FRANKEN_OCR_ENABLED: bool = cfg!(all(
-    feature = "franken-ocr",
-    not(feature = "without_ocr_engine")
-));
+pub const FRANKEN_OCR_ENABLED: bool = cfg!(feature = "franken-ocr");
 
 /// Whether this build has any OCR engine: Apple Vision on macOS, or a compiled local engine.
 pub const OCR_AVAILABLE: bool =
@@ -122,15 +116,21 @@ mod tests {
 
     #[test]
     fn effective_preference_matches_compiled_engines() {
-        match OcrBackendPreference::PureRustModel.effective() {
-            OcrBackendPreference::PureRustModel => assert!(PURE_RUST_OCR_ENABLED),
-            OcrBackendPreference::Auto => assert!(!PURE_RUST_OCR_ENABLED),
-            other => panic!("unexpected fallback: {other:?}"),
-        }
-        match OcrBackendPreference::FrankenOcr.effective() {
-            OcrBackendPreference::FrankenOcr => assert!(FRANKEN_OCR_ENABLED),
-            OcrBackendPreference::Auto => assert!(!FRANKEN_OCR_ENABLED),
-            other => panic!("unexpected fallback: {other:?}"),
+        const {
+            assert!(
+                match OcrBackendPreference::PureRustModel.effective() {
+                    OcrBackendPreference::PureRustModel => PURE_RUST_OCR_ENABLED,
+                    OcrBackendPreference::Auto => !PURE_RUST_OCR_ENABLED,
+                    _ => false,
+                }
+            );
+            assert!(
+                match OcrBackendPreference::FrankenOcr.effective() {
+                    OcrBackendPreference::FrankenOcr => FRANKEN_OCR_ENABLED,
+                    OcrBackendPreference::Auto => !FRANKEN_OCR_ENABLED,
+                    _ => false,
+                }
+            );
         }
         // Apple Vision and Auto keep their preference.
         assert_eq!(

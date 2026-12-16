@@ -125,7 +125,7 @@ pub fn hit_test_element_chain(
 pub fn default_capturer() -> Box<dyn ScreenCapturer> {
     #[cfg(target_os = "macos")]
     {
-        Box::new(macos::MacOsCapturer::default())
+        Box::new(macos::MacOsCapturer)
     }
     #[cfg(not(target_os = "macos"))]
     {

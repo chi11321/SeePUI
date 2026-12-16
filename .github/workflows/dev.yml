@@ -66,8 +66,8 @@ jobs:
       - name: Run workspace tests
         run: cargo test --locked --workspace
 
-      - name: Check without_ocr_engine build
-        run: cargo check --locked --workspace --no-default-features --features without_ocr_engine
+      - name: Check no-local-OCR build
+        run: cargo check --locked -p seepui-app --no-default-features
 
   build:
     name: Build ${{ matrix.os }}-${{ matrix.arch }}${{ matrix.label }}
@@ -135,7 +135,7 @@ jobs:
             runner: macos-15
             bundle_format: osx
             artifact_ext: dmg
-            features: "--no-default-features --features without_ocr_engine"
+            features: "--no-default-features"
             suffix: "-without-ocr"
             label: " (without OCR)"
           - os: macos
@@ -144,7 +144,7 @@ jobs:
             runner: macos-15
             bundle_format: osx
             artifact_ext: dmg
-            features: "--no-default-features --features without_ocr_engine"
+            features: "--no-default-features"
             suffix: "-without-ocr"
             label: " (without OCR)"
           - os: linux
@@ -153,7 +153,7 @@ jobs:
             runner: ubuntu-24.04
             bundle_format: appimage
             artifact_ext: AppImage
-            features: "--no-default-features --features without_ocr_engine"
+            features: "--no-default-features"
             suffix: "-without-ocr"
             label: " (without OCR)"
           - os: linux
@@ -162,7 +162,7 @@ jobs:
             runner: ubuntu-24.04-arm
             bundle_format: appimage
             artifact_ext: AppImage
-            features: "--no-default-features --features without_ocr_engine"
+            features: "--no-default-features"
             suffix: "-without-ocr"
             label: " (without OCR)"
           - os: windows
@@ -170,7 +170,7 @@ jobs:
             target: x86_64-pc-windows-msvc
             runner: windows-2022
             artifact_ext: zip
-            features: "--no-default-features --features without_ocr_engine"
+            features: "--no-default-features"
             suffix: "-without-ocr"
             label: " (without OCR)"
           - os: windows
@@ -178,7 +178,7 @@ jobs:
             target: aarch64-pc-windows-msvc
             runner: windows-2022
             artifact_ext: zip
-            features: "--no-default-features --features without_ocr_engine"
+            features: "--no-default-features"
             suffix: "-without-ocr"
             label: " (without OCR)"
     steps:

@@ -84,9 +84,9 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
 
     // Deferred native drag: moves starting strictly on the frame AFTER mouse-down (macOS, Win, X11).
     let mut is_actively_moving = false;
-    if native_drag {
-        if let Some(pin) = app.state.pins.get_mut(&pin_id) {
-            if let Some(mut drag) = pin.drag {
+    if native_drag
+        && let Some(pin) = app.state.pins.get_mut(&pin_id)
+            && let Some(mut drag) = pin.drag {
                 let still_down =
                     !ui.input().released && seepui_platform::primary_mouse_button_down();
                 if !still_down {
@@ -114,8 +114,6 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
                     ui.request_repaint_after(Duration::from_millis(8));
                 }
             }
-        }
-    }
 
     // Scroll wheel: Alt+scroll adjusts opacity; normal scroll zooms (or scrolls tall stitched pins).
     let scroll_y = ui.input().scroll;
@@ -218,13 +216,11 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
     }
 
     // Right-click opens/moves context menu; left-click outside closes menu.
-    if ui.input().secondary {
-        if let Some((px, py)) = ui.input().pointer {
-            if let Some(pin) = app.state.pins.get_mut(&pin_id) {
+    if ui.input().secondary
+        && let Some((px, py)) = ui.input().pointer
+            && let Some(pin) = app.state.pins.get_mut(&pin_id) {
                 pin.context_menu_pos = Some((px, py));
             }
-        }
-    }
 
     let theme = ui.theme();
     let theme_surface = theme.surface;
@@ -280,8 +276,8 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
     }
 
     // Double-click closes the pinned screenshot (matching `snapit`).
-    if image_pressed && context_menu_pos.is_none() {
-        if let Some(pin) = app.state.pins.get_mut(&pin_id) {
+    if image_pressed && context_menu_pos.is_none()
+        && let Some(pin) = app.state.pins.get_mut(&pin_id) {
             let now = Instant::now();
             if pin
                 .last_click
@@ -293,7 +289,6 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
                 pin.last_click = Some(now);
             }
         }
-    }
 
     // Arm deferred next-frame native drag on mouse-down (macOS, Windows, Linux X11).
     if native_drag && arm_drag && !is_actively_moving && !should_close && !ui.input().released {
@@ -302,8 +297,8 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
             .pins
             .get(&pin_id)
             .is_some_and(|p| p.drag.is_some());
-        if !already_armed {
-            if let (Some((mx0, my0)), Some((wx0, wy0))) = (
+        if !already_armed
+            && let (Some((mx0, my0)), Some((wx0, wy0))) = (
                 seepui_platform::current_mouse_location_screen(),
                 seepui_platform::get_window_origin_screen(&title),
             ) {
@@ -320,7 +315,6 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
                 }
                 ui.request_repaint_after(Duration::from_millis(8));
             }
-        }
     }
 
     // Transient HUD badge (zoom %, opacity %, or "已复制").
@@ -438,25 +432,23 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
                 && y >= menu_rect.y
                 && y <= menu_rect.y + menu_rect.h
         });
-        if close_menu || (ui.input().pressed && !pointer_in_menu) {
-            if let Some(pin) = app.state.pins.get_mut(&pin_id) {
+        if (close_menu || (ui.input().pressed && !pointer_in_menu))
+            && let Some(pin) = app.state.pins.get_mut(&pin_id) {
                 pin.context_menu_pos = None;
             }
-        }
     }
 
-    if let Some(alpha) = new_opacity_preset {
-        if let Some(pin) = app.state.pins.get_mut(&pin_id) {
+    if let Some(alpha) = new_opacity_preset
+        && let Some(pin) = app.state.pins.get_mut(&pin_id) {
             pin.opacity = alpha;
             pin.hud_notice = Some((
                 format!("{}%", (alpha * 100.0).round() as u32),
                 Instant::now(),
             ));
         }
-    }
 
-    if reset_zoom {
-        if let Some(pin) = app.state.pins.get_mut(&pin_id) {
+    if reset_zoom
+        && let Some(pin) = app.state.pins.get_mut(&pin_id) {
             pin.zoom = 1.0;
             let (new_w, new_h) = (
                 pin.base_logical_size.0.round(),
@@ -475,7 +467,6 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
                 );
             }
         }
-    }
 
     if should_copy {
         let bmp = app
@@ -483,15 +474,14 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
             .pins
             .get(&pin_id)
             .and_then(|p| p.bitmap.clone());
-        if let Some(bmp) = bmp {
-            if app.copy_bitmap_to_clipboard(ui, &bmp) {
+        if let Some(bmp) = bmp
+            && app.copy_bitmap_to_clipboard(ui, &bmp) {
                 if let Some(pin) = app.state.pins.get_mut(&pin_id) {
                     pin.hud_notice = Some((t!("pin-copied").to_string(), Instant::now()));
                 }
                 app.state.status_message = t!("status-copied-image").to_string();
                 app.schedule_memory_trim();
             }
-        }
     }
 
     if should_close {

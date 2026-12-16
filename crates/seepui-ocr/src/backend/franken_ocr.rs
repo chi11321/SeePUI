@@ -131,15 +131,13 @@ impl OcrEngine for FrankenOcr {
                 )));
             }
         };
-        if let Some(handle) = stdin_writer {
-            if let Ok(Err(e)) = handle.join() {
-                if output.status.success() {
+        if let Some(handle) = stdin_writer
+            && let Ok(Err(e)) = handle.join()
+                && output.status.success() {
                     return Err(OcrError::InferenceFailed(format!(
                         "failed to stream image to focr: {e}"
                     )));
                 }
-            }
-        }
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);

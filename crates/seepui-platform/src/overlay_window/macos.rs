@@ -234,13 +234,12 @@ pub fn set_capture_ime_window_level(
             updated = true;
         }
     }
-    if let Some(tb) = toolbar_title {
-        if let Some(win) = find_window_by_title(mtm, tb) {
+    if let Some(tb) = toolbar_title
+        && let Some(win) = find_window_by_title(mtm, tb) {
             win.setLevel(toolbar_level);
             win.orderFront(None);
             updated = true;
         }
-    }
     updated
 }
 

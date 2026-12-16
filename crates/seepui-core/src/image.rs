@@ -169,11 +169,10 @@ impl RgbaImage {
             out.extend_from_slice(&self.pixels[start..start + row_bytes]);
         }
         let mut cropped = Self::from_raw(w, h, out)?;
-        if let Some(hdr) = self.hdr.as_deref() {
-            if let Ok(cropped_hdr) = hdr.crop_px(x0, y0, w, h) {
+        if let Some(hdr) = self.hdr.as_deref()
+            && let Ok(cropped_hdr) = hdr.crop_px(x0, y0, w, h) {
                 cropped.set_hdr(Some(cropped_hdr));
             }
-        }
         Ok(cropped)
     }
 
@@ -237,7 +236,7 @@ impl RgbaImage {
     fn to_rgb8_bytes(&self) -> Vec<u8> {
         let pixel_count = (self.width as usize) * (self.height as usize);
         let mut rgb = Vec::with_capacity(pixel_count * 3);
-        for px in self.pixels.chunks_exact(4) {
+        for px in self.pixels.as_chunks::<4>().0 {
             let a = u16::from(px[3]);
             if a == 255 {
                 rgb.push(px[0]);
@@ -404,8 +403,8 @@ impl RgbaImage {
         let flush_row = |dy: usize, accum: &mut [[u64; 5]], out: &mut [u8]| {
             let row_off = dy * target_w as usize * 4;
             for (dx, slot) in accum.iter_mut().enumerate() {
-                let count = slot[4];
-                if count > 0 {
+                if let Some(count) = std::num::NonZeroU64::new(slot[4]) {
+                    let count = count.get();
                     let off = row_off + dx * 4;
                     out[off] = ((slot[0] + count / 2) / count).min(255) as u8;
                     out[off + 1] = ((slot[1] + count / 2) / count).min(255) as u8;
@@ -431,7 +430,7 @@ impl RgbaImage {
             let data = row.data();
             match color_type {
                 png::ColorType::Rgba => {
-                    for (sx, px) in data.chunks_exact(4).take(src_w as usize).enumerate() {
+                    for (sx, px) in data.as_chunks::<4>().0.iter().take(src_w as usize).enumerate() {
                         let slot = &mut accum[x_buckets[sx]];
                         slot[0] += u64::from(px[0]);
                         slot[1] += u64::from(px[1]);
@@ -441,7 +440,7 @@ impl RgbaImage {
                     }
                 }
                 png::ColorType::Rgb => {
-                    for (sx, px) in data.chunks_exact(3).take(src_w as usize).enumerate() {
+                    for (sx, px) in data.as_chunks::<3>().0.iter().take(src_w as usize).enumerate() {
                         let slot = &mut accum[x_buckets[sx]];
                         slot[0] += u64::from(px[0]);
                         slot[1] += u64::from(px[1]);
@@ -451,7 +450,7 @@ impl RgbaImage {
                     }
                 }
                 png::ColorType::GrayscaleAlpha => {
-                    for (sx, px) in data.chunks_exact(2).take(src_w as usize).enumerate() {
+                    for (sx, px) in data.as_chunks::<2>().0.iter().take(src_w as usize).enumerate() {
                         let slot = &mut accum[x_buckets[sx]];
                         let g = u64::from(px[0]);
                         slot[0] += g;

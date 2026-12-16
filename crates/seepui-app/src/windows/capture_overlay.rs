@@ -248,12 +248,11 @@ pub(crate) fn handle_capture_shortcuts(app: &mut SeePuiApp, ui: &mut Ui<'_>) -> 
     }
 
     if shortcut_ocr_select_all {
-        if let Some(session) = app.state.active_capture.as_mut() {
-            if let Some(ocr) = session.ocr_result.as_ref() {
+        if let Some(session) = app.state.active_capture.as_mut()
+            && let Some(ocr) = session.ocr_result.as_ref() {
                 session.ocr_selection.select_all(ocr);
                 session.bump_revision();
             }
-        }
         return false;
     }
     if let Some(ocr_text) = shortcut_copy_ocr_text {
@@ -268,9 +267,9 @@ pub(crate) fn handle_capture_shortcuts(app: &mut SeePuiApp, ui: &mut Ui<'_>) -> 
         app.finish_scroll_capture_and_copy(ui);
         return true;
     }
-    if shortcut_delete_selected {
-        if let Some(session) = app.state.active_capture.as_mut() {
-            if let Some(sel_id) = session.selected_annotation.take() {
+    if shortcut_delete_selected
+        && let Some(session) = app.state.active_capture.as_mut()
+            && let Some(sel_id) = session.selected_annotation.take() {
                 let was_baked = session
                     .document
                     .annotation(sel_id)
@@ -283,8 +282,6 @@ pub(crate) fn handle_capture_shortcuts(app: &mut SeePuiApp, ui: &mut Ui<'_>) -> 
                     }
                 }
             }
-        }
-    }
     if shortcut_undo {
         apply_undo(app);
     }
@@ -352,11 +349,10 @@ pub(crate) fn apply_undo(app: &mut SeePuiApp) {
                 after_selection_change(session);
                 snap_toolbar_to_selection(session);
             } else {
-                if let Some(sel_id) = session.selected_annotation {
-                    if session.document.annotation(sel_id).is_none() {
+                if let Some(sel_id) = session.selected_annotation
+                    && session.document.annotation(sel_id).is_none() {
                         session.selected_annotation = None;
                     }
-                }
                 if had_baked || has_mosaic_annotation(session) {
                     session.refresh_mosaic_layer();
                 } else {
@@ -480,9 +476,9 @@ pub(crate) fn sync_active_watermarks(
     let text_val = session.watermark_text.clone();
     let mut changed = false;
 
-    if let Some(id) = selected_id {
-        if let Some(ann) = session.document.annotation_mut(id) {
-            if let AnnotationShape::Watermark {
+    if let Some(id) = selected_id
+        && let Some(ann) = session.document.annotation_mut(id)
+            && let AnnotationShape::Watermark {
                 bounds,
                 text,
                 font_size,
@@ -513,8 +509,6 @@ pub(crate) fn sync_active_watermarks(
                 }
                 changed = true;
             }
-        }
-    }
 
     if !changed {
         let tiled_ids: Vec<AnnotationId> = session
@@ -568,14 +562,12 @@ fn sync_tiled_watermark_bounds(session: &mut CaptureSession) {
         })
         .collect();
     for id in tiled_ids {
-        if let Some(ann) = session.document.annotation_mut(id) {
-            if let AnnotationShape::Watermark { bounds, .. } = &mut ann.shape {
-                if *bounds != sel {
+        if let Some(ann) = session.document.annotation_mut(id)
+            && let AnnotationShape::Watermark { bounds, .. } = &mut ann.shape
+                && *bounds != sel {
                     *bounds = sel;
                     updated = true;
                 }
-            }
-        }
     }
     if updated {
         session.refresh_mosaic_layer();
@@ -630,8 +622,8 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
     if let Some(session) = app.state.active_capture.as_mut() {
         let make_key = session.active_monitor_id == monitor_id;
         let mut just_promoted = false;
-        if let Some(mon) = session.monitor_mut(monitor_id) {
-            if !mon.overlay_promoted {
+        if let Some(mon) = session.monitor_mut(monitor_id)
+            && !mon.overlay_promoted {
                 let b = mon.monitor_bounds;
                 let title = capture_overlay_title(monitor_id);
                 if seepui_platform::promote_capture_overlay_window(
@@ -646,7 +638,6 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
                     just_promoted = true;
                 }
             }
-        }
         if just_promoted
             && session.stage == CaptureStage::Editing
             && !session.is_scroll_active()
@@ -709,18 +700,15 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
     let pointer_secondary = ui.input().secondary;
     let shift_held = ui.input().shift;
 
-    if let Some(session) = app.state.active_capture.as_mut() {
-        if session.stage == CaptureStage::Selecting
-            && matches!(session.interaction, CanvasInteraction::Idle)
-        {
-            if global_mouse_in_this_monitor.is_some() || pointer_pressed {
-                session.active_monitor_id = monitor_id;
-            } else if seepui_platform::current_mouse_location_top_left().is_none()
-                && ui.input().pointer.is_some()
-            {
-                session.active_monitor_id = monitor_id;
-            }
-        }
+    if let Some(session) = app.state.active_capture.as_mut()
+        && session.stage == CaptureStage::Selecting
+        && matches!(session.interaction, CanvasInteraction::Idle)
+        && (global_mouse_in_this_monitor.is_some()
+            || pointer_pressed
+            || (seepui_platform::current_mouse_location_top_left().is_none()
+                && ui.input().pointer.is_some()))
+    {
+        session.active_monitor_id = monitor_id;
     }
 
     if (pointer_pressed || pointer_secondary)
@@ -844,10 +832,10 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
 
     // Pressing `Tab` during `Selecting` cycles through webpage DOM / UI element hierarchy levels
     // (innermost HTML tag -> parent container -> ... -> full window).
-    if stage == CaptureStage::Selecting && is_active_monitor && ui.take_key(Key::Tab) {
-        if let Some(session) = app.state.active_capture.as_mut() {
-            if let Some(mon) = session.monitor_mut(monitor_id) {
-                if !mon.ax_chain.is_empty() {
+    if stage == CaptureStage::Selecting && is_active_monitor && ui.take_key(Key::Tab)
+        && let Some(session) = app.state.active_capture.as_mut()
+            && let Some(mon) = session.monitor_mut(monitor_id)
+                && !mon.ax_chain.is_empty() {
                     let levels = mon.ax_chain.len() + 1;
                     mon.ax_depth = (mon.ax_depth + 1) % levels;
                     if let Some((rect, label)) = mon.ax_chain.get(mon.ax_depth) {
@@ -859,9 +847,6 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
                         mon.hover_candidate_label = hit.source_window_id.map(|_| hit.label);
                     }
                 }
-            }
-        }
-    }
 
     // Pressing `F` during `Selecting` locks the entire active monitor immediately.
     let mut entered_editing = false;
@@ -877,13 +862,12 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
                         && !sc.mods.alt
                         && matches!(sc.key, KeyCode::Char('f' | 'F'))
                 }));
-        if f_pressed {
-            if let Some(session) = app.state.active_capture.as_mut() {
+        if f_pressed
+            && let Some(session) = app.state.active_capture.as_mut() {
                 session.interaction = CanvasInteraction::Idle;
                 session.lock_to_monitor(monitor_id, CoreRect::new(0.0, 0.0, img_w, img_h));
                 entered_editing = true;
             }
-        }
     }
 
     // Ensure an auto-snapped window highlight appears immediately on frame 1 in Selecting mode.
@@ -892,10 +876,9 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
         && !entered_editing
         && img_rect.w > 1.0
         && img_rect.h > 1.0
-    {
-        if let Some(session) = app.state.active_capture.as_mut() {
-            if let Some(mon) = session.monitor_mut(monitor_id) {
-                if mon.hover_candidate.is_none() {
+        && let Some(session) = app.state.active_capture.as_mut()
+            && let Some(mon) = session.monitor_mut(monitor_id)
+                && mon.hover_candidate.is_none() {
                     let probe = if let Some((px, py)) = pointer {
                         let sx = img_rect.w / img_w;
                         let sy = img_rect.h / img_h;
@@ -910,9 +893,6 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
                     mon.hover_candidate = Some(hit.bounds);
                     mon.hover_candidate_label = hit.source_window_id.map(|_| hit.label);
                 }
-            }
-        }
-    }
 
     // Compute OCR results panel bounds upfront so clicks inside the panel never leak into canvas OcrDrag.
     let active_ocr_panel_rect = app.state.active_capture.as_ref().and_then(|s| {
@@ -1378,8 +1358,8 @@ fn render_ocr_panel(app: &mut SeePuiApp, ui: &mut Ui<'_>, panel_rect: Rect) {
                             });
                     }
                     ui.spacer();
-                    if !lines.is_empty() {
-                        if ui
+                    if !lines.is_empty()
+                        && ui
                             .button(t!("action-ocr-copy-all"))
                             .icon(&icon_copy_primary)
                             .small()
@@ -1388,7 +1368,6 @@ fn render_ocr_panel(app: &mut SeePuiApp, ui: &mut Ui<'_>, panel_rect: Rect) {
                         {
                             copy_all = true;
                         }
-                    }
                     if ui
                         .button(t!("action-close"))
                         .icon(&icon_close)
@@ -1497,8 +1476,8 @@ fn render_ocr_panel(app: &mut SeePuiApp, ui: &mut Ui<'_>, panel_rect: Rect) {
                 session.ocr_copied_notice = Some((t!("ocr-copied").to_string(), Instant::now()));
             }
         }
-    } else if let Some(idx) = clicked_line {
-        if let Some(line_str) = lines.get(idx) {
+    } else if let Some(idx) = clicked_line
+        && let Some(line_str) = lines.get(idx) {
             ui.copy_text(line_str);
             app.state.status_message = t!("status-copied-text").to_string();
             if let Some(session) = app.state.active_capture.as_mut() {
@@ -1509,7 +1488,6 @@ fn render_ocr_panel(app: &mut SeePuiApp, ui: &mut Ui<'_>, panel_rect: Rect) {
                 session.bump_revision();
             }
         }
-    }
     if hide_panel {
         app.exit_ocr_mode();
     }
@@ -2089,8 +2067,8 @@ fn handle_canvas_pointer(
             };
 
             // Update hover cursor when idle.
-            if matches!(session.interaction, CanvasInteraction::Idle) {
-                if let Some((px, py)) = pointer {
+            if matches!(session.interaction, CanvasInteraction::Idle)
+                && let Some((px, py)) = pointer {
                     let pt_img = to_img((px, py));
                     let hover_inside = inside_selection(pt_img);
                     if session.ocr_mode {
@@ -2103,19 +2081,17 @@ fn handle_canvas_pointer(
                     .filter(|_| hover_inside)
                     {
                         ui.set_cursor(cursor_for_annotation_handle(handle));
-                    } else if hover_inside
+                    } else if (hover_inside
                         && !is_freehand_tool
                         && session
                             .document
                             .hit_test_annotation(pt_img, hit_tol_img)
-                            .is_some()
-                    {
-                        ui.set_cursor(CursorIcon::Move);
-                    } else if is_freehand_tool
-                        && session
-                            .selected_annotation
-                            .and_then(|id| session.document.annotation(id))
-                            .is_some_and(|a| a.hit_test(pt_img, hit_tol_img))
+                            .is_some())
+                        || (is_freehand_tool
+                            && session
+                                .selected_annotation
+                                .and_then(|id| session.document.annotation(id))
+                                .is_some_and(|a| a.hit_test(pt_img, hit_tol_img)))
                     {
                         ui.set_cursor(CursorIcon::Move);
                     } else if active_tool == ToolKind::Select {
@@ -2139,7 +2115,6 @@ fn handle_canvas_pointer(
                         ui.set_cursor(CursorIcon::Crosshair);
                     }
                 }
-            }
 
             let Some(ptr) = pointer else {
                 return CanvasAction::None;
@@ -2194,9 +2169,9 @@ fn handle_canvas_pointer(
                 let pressed_inside = inside_selection(pt_img);
 
                 // A. Check control handles of the currently selected annotation first (works in any tool!).
-                if let Some(sel_id) = session.selected_annotation.filter(|_| pressed_inside) {
-                    if let Some(ann) = session.document.annotation(sel_id).cloned() {
-                        if let Some(handle) = hit_test_annotation_handle(
+                if let Some(sel_id) = session.selected_annotation.filter(|_| pressed_inside)
+                    && let Some(ann) = session.document.annotation(sel_id).cloned()
+                        && let Some(handle) = hit_test_annotation_handle(
                             &ann, img_rect, scale_x, scale_y, ptr.0, ptr.1,
                         ) {
                             session.interaction = CanvasInteraction::ResizingAnnotation {
@@ -2207,8 +2182,6 @@ fn handle_canvas_pointer(
                             };
                             return CanvasAction::None;
                         }
-                    }
-                }
 
                 // B. Check hitting an existing annotation for secondary editing (move / restyle / re-type text).
                 let hit_ann = if pressed_inside {
@@ -2222,12 +2195,12 @@ fn handle_canvas_pointer(
                     }
                     None => false,
                 };
-                if allow_grab_hit {
-                    if let Some(hit_id) = hit_ann {
-                        if let Some(ann) = session.document.annotation(hit_id).cloned() {
+                if allow_grab_hit
+                    && let Some(hit_id) = hit_ann
+                        && let Some(ann) = session.document.annotation(hit_id).cloned() {
                             session.selected_annotation = Some(hit_id);
-                            if is_double_click {
-                                if let AnnotationShape::Text {
+                            if is_double_click
+                                && let AnnotationShape::Text {
                                     origin,
                                     content,
                                     font_size,
@@ -2248,7 +2221,6 @@ fn handle_canvas_pointer(
                                     session.bump_revision();
                                     return CanvasAction::None;
                                 }
-                            }
                             session.interaction = CanvasInteraction::MovingAnnotation {
                                 id: hit_id,
                                 start_img: pt_img,
@@ -2257,8 +2229,6 @@ fn handle_canvas_pointer(
                             session.bump_revision();
                             return CanvasAction::None;
                         }
-                    }
-                }
 
                 // C. Nothing hit on an existing annotation -> clear selection and perform tool/crop action.
                 if session.selected_annotation.take().is_some() {
@@ -2281,9 +2251,9 @@ fn handle_canvas_pointer(
                             };
                         } else if sel_img.contains(pt_img) {
                             if is_double_click {
-                                if session.ocr_result_rect == session.selection_rect {
-                                    if let Some(ocr) = session.ocr_result.as_ref() {
-                                        if let Some(line_idx) =
+                                if session.ocr_result_rect == session.selection_rect
+                                    && let Some(ocr) = session.ocr_result.as_ref()
+                                        && let Some(line_idx) =
                                             OcrSelection::hit_test_line(ocr, pt_img)
                                         {
                                             session.ocr_mode = true;
@@ -2294,8 +2264,6 @@ fn handle_canvas_pointer(
                                             session.bump_revision();
                                             return CanvasAction::None;
                                         }
-                                    }
-                                }
                                 return CanvasAction::CopyAndClose;
                             }
                             session.interaction = CanvasInteraction::MovingSelection {
@@ -2372,16 +2340,15 @@ fn handle_canvas_pointer(
                         if start_img.distance_to(pt_img) * avg_scale >= 4.0 {
                             *dragged = true;
                         }
-                        if *dragged {
-                            if let Some(ocr) = session.ocr_result.as_ref() {
+                        if *dragged
+                            && let Some(ocr) = session.ocr_result.as_ref() {
                                 session.ocr_selection.update_drag(ocr, pt_img);
                                 dirty_canvas = true;
                             }
-                        }
                     }
                     if pointer_released || !pointer_down {
-                        if !*dragged {
-                            if let Some(ocr) = session.ocr_result.as_ref() {
+                        if !*dragged
+                            && let Some(ocr) = session.ocr_result.as_ref() {
                                 if let Some(line_idx) = OcrSelection::hit_test_line(ocr, pt_img) {
                                     session.ocr_selection.select_line(ocr, line_idx);
                                 } else {
@@ -2389,7 +2356,6 @@ fn handle_canvas_pointer(
                                 }
                                 dirty_canvas = true;
                             }
-                        }
                         finish_interaction = true;
                     }
                 }
@@ -2454,12 +2420,11 @@ fn handle_canvas_pointer(
                         let dy = pt_img.y - start_img.y;
                         let mut moved = before.clone();
                         moved.translate(dx, dy);
-                        if let Some(slot) = session.document.annotation_mut(*id) {
-                            if *slot != moved {
+                        if let Some(slot) = session.document.annotation_mut(*id)
+                            && *slot != moved {
                                 *slot = moved;
                                 dirty_canvas = true;
                             }
-                        }
                     }
                     if pointer_released || !pointer_down {
                         commit_ann_edit = Some((*id, before.clone()));
@@ -2504,12 +2469,11 @@ fn handle_canvas_pointer(
                                 }
                             }
                         }
-                        if let Some(slot) = session.document.annotation_mut(*id) {
-                            if *slot != updated {
+                        if let Some(slot) = session.document.annotation_mut(*id)
+                            && *slot != updated {
                                 *slot = updated;
                                 dirty_canvas = true;
                             }
-                        }
                     }
                     if pointer_released || !pointer_down {
                         commit_ann_edit = Some((*id, before.clone()));

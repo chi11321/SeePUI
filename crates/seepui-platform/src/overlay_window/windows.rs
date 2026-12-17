@@ -21,9 +21,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GW_HWNDNEXT, GWL_EXSTYLE, GWLP_HWNDPARENT, GetCursorPos, GetTopWindow, GetWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST,
-    IsWindowVisible, LWA_ALPHA, SMTO_ABORTIFHUNG, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    EnumWindows, GW_HWNDNEXT, GWL_EXSTYLE, GWLP_HWNDPARENT, GetCursorPos, GetSystemMetrics,
+    GetTopWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, LWA_ALPHA, SM_SWAPBUTTON,
+    SMTO_ABORTIFHUNG, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow,
     SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
     ShowWindow, WDA_EXCLUDEFROMCAPTURE, WHEEL_DELTA, WM_MOUSEWHEEL, WS_EX_LAYERED,
@@ -151,6 +152,26 @@ pub fn hide_window_by_title(title: &str) -> bool {
         return false;
     };
     let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+    true
+}
+
+pub fn show_window_no_activate_by_title(title: &str) -> bool {
+    let Some(hwnd) = find_hwnd_by_title(title) else {
+        return false;
+    };
+    // `SWP_SHOWWINDOW | SWP_NOACTIVATE` shows it without stealing activation, and keeps the
+    // extended styles (`WS_EX_NOACTIVATE`, `WS_EX_TOOLWINDOW`) the promote helpers added.
+    let _ = unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+    };
     true
 }
 
@@ -369,7 +390,15 @@ pub fn current_mouse_location_top_left() -> Option<(f64, f64)> {
 }
 
 pub fn primary_mouse_button_down() -> bool {
-    unsafe { (GetAsyncKeyState(i32::from(VK_LBUTTON.0)) as u16 & 0x8000) != 0 }
+    // `GetAsyncKeyState` reads physical buttons, so with swapped buttons (left-handed setting)
+    // the primary button is the physical right one.
+    let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+    let vk = if swapped { VK_RBUTTON } else { VK_LBUTTON };
+    unsafe { (GetAsyncKeyState(i32::from(vk.0)) as u16 & 0x8000) != 0 }
+}
+
+pub fn primary_mouse_button_state() -> Option<bool> {
+    Some(primary_mouse_button_down())
 }
 
 pub fn any_mouse_button_down() -> bool {

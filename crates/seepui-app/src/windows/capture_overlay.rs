@@ -424,6 +424,23 @@ fn after_selection_change(session: &mut CaptureSession) {
     session.bump_revision();
 }
 
+/// Shows the floating toolbar again once the selection move / resize that hid it has ended,
+/// placed beside the new selection unless the user had dragged it elsewhere. Runs every frame so
+/// the toolbar also returns when the drag ends some other way than a release on the canvas.
+fn restore_toolbar_after_drag(session: &mut CaptureSession) {
+    if !session.toolbar_hidden_for_drag
+        || matches!(
+            session.interaction,
+            CanvasInteraction::MovingSelection { .. } | CanvasInteraction::ResizingSelection { .. }
+        )
+    {
+        return;
+    }
+    session.toolbar_hidden_for_drag = false;
+    snap_toolbar_to_selection(session);
+    seepui_platform::show_window_no_activate_by_title(CAPTURE_TOOLBAR_TITLE);
+}
+
 /// Ensures at least one tiled watermark annotation exists across `selection_rect` (or the full canvas).
 pub(crate) fn ensure_tiled_watermark(session: &mut CaptureSession) {
     let already_exists = session
@@ -694,9 +711,22 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
             }
         });
 
+    // While a canvas drag runs on the locked editing monitor, read the primary button from the OS.
+    // The floating toolbar is its own native window: a release over it never reaches this overlay,
+    // which would leave the drag latched to the pointer. `None` = the OS state can't be read here.
+    let canvas_drag_active = app.state.active_capture.as_ref().is_some_and(|s| {
+        s.stage == CaptureStage::Editing
+            && s.active_monitor_id == monitor_id
+            && !matches!(s.interaction, CanvasInteraction::Idle)
+    });
+    let global_primary_down = canvas_drag_active
+        .then(seepui_platform::primary_mouse_button_state)
+        .flatten();
     let pointer_pressed = ui.input().pressed;
-    let pointer_down = ui.input().down;
-    let pointer_released = ui.input().released;
+    let (pointer_down, pointer_released) = match global_primary_down {
+        Some(down) => (down, ui.input().released || !down),
+        None => (ui.input().down, ui.input().released),
+    };
     let pointer_secondary = ui.input().secondary;
     let shift_held = ui.input().shift;
 
@@ -763,12 +793,11 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
             ui.request_repaint_after(Duration::from_millis(24));
         }
         CaptureStage::Editing if is_active_monitor => {
-            if app
-                .state
-                .active_capture
-                .as_ref()
-                .is_some_and(|s| matches!(s.interaction, CanvasInteraction::Idle))
-            {
+            if global_primary_down.is_some() {
+                // Keep polling the OS button and cursor while a drag runs, since this window may
+                // get no input events while the pointer is over another window.
+                ui.request_repaint_after(Duration::from_millis(8));
+            } else if !canvas_drag_active {
                 ui.request_repaint_after(Duration::from_millis(24));
             }
         }
@@ -816,6 +845,19 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
                 (
                     (canvas_rect.x + lx).clamp(canvas_rect.x, canvas_rect.x + canvas_rect.w),
                     (canvas_rect.y + ly).clamp(canvas_rect.y, canvas_rect.y + canvas_rect.h),
+                )
+            })
+            .or(ui.input().pointer)
+    } else if global_primary_down.is_some() {
+        // Mid-drag, follow the OS cursor even over the toolbar window or past the monitor edge,
+        // clamped to the canvas, so the drag tracks and finishes where the button is released.
+        seepui_platform::current_mouse_location_top_left()
+            .map(|(gx, gy)| {
+                (
+                    (canvas_rect.x + gx as f32 - mon_bounds.x)
+                        .clamp(canvas_rect.x, canvas_rect.x + canvas_rect.w),
+                    (canvas_rect.y + gy as f32 - mon_bounds.y)
+                        .clamp(canvas_rect.y, canvas_rect.y + canvas_rect.h),
                 )
             })
             .or(ui.input().pointer)
@@ -991,6 +1033,13 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
                 }
             }
         }
+    }
+
+    if stage == CaptureStage::Editing
+        && is_active_monitor
+        && let Some(session) = app.state.active_capture.as_mut()
+    {
+        restore_toolbar_after_drag(session);
     }
 
     if entered_editing {
@@ -2547,7 +2596,17 @@ fn handle_canvas_pointer(
                 {
                     session.bump_revision();
                 }
-                snap_toolbar_to_selection(session);
+                // Hide the toolbar for the rest of the drag rather than moving it along: placed
+                // beside the dragged edge it sits in the pointer's path. It comes back on release
+                // (`restore_toolbar_after_drag`). Hiding on the first movement keeps a plain
+                // click on the selection from flashing it.
+                if !session.toolbar_hidden_for_drag
+                    && session.toolbar_promoted
+                    && !session.is_scroll_active()
+                    && seepui_platform::hide_window_by_title(CAPTURE_TOOLBAR_TITLE)
+                {
+                    session.toolbar_hidden_for_drag = true;
+                }
             }
             if selection_changed {
                 if let (Some(before), Some(after)) = (selection_drag_origin, session.selection_rect)

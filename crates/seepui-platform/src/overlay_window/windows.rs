@@ -26,7 +26,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CHILDID_SELF, EVENT_OBJECT_SHOW, GA_ROOT, GetAncestor, GetSystemMetrics, HICON, ICON_BIG,
     IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED, LoadImageW, OBJID_WINDOW, SM_CXICON, SM_CYICON,
-    SendMessageW, WINEVENT_OUTOFCONTEXT, WM_GETICON, WM_SETICON,
+    SM_SWAPBUTTON, SendMessageW, WINEVENT_OUTOFCONTEXT, WM_GETICON, WM_SETICON,
     EnumWindows, GW_HWNDNEXT, GWL_EXSTYLE, GWLP_HWNDPARENT, GetCursorPos, GetTopWindow, GetWindow,
     GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST,
     IsWindowVisible, LWA_ALPHA, SMTO_ABORTIFHUNG, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
@@ -253,6 +253,26 @@ pub fn hide_window_by_title(title: &str) -> bool {
     true
 }
 
+pub fn show_window_no_activate_by_title(title: &str) -> bool {
+    let Some(hwnd) = find_hwnd_by_title(title) else {
+        return false;
+    };
+    // `SWP_SHOWWINDOW | SWP_NOACTIVATE` shows it without stealing activation, and keeps the
+    // extended styles (`WS_EX_NOACTIVATE`, `WS_EX_TOOLWINDOW`) the promote helpers added.
+    let _ = unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+    };
+    true
+}
+
 pub fn promote_capture_overlay_window(
     title: &str,
     logical_x: f64,
@@ -468,7 +488,15 @@ pub fn current_mouse_location_top_left() -> Option<(f64, f64)> {
 }
 
 pub fn primary_mouse_button_down() -> bool {
-    unsafe { (GetAsyncKeyState(i32::from(VK_LBUTTON.0)) as u16 & 0x8000) != 0 }
+    // `GetAsyncKeyState` reads physical buttons, so with swapped buttons (left-handed setting)
+    // the primary button is the physical right one.
+    let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+    let vk = if swapped { VK_RBUTTON } else { VK_LBUTTON };
+    unsafe { (GetAsyncKeyState(i32::from(vk.0)) as u16 & 0x8000) != 0 }
+}
+
+pub fn primary_mouse_button_state() -> Option<bool> {
+    Some(primary_mouse_button_down())
 }
 
 pub fn any_mouse_button_down() -> bool {

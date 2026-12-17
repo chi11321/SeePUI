@@ -105,6 +105,9 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
         app.clear_history_thumbs();
         Vec::new()
     };
+    if app.state.settings_tab != SettingsTab::CodeImage {
+        app.release_code_image_preview();
+    }
 
     // Query OS privacy permission APIs only while viewing the Capture tab.
     let has_capture_permission = if app.state.settings_tab == SettingsTab::Capture {
@@ -867,12 +870,18 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                         render_toolbar_tab(ui, app, muted);
                                     }
                                     SettingsTab::CodeImage => {
-                                        render_code_image_tab(
+                                        let preview_box = render_code_image_tab(
                                             ui,
                                             &mut app.state.config.code_image,
+                                            &app.state.code_image_preview,
                                             &app.state.config.language,
                                             muted,
                                         );
+                                        if let Some(wait) =
+                                            app.refresh_code_image_preview(preview_box)
+                                        {
+                                            ui.request_repaint_after(wait);
+                                        }
                                     }
                                     SettingsTab::Ocr if seepui_ocr::OCR_AVAILABLE => {
                                         render_section_header(
@@ -1650,7 +1659,7 @@ fn render_custom_title_bar(app: &mut SeePuiApp, ui: &mut Ui<'_>, height: f32, fg
                 .tooltip(t!("action-close"))
                 .clicked()
             {
-                app.clear_history_thumbs();
+                app.release_settings_caches();
                 app.notify_foreground_window_closed();
                 ui.close_window();
             }
@@ -2858,23 +2867,107 @@ struct CachedFontOptions {
     options: std::sync::Arc<[(String, String)]>,
 }
 
-/// Renders the dedicated Code Image settings tab: typography, theme selection, and per-token
-/// color overrides (defaults to the GitHub Dark highlighter theme).
+/// Shows the sample code image in a box as wide as the section. The sample is rendered at the
+/// box's size, so its background fills the box and the card is the same size on every
+/// background; a transparent one shows a checkerboard behind it.
+///
+/// Returns the box's logical size as last laid out, (0, 0) before its first layout.
+fn render_code_image_preview(
+    ui: &mut Ui<'_>,
+    preview: &crate::state::CodeImagePreview,
+    transparent: bool,
+    muted: Color,
+) -> (f32, f32) {
+    const BOX_H: f32 = 192.0;
+    const BOX_RADIUS: f32 = 10.0;
+    const CELL: f32 = 8.0;
+
+    let theme = ui.theme();
+    let (base, check) = (theme.muted, theme.border.alpha(0.6));
+    let mut box_size = (0.0, 0.0);
+    ui.container(
+        Style::stack()
+            .w_fill()
+            .h(BOX_H)
+            .rounded(BOX_RADIUS)
+            .overflow_hidden()
+            .items_center()
+            .justify_center()
+            .bg(base),
+    )
+    .children(|ui| {
+        // Measures the box, and draws the checkerboard a transparent sample shows through.
+        ui.canvas(cpui::Sizing::FILL, cpui::Sizing::FILL)
+            .pointer_events_none()
+            .paint(|p| {
+                box_size = p.size();
+                if !transparent {
+                    return;
+                }
+                let (w, h) = box_size;
+                let (cols, rows) = ((w / CELL).ceil() as u32, (h / CELL).ceil() as u32);
+                for row in 0..rows {
+                    for col in 0..cols {
+                        if (row + col) % 2 == 1 {
+                            let (x, y) = (col as f32 * CELL, row as f32 * CELL);
+                            p.rect(Rect::new(x, y, CELL.min(w - x), CELL.min(h - y)), check);
+                        }
+                    }
+                }
+            });
+        match (&preview.image, &preview.error) {
+            (Some((bmp, w, h)), _) => {
+                // Rendered at 2x the box's size; until a resized box renders again, the stale
+                // image stays centered at its own size and the box clips it.
+                ui.image(bmp)
+                    .size(*w as f32 / 2.0, *h as f32 / 2.0)
+                    .alt(t!("settings-code-image-preview-alt"));
+            }
+            (None, Some(err)) => {
+                ui.container(Style::row().px(12))
+                    .text_size(12)
+                    .text_color(muted)
+                    .children(|ui| {
+                        ui.text(t!("code-image-failed", error = err.as_str()));
+                    });
+            }
+            (None, None) => {
+                ui.container(Style::row())
+                    .text_size(12)
+                    .text_color(muted)
+                    .children(|ui| {
+                        ui.text(t!("settings-code-image-preview-loading"));
+                    });
+            }
+        }
+    });
+    box_size
+}
+
+/// Renders the dedicated Code Image settings tab: a live preview with the background style
+/// and theme, typography, and per-token color overrides (defaults to Timbre Night).
+///
+/// Returns the preview box's logical size, for the next preview render.
 fn render_code_image_tab(
     ui: &mut Ui<'_>,
     cfg: &mut seepui_core::CodeImageConfig,
+    preview: &crate::state::CodeImagePreview,
     language: &str,
     muted: Color,
-) {
-    use seepui_codeimage::{CodeTheme, Palette};
+) -> (f32, f32) {
+    use seepui_codeimage::{BackgroundStyle, CodeTheme, Palette};
 
-    const THEME_OPTIONS: [(CodeTheme, &str); 3] = [
-        (CodeTheme::GithubDark, CodeTheme::GithubDark.display_name()),
-        (
-            CodeTheme::GithubLight,
-            CodeTheme::GithubLight.display_name(),
-        ),
-        (CodeTheme::OneDark, CodeTheme::OneDark.display_name()),
+    const fn theme_option(theme: CodeTheme) -> (CodeTheme, &'static str) {
+        (theme, theme.display_name())
+    }
+    const THEME_OPTIONS: [(CodeTheme, &str); 7] = [
+        theme_option(CodeTheme::ALL[0]),
+        theme_option(CodeTheme::ALL[1]),
+        theme_option(CodeTheme::ALL[2]),
+        theme_option(CodeTheme::ALL[3]),
+        theme_option(CodeTheme::ALL[4]),
+        theme_option(CodeTheme::ALL[5]),
+        theme_option(CodeTheme::ALL[6]),
     ];
 
     let to_cpui = |c: seepui_core::RgbaColor| Color {
@@ -2890,6 +2983,60 @@ fn render_code_image_tab(
             (c.b.clamp(0.0, 1.0) * 255.0).round() as u8,
         )
     };
+
+    render_section_header(ui, t!("settings-code-image-style-section"));
+
+    let mut preview_box = (0.0, 0.0);
+    ui.container(Style::column().w_fill().p(14).rounded(12).gap(12))
+        .bg_surface()
+        .bordered()
+        .children(|ui| {
+            let mut background = BackgroundStyle::parse(&cfg.background);
+            preview_box = render_code_image_preview(
+                ui,
+                preview,
+                background == BackgroundStyle::Transparent,
+                muted,
+            );
+
+            ui.container(Style::row().w_fill().items_center().gap(12))
+                .children(|ui| {
+                    ui.text(t!("settings-code-image-background"));
+                    ui.spacer();
+                    ui.segmented(&mut background)
+                        .aria_label(t!("settings-code-image-background"))
+                        .children(|group| {
+                            group.item(
+                                BackgroundStyle::Gradient,
+                                t!("settings-code-image-background-gradient"),
+                            );
+                            group.item(
+                                BackgroundStyle::Solid,
+                                t!("settings-code-image-background-solid"),
+                            );
+                            group.item(
+                                BackgroundStyle::Transparent,
+                                t!("settings-code-image-background-transparent"),
+                            );
+                        });
+                });
+            if cfg.background != background.id() {
+                cfg.background = background.id().to_owned();
+            }
+
+            ui.separator();
+
+            let mut selected_theme = CodeTheme::parse(&cfg.theme);
+            ui.container(Style::row().w_fill().items_center().gap(12))
+                .children(|ui| {
+                    ui.text(t!("settings-code-image-theme"));
+                    ui.spacer();
+                    ui.select(&mut selected_theme, &THEME_OPTIONS).w(220);
+                });
+            if cfg.theme != selected_theme.id() {
+                cfg.theme = selected_theme.id().to_owned();
+            }
+        });
 
     render_section_header(ui, t!("settings-code-image-font-section"));
 
@@ -2952,24 +3099,6 @@ fn render_code_image_tab(
                 t!("settings-code-image-line-numbers-desc"),
                 muted,
             );
-        });
-
-    render_section_header(ui, t!("settings-code-image-theme-section"));
-
-    ui.container(Style::column().w_fill().p(14).rounded(12).gap(12))
-        .bg_surface()
-        .bordered()
-        .children(|ui| {
-            let mut selected_theme = CodeTheme::parse(&cfg.theme);
-            ui.container(Style::row().w_fill().items_center().gap(12))
-                .children(|ui| {
-                    ui.text(t!("settings-code-image-theme"));
-                    ui.spacer();
-                    ui.select(&mut selected_theme, &THEME_OPTIONS);
-                });
-            if cfg.theme != selected_theme.id() {
-                cfg.theme = selected_theme.id().to_owned();
-            }
         });
 
     render_section_header(ui, t!("settings-code-image-colors-section"));
@@ -3076,4 +3205,5 @@ fn render_code_image_tab(
                 cfg.colors = seepui_core::CodeImageColors::default();
             }
         });
+    preview_box
 }

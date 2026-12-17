@@ -7,7 +7,9 @@ use std::time::Instant;
 
 use cpui::{Bitmap, Window};
 use seepui_capture::{ScrollStitcher, SmartSelector};
-use seepui_core::{AppConfig, HdrImage, HistoryStore, Point, Rect, RgbaColor, RgbaImage};
+use seepui_core::{
+    AppConfig, CodeImageConfig, HdrImage, HistoryStore, Point, Rect, RgbaColor, RgbaImage,
+};
 use seepui_editor::{Annotation, AnnotationId, EditorDocument, ToolKind};
 use seepui_ocr::{OcrBackendKind, OcrDownloadProgress, OcrDownloadTarget, OcrResult, OcrSelection};
 
@@ -703,6 +705,9 @@ pub struct CaptureSession {
     /// Set once the user drags the toolbar by hand; it then stops following the selection for
     /// the rest of this capture.
     pub toolbar_user_moved: bool,
+    /// Set while the toolbar window is hidden because the selection is being moved or resized,
+    /// so it neither sits under the pointer nor swallows the release; shown again on release.
+    pub toolbar_hidden_for_drag: bool,
     pub color_picker_open: bool,
     pub color_picker_hex: String,
     pub color_picker_hsv: (f32, f32, f32),
@@ -787,6 +792,7 @@ impl CaptureSession {
             toolbar_main_origin_tl: None,
             toolbar_extra_top: 0.0,
             toolbar_user_moved: false,
+            toolbar_hidden_for_drag: false,
             color_picker_open: false,
             color_picker_hex: "#EF4444".to_owned(),
             color_picker_hsv: (0.0, 0.72, 0.94),
@@ -906,6 +912,7 @@ impl CaptureSession {
             self.toolbar_main_origin_tl = None;
             self.toolbar_secondary_above = false;
             self.toolbar_user_moved = false;
+            self.toolbar_hidden_for_drag = false;
             self.ime_window_level_active = false;
             self.ocr_result = None;
             self.ocr_result_rect = None;
@@ -991,6 +998,7 @@ impl CaptureSession {
         self.toolbar_had_secondary = false;
         self.toolbar_main_origin_tl = None;
         self.toolbar_user_moved = false;
+        self.toolbar_hidden_for_drag = false;
         self.ime_window_level_active = false;
         self.bump_revision();
     }
@@ -1127,6 +1135,40 @@ impl PinWindowState {
     }
 }
 
+/// The sample code image the Settings tab shows, rendered on the code image worker from the
+/// current settings.
+#[derive(Default)]
+pub struct CodeImagePreview {
+    /// The latest rendered preview, with its size in pixels.
+    pub image: Option<(Bitmap, u32, u32)>,
+    /// Why the latest render failed, if it did.
+    pub error: Option<String>,
+    /// The settings and the preview box size, in whole logical pixels, the latest requested
+    /// render used.
+    pub requested: Option<(CodeImageConfig, [u32; 2])>,
+    /// Number of the latest requested render; results of older ones are dropped.
+    pub generation: u64,
+    /// When the settings first differed from `requested`. The preview re-renders once they
+    /// have stopped changing for a moment, so dragging a color picker does not queue a render
+    /// per frame.
+    pub changed_at: Option<Instant>,
+    /// Whether the render numbered `generation` has not come back yet.
+    pub in_flight: bool,
+}
+
+impl CodeImagePreview {
+    /// Drops the image and forgets what it was rendered from. The generation moves on, so a
+    /// render still in flight is dropped when it comes back instead of refilling `image`.
+    pub fn clear(&mut self) {
+        self.image = None;
+        self.error = None;
+        self.requested = None;
+        self.changed_at = None;
+        self.in_flight = false;
+        self.generation += 1;
+    }
+}
+
 /// Global state shared across all CPUI windows.
 pub struct AppState {
     pub config: AppConfig,
@@ -1139,6 +1181,7 @@ pub struct AppState {
     pub history_dir: PathBuf,
     pub history: HistoryStore,
     pub history_thumbs: HashMap<u64, Bitmap>,
+    pub code_image_preview: CodeImagePreview,
     pub ocr_download: Option<OcrDownloadState>,
     pub update_status: UpdateStatus,
     pub status_message: String,
@@ -1160,6 +1203,7 @@ impl AppState {
             history_dir,
             history,
             history_thumbs: HashMap::new(),
+            code_image_preview: CodeImagePreview::default(),
             ocr_download: None,
             update_status: UpdateStatus::Idle,
             status_message: String::new(),

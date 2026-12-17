@@ -34,15 +34,20 @@ fn connect_x11() -> Option<(RustConnection, Window)> {
     Some((conn, root))
 }
 
+/// Whether this is a Wayland session, where XWayland's root window does not see pointer state
+/// over native Wayland surfaces.
+fn is_wayland_session() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some()
+        && std::env::var("XDG_SESSION_TYPE")
+            .map(|s| s.eq_ignore_ascii_case("wayland"))
+            .unwrap_or(false)
+}
+
 pub fn supports_native_window_drag() -> bool {
     static SUPPORTED: OnceLock<bool> = OnceLock::new();
     *SUPPORTED.get_or_init(|| {
         // Pure Wayland forbids client-side window positioning; let CPUI `.drag_window()` handle it.
-        if std::env::var_os("WAYLAND_DISPLAY").is_some()
-            && std::env::var("XDG_SESSION_TYPE")
-                .map(|s| s.eq_ignore_ascii_case("wayland"))
-                .unwrap_or(false)
-        {
+        if is_wayland_session() {
             return false;
         }
         connect_x11().is_some()
@@ -182,6 +187,19 @@ pub fn hide_window_by_title(title: &str) -> bool {
         return false;
     };
     let _ = conn.unmap_window(win);
+    let _ = conn.flush();
+    true
+}
+
+pub fn show_window_no_activate_by_title(title: &str) -> bool {
+    let Some((conn, root)) = connect_x11() else {
+        return false;
+    };
+    let Some(win) = find_window_by_title(&conn, root, title) else {
+        return false;
+    };
+    let _ = conn.map_window(win);
+    let _ = conn.configure_window(win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
     let _ = conn.flush();
     true
 }
@@ -381,17 +399,23 @@ pub fn current_mouse_location_top_left() -> Option<(f64, f64)> {
     current_mouse_location_screen()
 }
 
+fn query_primary_mouse_button() -> Option<bool> {
+    let (conn, root) = connect_x11()?;
+    let reply = conn.query_pointer(root).ok()?.reply().ok()?;
+    Some(reply.mask.contains(KeyButMask::BUTTON1))
+}
+
 pub fn primary_mouse_button_down() -> bool {
-    let Some((conn, root)) = connect_x11() else {
-        return false;
-    };
-    let Ok(cookie) = conn.query_pointer(root) else {
-        return false;
-    };
-    let Ok(reply) = cookie.reply() else {
-        return false;
-    };
-    reply.mask.contains(KeyButMask::BUTTON1)
+    query_primary_mouse_button().unwrap_or(false)
+}
+
+pub fn primary_mouse_button_state() -> Option<bool> {
+    // XWayland reports no buttons while the pointer is over a native Wayland window, which would
+    // read as "released" mid-drag.
+    if is_wayland_session() {
+        return None;
+    }
+    query_primary_mouse_button()
 }
 
 pub fn any_mouse_button_down() -> bool {

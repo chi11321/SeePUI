@@ -244,19 +244,48 @@ impl AppConfig {
 
     /// Loads TOML config from `path`, automatically migrating a legacy `config.json` sibling once
     /// if `path` does not yet exist, or falling back to defaults.
+    ///
+    /// A loaded config is brought up to date with [`AppConfig::migrate`], and saved back when
+    /// that changed it.
     pub fn load_or_default(path: impl AsRef<Path>) -> Self {
         let path = path.as_ref();
-        if let Ok(cfg) = Self::load_from(path) {
+        if let Ok(mut cfg) = Self::load_from(path) {
+            if cfg.migrate() {
+                let _ = cfg.save_to(path);
+            }
             return cfg;
         }
         let legacy_json = path.with_extension("json");
         if legacy_json != path
             && let Ok(content) = std::fs::read_to_string(&legacy_json)
-                && let Ok(cfg) = serde_json::from_str::<Self>(&content) {
+                && let Ok(mut cfg) = serde_json::from_str::<Self>(&content) {
+                    cfg.migrate();
                     let _ = cfg.save_to(path);
                     return cfg;
                 }
         Self::default()
+    }
+
+    /// Brings a config written by an older SeePUI up to date, once. Returns whether anything
+    /// changed.
+    ///
+    /// Code image theme revision 1 made Timbre Night the default theme. A config still on the
+    /// old default, GitHub Dark with no color overrides, never chose its theme, so it moves to
+    /// the new default; any other choice is kept. Either way the revision is recorded, so a
+    /// later deliberate pick of GitHub Dark stays.
+    pub fn migrate(&mut self) -> bool {
+        let code_image = &mut self.code_image;
+        if code_image.theme_revision >= CODE_IMAGE_THEME_REVISION {
+            return false;
+        }
+        if code_image.theme_revision < 1
+            && code_image.theme.trim().eq_ignore_ascii_case("github-dark")
+            && code_image.colors == CodeImageColors::default()
+        {
+            code_image.theme = DEFAULT_CODE_IMAGE_THEME.into();
+        }
+        code_image.theme_revision = CODE_IMAGE_THEME_REVISION;
+        true
     }
 
     pub fn save_to(&self, path: impl AsRef<Path>) -> Result<()> {
@@ -495,27 +524,43 @@ impl ToolbarConfig {
 }
 
 
+/// The code image theme new configs start with.
+pub const DEFAULT_CODE_IMAGE_THEME: &str = "timbre-dark";
+
+/// The latest revision of the code image theme defaults; see [`AppConfig::migrate`].
+pub const CODE_IMAGE_THEME_REVISION: u32 = 1;
+
 /// Styling of the generated code image.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CodeImageConfig {
     /// Whether the rendered code image shows a line-number gutter (off by default).
     pub line_numbers: bool,
-    /// Built-in color theme id (`"github-dark"`, `"github-light"`, `"one-dark"`).
+    /// Built-in theme id (`"timbre-dark"`, `"timbre-light"`, `"folio-dark"`, `"folio-light"`,
+    /// `"github-dark"`, `"github-light"`, `"one-dark"`).
     pub theme: String,
-    /// Monospaced font family name (empty = platform default monospaced font).
+    /// What fills the image around the card: `"gradient"`, `"solid"` or `"transparent"`.
+    pub background: String,
+    /// Monospaced font family name (empty = the bundled Geist Mono).
     pub font_family: String,
     /// Optional per-token color overrides (hex strings like `"#FF7B72"`).
     pub colors: CodeImageColors,
+    /// The theme-defaults revision this config was last migrated to. A config written before
+    /// the field existed reads as 0 (not the current revision a new config gets), which is how
+    /// [`AppConfig::migrate`] tells it apart.
+    #[serde(default)]
+    pub theme_revision: u32,
 }
 
 impl Default for CodeImageConfig {
     fn default() -> Self {
         Self {
             line_numbers: false,
-            theme: "github-dark".into(),
+            theme: DEFAULT_CODE_IMAGE_THEME.into(),
+            background: "gradient".into(),
             font_family: String::new(),
             colors: CodeImageColors::default(),
+            theme_revision: CODE_IMAGE_THEME_REVISION,
         }
     }
 }
@@ -589,9 +634,11 @@ mod tests {
     }
 
     #[test]
-    fn code_image_config_defaults_to_github_dark_and_round_trips() {
+    fn code_image_config_defaults_to_timbre_night_and_round_trips() {
         let cfg = AppConfig::default();
-        assert_eq!(cfg.code_image.theme, "github-dark");
+        assert_eq!(cfg.code_image.theme, "timbre-dark");
+        assert_eq!(cfg.code_image.background, "gradient");
+        assert_eq!(cfg.code_image.theme_revision, CODE_IMAGE_THEME_REVISION);
         assert!(!cfg.code_image.line_numbers);
         assert!(cfg.code_image.font_family.is_empty());
         assert_eq!(cfg.hotkeys.code_image, "CmdOrCtrl+Alt+C");
@@ -603,12 +650,74 @@ mod tests {
         // Custom values round-trip through TOML.
         let mut cfg = AppConfig::default();
         cfg.code_image.theme = "github-light".into();
+        cfg.code_image.background = "transparent".into();
         cfg.code_image.line_numbers = true;
         cfg.code_image.font_family = "JetBrains Mono".into();
         cfg.code_image.colors.keyword = "#FF7B72".into();
         let encoded = toml::to_string_pretty(&cfg).unwrap();
         let decoded: AppConfig = toml::from_str(&encoded).unwrap();
         assert_eq!(decoded, cfg);
+    }
+
+    #[test]
+    fn untouched_github_dark_moves_to_the_new_default_once() {
+        // Written before `theme_revision` existed: the field reads as 0, not the current value.
+        let mut old: AppConfig =
+            toml::from_str("[code_image]\ntheme = \"github-dark\"\nline_numbers = true\n")
+                .unwrap();
+        assert_eq!(old.code_image.theme_revision, 0);
+        assert!(old.migrate());
+        assert_eq!(old.code_image.theme, DEFAULT_CODE_IMAGE_THEME);
+        assert_eq!(old.code_image.theme_revision, CODE_IMAGE_THEME_REVISION);
+        assert!(old.code_image.line_numbers);
+        assert_eq!(old.code_image.background, "gradient");
+        assert!(!old.migrate(), "migrates only once");
+
+        // Picking GitHub Dark again after migrating sticks.
+        old.code_image.theme = "github-dark".into();
+        let reloaded: AppConfig = toml::from_str(&toml::to_string_pretty(&old).unwrap()).unwrap();
+        let mut reloaded = reloaded;
+        assert!(!reloaded.migrate());
+        assert_eq!(reloaded.code_image.theme, "github-dark");
+    }
+
+    #[test]
+    fn chosen_themes_and_overridden_colors_survive_migration() {
+        let mut light: AppConfig =
+            toml::from_str("[code_image]\ntheme = \"github-light\"\n").unwrap();
+        assert!(light.migrate());
+        assert_eq!(light.code_image.theme, "github-light");
+        assert_eq!(light.code_image.theme_revision, CODE_IMAGE_THEME_REVISION);
+
+        let mut tuned: AppConfig = toml::from_str(
+            "[code_image]\ntheme = \"github-dark\"\n[code_image.colors]\nkeyword = \"#FF0000\"\n",
+        )
+        .unwrap();
+        assert!(tuned.migrate());
+        assert_eq!(tuned.code_image.theme, "github-dark");
+
+        // A config without a `[code_image]` table never chose anything: it gets the new default
+        // and is already current.
+        let mut bare: AppConfig = toml::from_str("language = \"en-US\"\n").unwrap();
+        assert_eq!(bare.code_image, CodeImageConfig::default());
+        assert!(!bare.migrate());
+    }
+
+    #[test]
+    fn loading_an_old_file_migrates_and_saves_it() {
+        let base = std::env::temp_dir().join(format!("seepui-migrate-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let path = base.join("config.toml");
+        std::fs::write(&path, "[code_image]\ntheme = \"github-dark\"\n").unwrap();
+
+        let cfg = AppConfig::load_or_default(&path);
+        assert_eq!(cfg.code_image.theme, DEFAULT_CODE_IMAGE_THEME);
+        let saved = AppConfig::load_from(&path).unwrap();
+        assert_eq!(saved.code_image.theme, DEFAULT_CODE_IMAGE_THEME);
+        assert_eq!(saved.code_image.theme_revision, CODE_IMAGE_THEME_REVISION);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

@@ -67,6 +67,8 @@ pub fn set_app_icon_png(png_bytes: &[u8]) {
     apply_app_icon_bytes(mtm, png_bytes);
 }
 
+pub fn install_app_window_big_icons() {}
+
 pub fn set_dock_visible(visible: bool) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;

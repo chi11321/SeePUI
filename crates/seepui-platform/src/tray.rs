@@ -99,7 +99,10 @@ fn command_for_menu_id(id: &MenuId) -> Option<TrayCommand> {
 
 /// Holds the live OS tray icon and native macOS menu bar items alive for the lifetime of the app.
 pub struct DesktopTrayService {
-    _tray_icon: TrayIcon,
+    tray_icon: TrayIcon,
+    /// Colour the tray glyph was last drawn in (tracks the Windows taskbar theme).
+    #[cfg(target_os = "windows")]
+    glyph_rgb: (u8, u8, u8),
     #[cfg(target_os = "macos")]
     _app_menu: Menu,
     tray_capture: MenuItem,
@@ -137,13 +140,17 @@ impl DesktopTrayService {
         F: Fn() + Send + Sync + 'static,
     {
         let (tx, rx) = channel();
+        let on_command: Arc<dyn Fn() + Send + Sync> = Arc::new(on_command);
         let dispatch_slot = MENU_DISPATCH.get_or_init(|| Mutex::new(None));
         if let Ok(mut guard) = dispatch_slot.lock() {
             *guard = Some(MenuDispatchState {
                 tx,
-                on_command: Arc::new(on_command),
+                on_command: Arc::clone(&on_command),
             });
         }
+        // Watch before reading the theme below, so a switch in between is not missed.
+        #[cfg(target_os = "windows")]
+        windows_theme::watch(Arc::clone(&on_command));
 
         HANDLER_INSTALLED.get_or_init(|| {
             MenuEvent::set_event_handler(Some(|event: MenuEvent| {
@@ -191,7 +198,8 @@ impl DesktopTrayService {
             ])
             .map_err(|e| format!("failed to build tray menu: {e}"))?;
 
-        let icon = build_status_icon()?;
+        let glyph_rgb = status_glyph_rgb();
+        let icon = build_status_icon(glyph_rgb)?;
         #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
         let mut builder = TrayIconBuilder::new()
             .with_menu(Box::new(tray_menu))
@@ -280,7 +288,9 @@ impl DesktopTrayService {
 
         Ok((
             Self {
-                _tray_icon: tray_icon,
+                tray_icon,
+                #[cfg(target_os = "windows")]
+                glyph_rgb,
                 #[cfg(target_os = "macos")]
                 _app_menu: app_menu,
                 tray_capture,
@@ -318,7 +328,7 @@ impl DesktopTrayService {
         self.tray_settings.set_text(&labels.settings);
         self.tray_about.set_text(&labels.about);
         self.tray_quit.set_text(&labels.quit);
-        let _ = self._tray_icon.set_tooltip(Some(&labels.tooltip));
+        let _ = self.tray_icon.set_tooltip(Some(&labels.tooltip));
         #[cfg(target_os = "macos")]
         {
             self.app_about.set_text(&labels.about);
@@ -330,18 +340,134 @@ impl DesktopTrayService {
             self.app_quit.set_text(&labels.quit);
         }
     }
+
+    /// Redraws the tray glyph after the Windows taskbar switched between light and dark. Cheap
+    /// when nothing changed, so call it on every update pass (UI thread). No-op elsewhere.
+    pub fn sync_taskbar_theme(&mut self) {
+        #[cfg(target_os = "windows")]
+        if windows_theme::take_changed() {
+            let rgb = status_glyph_rgb();
+            if rgb != self.glyph_rgb
+                && let Ok(icon) = build_status_icon(rgb)
+                && self.tray_icon.set_icon(Some(icon)).is_ok()
+            {
+                self.glyph_rgb = rgb;
+            }
+        }
+    }
+}
+
+/// Colour of the status glyph: black on macOS, where it is a template image the system tints.
+#[cfg(target_os = "macos")]
+fn status_glyph_rgb() -> (u8, u8, u8) {
+    (0, 0, 0)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn status_glyph_rgb() -> (u8, u8, u8) {
+    #[cfg(target_os = "windows")]
+    let light_taskbar = windows_theme::taskbar_uses_light_theme();
+    #[cfg(not(target_os = "windows"))]
+    let light_taskbar = None;
+    tray_glyph_rgb(light_taskbar)
+}
+
+/// Monochrome tray glyph colour on Windows and Linux: dark on a light taskbar, light on a dark
+/// one or when the taskbar colour is unknown.
+#[cfg(not(target_os = "macos"))]
+fn tray_glyph_rgb(light_taskbar: Option<bool>) -> (u8, u8, u8) {
+    if light_taskbar == Some(true) {
+        (24, 24, 27)
+    } else {
+        (244, 244, 245)
+    }
+}
+
+/// Reads and watches the Windows taskbar theme (`SystemUsesLightTheme`).
+#[cfg(target_os = "windows")]
+mod windows_theme {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, OnceLock};
+
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, RRF_RT_REG_DWORD,
+        RegCloseKey, RegGetValueW, RegNotifyChangeKeyValue, RegOpenKeyExW,
+    };
+    use windows::core::{PCWSTR, w};
+
+    const PERSONALIZE_KEY: PCWSTR =
+        w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+
+    /// Set by the watcher thread after the Personalize key changed.
+    static CHANGED: AtomicBool = AtomicBool::new(false);
+
+    /// `Some(true)` for a light taskbar, `None` when the value is missing (older Windows, whose
+    /// taskbar is always dark).
+    pub fn taskbar_uses_light_theme() -> Option<bool> {
+        let mut value: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                PERSONALIZE_KEY,
+                w!("SystemUsesLightTheme"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&raw mut value).cast()),
+                Some(&mut size),
+            )
+        };
+        status.is_ok().then_some(value != 0)
+    }
+
+    pub fn take_changed() -> bool {
+        CHANGED.swap(false, Ordering::AcqRel)
+    }
+
+    /// Starts (once) a thread that blocks on the Personalize key and calls `wake` after each
+    /// change, so `App::update` redraws the tray glyph on the UI thread.
+    pub fn watch(wake: Arc<dyn Fn() + Send + Sync>) {
+        static STARTED: OnceLock<()> = OnceLock::new();
+        STARTED.get_or_init(move || {
+            let _ = std::thread::Builder::new()
+                .name("seepui-taskbar-theme".into())
+                .spawn(move || {
+                    let mut hkey = HKEY::default();
+                    if unsafe {
+                        RegOpenKeyExW(
+                            HKEY_CURRENT_USER,
+                            PERSONALIZE_KEY,
+                            Some(0),
+                            KEY_NOTIFY,
+                            &mut hkey,
+                        )
+                    }
+                    .is_err()
+                    {
+                        return;
+                    }
+                    // Blocks until a value under the key is written.
+                    while unsafe {
+                        RegNotifyChangeKeyValue(hkey, false, REG_NOTIFY_CHANGE_LAST_SET, None, false)
+                    }
+                    .is_ok()
+                    {
+                        CHANGED.store(true, Ordering::Release);
+                        wake();
+                    }
+                    unsafe {
+                        let _ = RegCloseKey(hkey);
+                    }
+                });
+        });
+    }
 }
 
 /// Procedurally renders a crisp 32x32 RGBA status bar icon matching the SeePUI brand:
 /// precision viewfinder corner brackets framing the geometric CPUI "C" + cube dot mark.
-fn build_status_icon() -> Result<Icon, String> {
+fn build_status_icon((r, g, b): (u8, u8, u8)) -> Result<Icon, String> {
     const SIZE: u32 = 32;
     let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
-
-    #[cfg(target_os = "macos")]
-    let (r, g, b) = (0u8, 0u8, 0u8);
-    #[cfg(not(target_os = "macos"))]
-    let (r, g, b) = (244u8, 244u8, 245u8); // Crisp neutral light monochrome on Win/Linux taskbars
 
     let mut set_px = |x: i32, y: i32, alpha: u8| {
         if x < 0 || y < 0 || x >= SIZE as i32 || y >= SIZE as i32 {
@@ -389,4 +515,17 @@ fn build_status_icon() -> Result<Icon, String> {
     fill_rect(17, 14, 5, 4); // Floating CPUI cube dot
 
     Icon::from_rgba(rgba, SIZE, SIZE).map_err(|e| format!("failed to build tray RGBA icon: {e}"))
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_glyph_is_dark_only_on_a_light_taskbar() {
+        assert_eq!(tray_glyph_rgb(Some(true)), (24, 24, 27));
+        assert_eq!(tray_glyph_rgb(Some(false)), (244, 244, 245));
+        // Unknown (Linux, or Windows without the value) keeps the light glyph.
+        assert_eq!(tray_glyph_rgb(None), (244, 244, 245));
+    }
 }

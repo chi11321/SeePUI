@@ -55,6 +55,14 @@ pub fn set_app_icon_png(png_bytes: &[u8]) {
     imp::set_app_icon_png(png_bytes);
 }
 
+/// Windows: gives each of this thread's top-level windows the executable's icon as its large icon
+/// (`WM_SETICON` / `ICON_BIG`) as it is shown. CPUI sets only the small icon, which the taskbar
+/// and Alt+Tab would otherwise scale up. Installs a hook once; call on the UI thread. No-op on
+/// macOS and Linux.
+pub fn install_app_window_big_icons() {
+    imp::install_app_window_big_icons();
+}
+
 /// Shows or hides the application's Dock icon and foreground presence on macOS
 /// (`NSApplicationActivationPolicy::Regular` vs `Accessory`, keeping the menu bar tray icon
 /// and always-on-top Pin windows intact). No-op on Windows and Linux.

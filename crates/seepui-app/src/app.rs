@@ -89,6 +89,8 @@ pub fn copy_capture(image: &RgbaImage, delay: u64) -> Result<()> {
 
 /// How long the code image settings must stay unchanged before the preview re-renders.
 const CODE_IMAGE_PREVIEW_SETTLE: Duration = Duration::from_millis(150);
+/// Smallest gap between the preview's card and the edges of its box, in logical pixels.
+const CODE_IMAGE_PREVIEW_MARGIN: f32 = 16.0;
 
 /// Result delivered from the background `seepui-codeimage` worker thread back to the UI thread.
 enum CodeImageWorkerResult {
@@ -2193,13 +2195,25 @@ impl SeePuiApp {
     /// renders at once; after that a change waits until the settings have been still for
     /// [`CODE_IMAGE_PREVIEW_SETTLE`], then the sample renders on the code image worker.
     ///
+    /// The sample renders at exactly `box_size`, the preview box's logical size as last laid
+    /// out, so its background fills the box; a new size renders again like a new setting.
+    ///
     /// Returns when the Settings window should draw again to check, while a render is pending
-    /// or in flight.
-    pub fn refresh_code_image_preview(&mut self) -> Option<Duration> {
+    /// or in flight, or the box has not been laid out yet.
+    pub fn refresh_code_image_preview(&mut self, box_size: (f32, f32)) -> Option<Duration> {
         const POLL: Duration = Duration::from_millis(100);
+        // Whole pixels, rounded up: the box clips the fraction, where a gap would show.
+        let size = [box_size.0.max(0.0).ceil() as u32, box_size.1.max(0.0).ceil() as u32];
+        if size[0] < 2 || size[1] < 2 {
+            return Some(Duration::from_millis(16));
+        }
         let current = &self.state.config.code_image;
         let preview = &mut self.state.code_image_preview;
-        if preview.requested.as_ref() == Some(current) {
+        if preview
+            .requested
+            .as_ref()
+            .is_some_and(|(config, at)| config == current && *at == size)
+        {
             preview.changed_at = None;
             return preview.in_flight.then_some(POLL);
         }
@@ -2211,11 +2225,18 @@ impl SeePuiApp {
                 return Some(CODE_IMAGE_PREVIEW_SETTLE - still_for);
             }
         }
-        preview.requested = Some(current.clone());
+        preview.requested = Some((current.clone(), size));
         preview.changed_at = None;
         preview.generation += 1;
         let generation = preview.generation;
-        let opts = self.code_image_options(CodeLanguage::Rust);
+        let opts = CodeImageOptions {
+            fit: Some(seepui_codeimage::FitCanvas {
+                width: size[0] as f32,
+                height: size[1] as f32,
+                margin: CODE_IMAGE_PREVIEW_MARGIN,
+            }),
+            ..self.code_image_options(CodeLanguage::Rust)
+        };
         self.ensure_code_image_worker();
         let sent = self
             .code_image_req_tx

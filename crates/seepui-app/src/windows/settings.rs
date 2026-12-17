@@ -870,14 +870,16 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                         render_toolbar_tab(ui, app, muted);
                                     }
                                     SettingsTab::CodeImage => {
-                                        render_code_image_tab(
+                                        let preview_box = render_code_image_tab(
                                             ui,
                                             &mut app.state.config.code_image,
                                             &app.state.code_image_preview,
                                             &app.state.config.language,
                                             muted,
                                         );
-                                        if let Some(wait) = app.refresh_code_image_preview() {
+                                        if let Some(wait) =
+                                            app.refresh_code_image_preview(preview_box)
+                                        {
                                             ui.request_repaint_after(wait);
                                         }
                                     }
@@ -2865,65 +2867,64 @@ struct CachedFontOptions {
     options: std::sync::Arc<[(String, String)]>,
 }
 
-/// The preview box of the Code Image tab: the latest rendered sample, scaled to fit and
-/// centered, on a checkerboard when the background is transparent.
+/// Shows the sample code image in a box as wide as the section. The sample is rendered at the
+/// box's size, so its background fills the box and the card is the same size on every
+/// background; a transparent one shows a checkerboard behind it.
+///
+/// Returns the box's logical size as last laid out, (0, 0) before its first layout.
 fn render_code_image_preview(
     ui: &mut Ui<'_>,
     preview: &crate::state::CodeImagePreview,
     transparent: bool,
     muted: Color,
-) {
+) -> (f32, f32) {
     const BOX_H: f32 = 192.0;
     const BOX_RADIUS: f32 = 10.0;
-    const PAD: f32 = 12.0;
     const CELL: f32 = 8.0;
 
     let theme = ui.theme();
     let (base, check) = (theme.muted, theme.border.alpha(0.6));
+    let mut box_size = (0.0, 0.0);
     ui.container(
         Style::stack()
             .w_fill()
             .h(BOX_H)
             .rounded(BOX_RADIUS)
+            .overflow_hidden()
             .items_center()
             .justify_center()
             .bg(base),
     )
     .children(|ui| {
-        if transparent {
-            ui.canvas(cpui::Sizing::FILL, cpui::Sizing::FILL)
-                .pointer_events_none()
-                .paint(move |p| {
-                    let (w, h) = p.size();
-                    let (cols, rows) = ((w / CELL).ceil() as u32, (h / CELL).ceil() as u32);
-                    for row in 0..rows {
-                        for col in 0..cols {
-                            if (row + col) % 2 == 0 {
-                                continue;
-                            }
+        // Measures the box, and draws the checkerboard a transparent sample shows through.
+        ui.canvas(cpui::Sizing::FILL, cpui::Sizing::FILL)
+            .pointer_events_none()
+            .paint(|p| {
+                box_size = p.size();
+                if !transparent {
+                    return;
+                }
+                let (w, h) = box_size;
+                let (cols, rows) = ((w / CELL).ceil() as u32, (h / CELL).ceil() as u32);
+                for row in 0..rows {
+                    for col in 0..cols {
+                        if (row + col) % 2 == 1 {
                             let (x, y) = (col as f32 * CELL, row as f32 * CELL);
-                            let (cw, ch) = (CELL.min(w - x), CELL.min(h - y));
-                            // Leave the rounded corners to the box's own fill.
-                            let near_x = x < BOX_RADIUS || x + cw > w - BOX_RADIUS;
-                            let near_y = y < BOX_RADIUS || y + ch > h - BOX_RADIUS;
-                            if !(near_x && near_y) {
-                                p.rect(Rect::new(x, y, cw, ch), check);
-                            }
+                            p.rect(Rect::new(x, y, CELL.min(w - x), CELL.min(h - y)), check);
                         }
                     }
-                });
-        }
+                }
+            });
         match (&preview.image, &preview.error) {
             (Some((bmp, w, h)), _) => {
-                // Rendered at 2x: half the pixel size is its logical size.
-                let (lw, lh) = (*w as f32 / 2.0, *h as f32 / 2.0);
-                let scale = ((BOX_H - PAD * 2.0) / lh.max(1.0)).min(1.0);
+                // Rendered at 2x the box's size; until a resized box renders again, the stale
+                // image stays centered at its own size and the box clips it.
                 ui.image(bmp)
-                    .size(lw * scale, lh * scale)
+                    .size(*w as f32 / 2.0, *h as f32 / 2.0)
                     .alt(t!("settings-code-image-preview-alt"));
             }
             (None, Some(err)) => {
-                ui.container(Style::row().px(PAD))
+                ui.container(Style::row().px(12))
                     .text_size(12)
                     .text_color(muted)
                     .children(|ui| {
@@ -2940,17 +2941,20 @@ fn render_code_image_preview(
             }
         }
     });
+    box_size
 }
 
 /// Renders the dedicated Code Image settings tab: a live preview with the background style
 /// and theme, typography, and per-token color overrides (defaults to Timbre Night).
+///
+/// Returns the preview box's logical size, for the next preview render.
 fn render_code_image_tab(
     ui: &mut Ui<'_>,
     cfg: &mut seepui_core::CodeImageConfig,
     preview: &crate::state::CodeImagePreview,
     language: &str,
     muted: Color,
-) {
+) -> (f32, f32) {
     use seepui_codeimage::{BackgroundStyle, CodeTheme, Palette};
 
     const fn theme_option(theme: CodeTheme) -> (CodeTheme, &'static str) {
@@ -2982,12 +2986,13 @@ fn render_code_image_tab(
 
     render_section_header(ui, t!("settings-code-image-style-section"));
 
+    let mut preview_box = (0.0, 0.0);
     ui.container(Style::column().w_fill().p(14).rounded(12).gap(12))
         .bg_surface()
         .bordered()
         .children(|ui| {
             let mut background = BackgroundStyle::parse(&cfg.background);
-            render_code_image_preview(
+            preview_box = render_code_image_preview(
                 ui,
                 preview,
                 background == BackgroundStyle::Transparent,
@@ -3200,4 +3205,5 @@ fn render_code_image_tab(
                 cfg.colors = seepui_core::CodeImageColors::default();
             }
         });
+    preview_box
 }

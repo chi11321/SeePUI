@@ -1137,8 +1137,9 @@ pub struct CodeImagePreview {
     pub image: Option<(Bitmap, u32, u32)>,
     /// Why the latest render failed, if it did.
     pub error: Option<String>,
-    /// The settings the latest requested render used.
-    pub requested: Option<CodeImageConfig>,
+    /// The settings and the preview box size, in whole logical pixels, the latest requested
+    /// render used.
+    pub requested: Option<(CodeImageConfig, [u32; 2])>,
     /// Number of the latest requested render; results of older ones are dropped.
     pub generation: u64,
     /// When the settings first differed from `requested`. The preview re-renders once they

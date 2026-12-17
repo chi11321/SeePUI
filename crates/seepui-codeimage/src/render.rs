@@ -100,6 +100,22 @@ pub struct CodeImageOptions {
     /// Monospaced font family name (e.g. `"SF Mono"`, `"Menlo"`, `"JetBrains Mono"`).
     /// `None` uses the bundled Geist Mono.
     pub font_family: Option<String>,
+    /// Renders into a fixed size instead of around the card, for previews. `None` (the default)
+    /// sizes the image to the card and its margin.
+    pub fit: Option<FitCanvas>,
+}
+
+/// A fixed output size, for previews. The background fills all of it and the card sits in the
+/// middle, scaled down as a whole when it would come closer than `margin` to an edge. The card's
+/// scale depends only on the card, so it is the same size whatever the background style.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FitCanvas {
+    /// Logical width of the output.
+    pub width: f32,
+    /// Logical height of the output.
+    pub height: f32,
+    /// Smallest logical gap between the card and the output's edges.
+    pub margin: f32,
 }
 
 impl Default for CodeImageOptions {
@@ -116,6 +132,7 @@ impl Default for CodeImageOptions {
             background: BackgroundStyle::default(),
             overrides: PaletteOverrides::default(),
             font_family: None,
+            fit: None,
         }
     }
 }
@@ -338,15 +355,30 @@ pub fn render_code_image(source: &str, options: &CodeImageOptions) -> Result<Rgb
         .ceil();
     let body_h = CODE_PAD_TOP + line_count as f32 * line_height + CODE_PAD_BOTTOM;
     let card_h = (TITLE_BAR_HEIGHT + body_h).ceil();
-    let total_w = card_w + outer * 2.0;
-    let total_h = card_h + outer * 2.0;
-    // Keep peak memory sane for very long snippets by lowering the rasterization density
-    // only when the 2× image would exceed ~64 megapixels.
-    let max_pixels = 64_000_000.0_f32;
     let requested_scale = options.scale.clamp(1.0, 4.0);
-    let logical_px = (total_w * total_h).max(1.0);
-    let memory_scale = (max_pixels / logical_px).sqrt();
-    let scale = requested_scale.min(memory_scale).clamp(1.0, 4.0);
+    let (total_w, total_h, card_x, card_y, scale) = match options.fit {
+        // Lay the canvas out in card units, `1 / fit` times the output size, and rasterize it at
+        // `fit` times the scale: the output keeps its size and everything on it shrinks evenly.
+        Some(canvas) => {
+            let (out_w, out_h) = (canvas.width.max(1.0), canvas.height.max(1.0));
+            let fit = ((out_w - canvas.margin * 2.0) / card_w)
+                .min((out_h - canvas.margin * 2.0) / card_h)
+                .clamp(0.05, 1.0);
+            // The renderer truncates its pixel size; a quarter pixel to spare keeps float error
+            // from costing the output its last row or column.
+            let (w, h) = ((out_w + 0.25) / fit, (out_h + 0.25) / fit);
+            let (x, y) = ((w - card_w) * 0.5, (h - card_h) * 0.5);
+            (w, h, x, y, requested_scale * fit)
+        }
+        None => {
+            let (w, h) = (card_w + outer * 2.0, card_h + outer * 2.0);
+            // Keep peak memory sane for very long snippets by lowering the rasterization
+            // density only when the 2× image would exceed ~64 megapixels.
+            let max_pixels = 64_000_000.0_f32;
+            let memory_scale = (max_pixels / (w * h).max(1.0)).sqrt();
+            (w, h, outer, outer, requested_scale.min(memory_scale).clamp(1.0, 4.0))
+        }
+    };
 
     let mut renderer = Renderer::offscreen(total_w, total_h, scale, Color::hex(0x000000))
         .map_err(|e| e.to_string())?;
@@ -354,7 +386,7 @@ pub fn render_code_image(source: &str, options: &CodeImageOptions) -> Result<Rgb
     renderer.set_transparent(true);
 
     let full = Rect::new(0.0, 0.0, total_w, total_h);
-    let card = Rect::new(outer, outer, card_w, card_h);
+    let card = Rect::new(card_x, card_y, card_w, card_h);
     let radius = style.radius;
     let body_top = card.y + TITLE_BAR_HEIGHT;
     let code_start_x = card.x + CODE_PAD_X + gutter_w;
@@ -574,6 +606,60 @@ mod tests {
             assert_eq!(pixel(&clear, 0, 0)[3], 0, "{}", theme.id());
             let (w, h) = (clear.width(), clear.height());
             assert_eq!(pixel(&clear, w / 2, h / 2)[3], 255, "{}", theme.id());
+        }
+    }
+
+    #[test]
+    fn fit_canvas_fills_its_size_with_one_card_size_for_every_background() {
+        const MARGIN: f32 = 16.0;
+        for (theme, (w, h)) in [
+            (CodeTheme::TimbreDark, (731.0, 192.0)),
+            (CodeTheme::FolioLight, (500.0, 300.0)),
+            (CodeTheme::GithubDark, (377.0, 211.0)),
+        ] {
+            let render = |background| {
+                let opts = CodeImageOptions {
+                    language: Language::Rust,
+                    theme,
+                    background,
+                    fit: Some(FitCanvas { width: w, height: h, margin: MARGIN }),
+                    ..Default::default()
+                };
+                render_code_image(RUST_SNIPPET, &opts).expect("preview renders")
+            };
+            let (gradient, solid, clear) = (
+                render(BackgroundStyle::Gradient),
+                render(BackgroundStyle::Solid),
+                render(BackgroundStyle::Transparent),
+            );
+            // Every style fills exactly the requested size, at the default 2x.
+            let size = ((w * 2.0) as u32, (h * 2.0) as u32);
+            for img in [&gradient, &solid, &clear] {
+                assert_eq!((img.width(), img.height()), size, "{}", theme.id());
+            }
+            assert_eq!(pixel(&gradient, 0, 0)[3], 255, "{}", theme.id());
+            assert_eq!(pixel(&gradient, size.0 - 1, size.1 - 1)[3], 255, "{}", theme.id());
+
+            // The card sits in the middle, at least the margin from every edge.
+            let (pixels, _) = clear.as_bytes().as_chunks::<4>();
+            let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+            for (i, px) in pixels.iter().enumerate() {
+                if px[3] > 0 {
+                    let (x, y) = (i as u32 % size.0, i as u32 / size.0);
+                    (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+                }
+            }
+            let min_gap = (MARGIN * 2.0) as u32 - 2;
+            assert!(x0 >= min_gap && y0 >= min_gap, "{} card at {x0},{y0}", theme.id());
+            assert!(size.0 - 1 - x1 >= min_gap && size.1 - 1 - y1 >= min_gap, "{}", theme.id());
+            assert!(x0.abs_diff(size.0 - 1 - x1) <= 2, "{} not centered", theme.id());
+            assert!(y0.abs_diff(size.1 - 1 - y1) <= 2, "{} not centered", theme.id());
+
+            // The card's edge is in the same place on a solid background as on a clear one.
+            let mid = (y0 + y1) / 2;
+            assert_eq!(pixel(&solid, x0 + 3, mid), pixel(&clear, x0 + 3, mid), "{}", theme.id());
+            assert_eq!(pixel(&clear, x0 - 3, mid)[3], 0, "{}", theme.id());
+            assert_eq!(pixel(&solid, x0 - 3, mid)[3], 255, "{}", theme.id());
         }
     }
 

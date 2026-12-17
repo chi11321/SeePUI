@@ -15,7 +15,7 @@ pub use highlight::{
     HighlightedLine, Token, TokenKind, format_source, format_source_limited, highlight_lines,
 };
 pub use language::{Language, detect};
-pub use render::{CodeImageOptions, render_code_image};
+pub use render::{CodeImageOptions, FitCanvas, render_code_image};
 pub use theme::{BackgroundStyle, CardStyle, CodeTheme, Palette, PaletteOverrides};
 
 /// Returns the installed monospaced font family names usable for the code image font picker.

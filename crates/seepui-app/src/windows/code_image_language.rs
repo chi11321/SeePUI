@@ -18,9 +18,9 @@ fn language_options() -> &'static [(Language, &'static str)] {
 
 /// Language picker dialog shown when clipboard code language auto-detection fails.
 ///
-/// Uses a macOS-style title bar (traffic lights + centered title) on every platform instead of
-/// the platform-specific custom title bar. The user chooses the language, then confirms to
-/// render the code image and copy it.
+/// macOS keeps its native traffic lights with a centered title; Windows and Linux get a
+/// Windows-style bar with the title on the left and a single close button. The user chooses the
+/// language, then confirms to render the code image and copy it.
 pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
     if ui.take_key(Key::Escape) {
         app.cancel_pending_code_image(ui);
@@ -45,11 +45,11 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
 
     ui.container(Style::column().w_fill().h_fill())
         .children(|ui| {
-            if render_macos_title_bar(ui, drag_bar_h, insets.left) {
+            if render_title_bar(ui, drag_bar_h, insets.left) {
                 cancel = true;
             }
 
-            ui.container(Style::column().w_fill().h_fill().px(22).pb(20).gap(14))
+            ui.container(Style::column().w_fill().h_fill().px(22).pt(16).pb(20).gap(14))
                 .children(|ui| {
                     ui.container(Style::row().w_fill())
                         .text_size(12)
@@ -126,75 +126,91 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
     }
 }
 
-/// Draws a macOS-style title bar: traffic lights on the left (native and clickable on macOS via
-/// the integrated title bar; painted with a working red close dot on Windows/Linux), a centered
-/// window title, and a draggable background.
-///
-/// Returns `true` when the red close dot was clicked (Windows/Linux only; macOS uses the native
-/// close button).
-fn render_macos_title_bar(ui: &mut Ui<'_>, height: f32, left_inset: f32) -> bool {
-    #[cfg_attr(target_os = "macos", allow(unused_variables, unused_mut))]
-    let mut close = false;
+/// macOS title bar: the native traffic lights sit in the integrated title bar's left inset, so
+/// this only draws the centered title over a draggable background. Never asks to close: the
+/// native close button does that.
+#[cfg(target_os = "macos")]
+fn render_title_bar(ui: &mut Ui<'_>, height: f32, left_inset: f32) -> bool {
     let title = t!("code-image-language-title").to_string();
     let muted = ui.theme().muted_foreground;
-
-    #[cfg(target_os = "macos")]
-    let dots_w = left_inset.max(64.0);
-    #[cfg(target_os = "macos")]
-    let row = ui.container(
+    let side_w = left_inset.max(64.0);
+    ui.container(
         Style::row()
             .w_fill()
             .h(height)
             .pl(left_inset + 14.0)
             .pr(14)
             .items_center(),
-    );
-    #[cfg(not(target_os = "macos"))]
-    let dots_w = 64.0_f32;
-    #[cfg(not(target_os = "macos"))]
-    let row = ui.container(Style::row().w_fill().h(height).px(14).items_center());
-
-    row.drag_window().children(|ui| {
-        #[cfg(not(target_os = "macos"))]
-        {
-            use cpui::{Color, CursorIcon, Rect};
-            let dot_size = 12.0_f32;
-            // Traffic lights: red closes the dialog, yellow/green are decorative.
-            ui.container(Style::row().h(height).w(dots_w).gap(8).items_center())
-                .children(|ui| {
-                    let colors = [
-                        Color::hex(0xff5f57),
-                        Color::hex(0xfebc2e),
-                        Color::hex(0x28c840),
-                    ];
-                    for (i, color) in colors.into_iter().enumerate() {
-                        let resp = ui.canvas(dot_size as u32, dot_size as u32).paint(move |p| {
-                            p.rounded(
-                                Rect::new(0.0, 0.0, dot_size, dot_size),
-                                dot_size * 0.5,
-                                color,
-                            );
-                        });
-                        if resp.hovered() {
-                            ui.set_cursor(CursorIcon::Pointer);
-                        }
-                        if i == 0 && resp.clicked() {
-                            close = true;
-                        }
-                    }
-                });
-        }
-
-        // Centered title; the trailing spacer keeps the title optically centered.
+    )
+    .drag_window()
+    .children(|ui| {
+        // The trailing spacer as wide as the traffic lights keeps the title optically centered.
         ui.container(Style::row().w_fill().justify_center().items_center())
             .text_size(13)
             .text_color(muted)
             .children(|ui| {
                 ui.text(&title);
             });
-
-        ui.container(Style::row().w(dots_w)).children(|_| {});
+        ui.container(Style::row().w(side_w)).children(|_| {});
     });
+    ui.separator();
+    false
+}
+
+/// Windows / Linux title bar, laid out like Windows' own: the title on the left and a single
+/// close button flush with the top-right corner that turns red on hover. The rest of the bar
+/// drags the window. Returns `true` when the close button was clicked.
+#[cfg(not(target_os = "macos"))]
+fn render_title_bar(ui: &mut Ui<'_>, height: f32, _left_inset: f32) -> bool {
+    use cpui::Color;
+
+    /// Width of a Windows caption button.
+    const CLOSE_W: u32 = 46;
+    /// Half the size of the close glyph's X.
+    const GLYPH_HALF: f32 = 5.0;
+
+    let title = t!("code-image-language-title").to_string();
+    let close_label = t!("action-close").to_string();
+    let fg = ui.theme().foreground;
+    let mut close = false;
+
+    ui.container(Style::row().w_fill().h(height).pl(14).items_center())
+        .drag_window()
+        .children(|ui| {
+            ui.container(Style::row().w_fill().items_center())
+                .children(|ui| {
+                    ui.text(&title);
+                });
+            let resp = ui
+                .canvas(CLOSE_W, height.round() as u32)
+                .aria_role(cpui::accesskit::Role::Button)
+                .aria_label(&close_label)
+                .paint(move |p| {
+                    let (w, h) = p.size();
+                    let ink = if p.response().hovered() {
+                        p.rect(cpui::Rect::new(0.0, 0.0, w, h), Color::hex(0xc42b1c));
+                        Color::hex(0xffffff)
+                    } else {
+                        fg
+                    };
+                    let (cx, cy) = ((w * 0.5).round(), (h * 0.5).round());
+                    p.line(
+                        (cx - GLYPH_HALF, cy - GLYPH_HALF),
+                        (cx + GLYPH_HALF, cy + GLYPH_HALF),
+                        1.0,
+                        ink,
+                    );
+                    p.line(
+                        (cx - GLYPH_HALF, cy + GLYPH_HALF),
+                        (cx + GLYPH_HALF, cy - GLYPH_HALF),
+                        1.0,
+                        ink,
+                    );
+                });
+            if resp.clicked() {
+                close = true;
+            }
+        });
     ui.separator();
     close
 }

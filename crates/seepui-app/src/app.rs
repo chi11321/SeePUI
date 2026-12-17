@@ -2158,6 +2158,12 @@ impl SeePuiApp {
             {
                 opts = opts.decorations(false);
             }
+            // A frameless window gets the system shadow and Windows 11's rounded corners only
+            // when it is resizable; the size limits keep it a dialog, maximized included.
+            #[cfg(target_os = "windows")]
+            {
+                opts = opts.resizable(true).min_size(460, 380).max_size(760, 640);
+            }
             app.open_window(code_image_language_window(), opts);
         }
     }

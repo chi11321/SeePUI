@@ -80,6 +80,12 @@ pub fn hide_window_by_title(title: &str) -> bool {
     imp::hide_window_by_title(title)
 }
 
+/// Shows again a window hidden with [`hide_window_by_title`], above other windows and without
+/// activating it or taking keyboard focus.
+pub fn show_window_no_activate_by_title(title: &str) -> bool {
+    imp::show_window_no_activate_by_title(title)
+}
+
 /// Promotes the capture overlay window identified by `title` so it covers the exact full target
 /// display `(logical_x, logical_y, logical_w, logical_h)` in top-left global logical coordinates.
 pub fn promote_capture_overlay_window(
@@ -175,6 +181,13 @@ pub fn current_mouse_location_top_left() -> Option<(f64, f64)> {
 /// Returns whether the primary (left) mouse button is currently pressed anywhere on screen.
 pub fn primary_mouse_button_down() -> bool {
     imp::primary_mouse_button_down()
+}
+
+/// Like [`primary_mouse_button_down`], but `None` when this session cannot read the button
+/// state (for example on Linux without an X11 connection), so callers can fall back to their
+/// window's own input instead of reading that as a release.
+pub fn primary_mouse_button_state() -> Option<bool> {
+    imp::primary_mouse_button_state()
 }
 
 /// Returns whether any mouse button (left, right, or middle) is currently pressed anywhere on screen.

@@ -146,6 +146,18 @@ pub fn hide_window_by_title(title: &str) -> bool {
     true
 }
 
+pub fn show_window_no_activate_by_title(title: &str) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let Some(win) = find_window_by_title(mtm, title) else {
+        return false;
+    };
+    // `orderFront` keeps the window's level and does not make it key.
+    win.orderFront(None);
+    true
+}
+
 pub fn promote_capture_overlay_window(
     title: &str,
     logical_x: f64,
@@ -366,6 +378,10 @@ pub fn primary_mouse_button_down() -> bool {
         CGEventSourceStateID::CombinedSessionState,
         CGMouseButton::Left,
     )
+}
+
+pub fn primary_mouse_button_state() -> Option<bool> {
+    Some(primary_mouse_button_down())
 }
 
 pub fn any_mouse_button_down() -> bool {

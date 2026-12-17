@@ -7,7 +7,9 @@ use std::time::Instant;
 
 use cpui::{Bitmap, Window};
 use seepui_capture::{ScrollStitcher, SmartSelector};
-use seepui_core::{AppConfig, HdrImage, HistoryStore, Point, Rect, RgbaColor, RgbaImage};
+use seepui_core::{
+    AppConfig, CodeImageConfig, HdrImage, HistoryStore, Point, Rect, RgbaColor, RgbaImage,
+};
 use seepui_editor::{Annotation, AnnotationId, EditorDocument, ToolKind};
 use seepui_ocr::{OcrBackendKind, OcrDownloadProgress, OcrDownloadTarget, OcrResult, OcrSelection};
 
@@ -1127,6 +1129,38 @@ impl PinWindowState {
     }
 }
 
+/// The sample code image the Settings tab shows, rendered on the code image worker from the
+/// current settings.
+#[derive(Default)]
+pub struct CodeImagePreview {
+    /// The latest rendered preview, with its size in pixels.
+    pub image: Option<(Bitmap, u32, u32)>,
+    /// Why the latest render failed, if it did.
+    pub error: Option<String>,
+    /// The settings the latest requested render used.
+    pub requested: Option<CodeImageConfig>,
+    /// Number of the latest requested render; results of older ones are dropped.
+    pub generation: u64,
+    /// When the settings first differed from `requested`. The preview re-renders once they
+    /// have stopped changing for a moment, so dragging a color picker does not queue a render
+    /// per frame.
+    pub changed_at: Option<Instant>,
+    /// Whether the render numbered `generation` has not come back yet.
+    pub in_flight: bool,
+}
+
+impl CodeImagePreview {
+    /// Drops the image and forgets what it was rendered from, keeping the generation counter so
+    /// a render still in flight cannot be mistaken for a later one.
+    pub fn clear(&mut self) {
+        self.image = None;
+        self.error = None;
+        self.requested = None;
+        self.changed_at = None;
+        self.in_flight = false;
+    }
+}
+
 /// Global state shared across all CPUI windows.
 pub struct AppState {
     pub config: AppConfig,
@@ -1139,6 +1173,7 @@ pub struct AppState {
     pub history_dir: PathBuf,
     pub history: HistoryStore,
     pub history_thumbs: HashMap<u64, Bitmap>,
+    pub code_image_preview: CodeImagePreview,
     pub ocr_download: Option<OcrDownloadState>,
     pub update_status: UpdateStatus,
     pub status_message: String,
@@ -1160,6 +1195,7 @@ impl AppState {
             history_dir,
             history,
             history_thumbs: HashMap::new(),
+            code_image_preview: CodeImagePreview::default(),
             ocr_download: None,
             update_status: UpdateStatus::Idle,
             status_message: String::new(),

@@ -1,8 +1,9 @@
-//! Clipboard → syntax-highlighted macOS-style code image.
+//! Clipboard → syntax-highlighted code image.
 //!
 //! This crate is UI-framework agnostic except for glyph rasterization via `cpui-render`:
 //! it detects the language of a clipboard snippet, highlights it with a small built-in
-//! lexer, and renders the result into an [`RgbaImage`] styled as a macOS window.
+//! lexer, and renders the result into an [`RgbaImage`] styled as a window card over a
+//! themed backdrop, with bundled Geist, Geist Mono and Newsreader fonts.
 
 pub mod highlight;
 mod keywords;
@@ -15,7 +16,7 @@ pub use highlight::{
 };
 pub use language::{Language, detect};
 pub use render::{CodeImageOptions, render_code_image};
-pub use theme::{CodeTheme, Palette, PaletteOverrides};
+pub use theme::{BackgroundStyle, CardStyle, CodeTheme, Palette, PaletteOverrides};
 
 /// Returns the installed monospaced font family names usable for the code image font picker.
 /// The list is computed once and cached for the process lifetime.

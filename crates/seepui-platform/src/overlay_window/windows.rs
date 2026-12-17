@@ -10,10 +10,13 @@
 //! - Smooth deferred screen-space dragging + native opacity (`Alt+Wheel`) + auto-scroll wheel injection
 
 use std::mem::size_of;
+use std::sync::OnceLock;
 
-use windows::Win32::Foundation::{COLORREF, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, SetLastError, WIN32_ERROR, WPARAM};
+use windows::Win32::Foundation::{COLORREF, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SetLastError, WIN32_ERROR, WPARAM};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
-use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
@@ -21,6 +24,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
+    CHILDID_SELF, EVENT_OBJECT_SHOW, GA_ROOT, GetAncestor, GetSystemMetrics, HICON, ICON_BIG,
+    IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED, LoadImageW, OBJID_WINDOW, SM_CXICON, SM_CYICON,
+    SendMessageW, WINEVENT_OUTOFCONTEXT, WM_GETICON, WM_SETICON,
     EnumWindows, GW_HWNDNEXT, GWL_EXSTYLE, GWLP_HWNDPARENT, GetCursorPos, GetTopWindow, GetWindow,
     GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST,
     IsWindowVisible, LWA_ALPHA, SMTO_ABORTIFHUNG, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
@@ -29,7 +35,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ShowWindow, WDA_EXCLUDEFROMCAPTURE, WHEEL_DELTA, WM_MOUSEWHEEL, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
-use windows::core::BOOL;
+use windows::core::{BOOL, PCWSTR};
 
 pub fn supports_native_window_drag() -> bool {
     true
@@ -54,6 +60,99 @@ pub fn release_unused_memory() {
 pub fn set_process_name(_name: &str) {}
 
 pub fn set_app_icon_png(_png_bytes: &[u8]) {}
+
+/// Large icon loaded once from the executable (0 = unavailable, e.g. resource missing).
+static EXE_BIG_ICON: OnceLock<isize> = OnceLock::new();
+
+fn exe_big_icon() -> Option<HICON> {
+    let raw = *EXE_BIG_ICON.get_or_init(|| unsafe {
+        let Ok(module) = GetModuleHandleW(None) else {
+            return 0;
+        };
+        // Resource 1 is the `.ico` that `seepui.rc` embeds in SeePUI.exe. `LR_SHARED` lets the
+        // system own the handle, so it is never destroyed while windows use it.
+        LoadImageW(
+            Some(HINSTANCE(module.0)),
+            PCWSTR(1 as *const u16),
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXICON),
+            GetSystemMetrics(SM_CYICON),
+            LR_DEFAULTCOLOR | LR_SHARED,
+        )
+        .map(|handle| handle.0 as isize)
+        .unwrap_or(0)
+    });
+    (raw != 0).then_some(HICON(raw as *mut core::ffi::c_void))
+}
+
+/// Sets the exe icon as `hwnd`'s large icon if it is a top-level window of this thread that has
+/// none yet. Only this thread's windows: a `SendMessage` to another thread could block the UI.
+fn apply_exe_big_icon(hwnd: HWND, icon: HICON) {
+    unsafe {
+        if hwnd.is_invalid()
+            || GetWindowThreadProcessId(hwnd, None) != GetCurrentThreadId()
+            || GetAncestor(hwnd, GA_ROOT) != hwnd
+        {
+            return;
+        }
+        let big = WPARAM(ICON_BIG as usize);
+        if SendMessageW(hwnd, WM_GETICON, Some(big), Some(LPARAM(0))).0 != 0 {
+            return;
+        }
+        SendMessageW(hwnd, WM_SETICON, Some(big), Some(LPARAM(icon.0 as isize)));
+    }
+}
+
+unsafe extern "system" fn on_window_shown(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _event_thread: u32,
+    _event_time: u32,
+) {
+    if id_object == OBJID_WINDOW.0
+        && id_child == CHILDID_SELF as i32
+        && let Some(icon) = exe_big_icon()
+    {
+        apply_exe_big_icon(hwnd, icon);
+    }
+}
+
+unsafe extern "system" fn apply_exe_big_icon_enum(hwnd: HWND, _lparam: LPARAM) -> BOOL {
+    if unsafe { IsWindowVisible(hwnd) }.as_bool()
+        && let Some(icon) = exe_big_icon()
+    {
+        apply_exe_big_icon(hwnd, icon);
+    }
+    BOOL(1)
+}
+
+pub fn install_app_window_big_icons() {
+    static INSTALLED: OnceLock<()> = OnceLock::new();
+    INSTALLED.get_or_init(|| {
+        if exe_big_icon().is_none() {
+            return;
+        }
+        unsafe {
+            // Out-of-context hook limited to this process: Windows queues each event to this
+            // thread and runs the callback while the thread pumps messages, so the windows CPUI
+            // opens later get the icon as soon as they appear.
+            let _ = SetWinEventHook(
+                EVENT_OBJECT_SHOW,
+                EVENT_OBJECT_SHOW,
+                None,
+                Some(on_window_shown),
+                GetCurrentProcessId(),
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            );
+            // Windows that were already visible before the hook existed.
+            let _ = EnumWindows(Some(apply_exe_big_icon_enum), LPARAM(0));
+        }
+    });
+}
 
 pub fn set_dock_visible(_visible: bool) {}
 

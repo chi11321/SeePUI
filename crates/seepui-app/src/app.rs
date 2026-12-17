@@ -3074,6 +3074,8 @@ impl App for SeePuiApp {
         // Initialize OS status bar / system tray icon (plus native macOS Apple application menu bar).
         if !self.tray_init_attempted {
             self.tray_init_attempted = true;
+            // Give windows the exe's large icon for the taskbar and Alt+Tab (Windows only).
+            seepui_platform::install_app_window_big_icons();
             #[cfg(target_os = "macos")]
             if let Some(png) = crate::icons::render_app_icon_png(512) {
                 seepui_platform::set_app_icon_png(&png);
@@ -3719,6 +3721,11 @@ impl App for SeePuiApp {
             self.set_dock_visible(true);
             app.open_window(Window::MAIN, Self::main_window_options());
             opened_foreground_window = true;
+        }
+
+        // Redraw the tray glyph if the Windows taskbar switched between light and dark.
+        if let Some(tray) = self.tray_service.as_mut() {
+            tray.sync_taskbar_theme();
         }
 
         let mut pending_cmds: Vec<TrayCommand> = self

@@ -65,6 +65,8 @@ pub fn set_process_name(_name: &str) {}
 
 pub fn set_app_icon_png(_png_bytes: &[u8]) {}
 
+pub fn install_app_window_big_icons() {}
+
 pub fn set_dock_visible(_visible: bool) {}
 
 pub fn deactivate_app() {}

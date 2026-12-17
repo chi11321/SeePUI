@@ -1150,14 +1150,15 @@ pub struct CodeImagePreview {
 }
 
 impl CodeImagePreview {
-    /// Drops the image and forgets what it was rendered from, keeping the generation counter so
-    /// a render still in flight cannot be mistaken for a later one.
+    /// Drops the image and forgets what it was rendered from. The generation moves on, so a
+    /// render still in flight is dropped when it comes back instead of refilling `image`.
     pub fn clear(&mut self) {
         self.image = None;
         self.error = None;
         self.requested = None;
         self.changed_at = None;
         self.in_flight = false;
+        self.generation += 1;
     }
 }
 

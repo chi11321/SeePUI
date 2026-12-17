@@ -76,8 +76,9 @@ enum CodeImageWorkerResult {
     },
     Rendered {
         language: CodeLanguage,
-        width: u32,
-        height: u32,
+        /// The pixels behind `png`, kept until the copy: Windows writes them as `CF_DIBV5`
+        /// beside the PNG, which needs no open window.
+        image: RgbaImage,
         png: Vec<u8>,
     },
     Failed(String),
@@ -164,7 +165,8 @@ pub struct SeePuiApp {
     /// rendering, and PNG encoding (keeps the worker's `FontSystem` warm without blocking the UI).
     code_image_req_tx: Option<Sender<CodeImageJob>>,
     code_image_res_rx: Option<Receiver<CodeImageWorkerResult>>,
-    /// PNG bytes loaded on a background thread for History Copy, flushed on the next UI pass.
+    /// PNG bytes the next UI pass copies: History Copy loads, and code images the direct copy in
+    /// `update` could not place.
     pending_clipboard_png: Option<Vec<u8>>,
     /// Deferred post-window-close memory trim timestamp so `release_unused_memory()` runs AFTER
     /// CPUI destroys closed windows' framebuffers / `IOSurface`s and AppKit drains autorelease pools.
@@ -2828,12 +2830,10 @@ fn render_code_image_job(source: &str, opts: &CodeImageOptions) -> CodeImageWork
         Ok(img) => img,
         Err(err) => return CodeImageWorkerResult::Failed(err),
     };
-    let (width, height) = (image.width(), image.height());
     match image.encode_png() {
         Ok(png) => CodeImageWorkerResult::Rendered {
             language: opts.language,
-            width,
-            height,
+            image,
             png,
         },
         Err(err) => CodeImageWorkerResult::Failed(err.to_string()),
@@ -3183,12 +3183,32 @@ impl App for SeePuiApp {
                 }
                 CodeImageWorkerResult::Rendered {
                     language,
-                    width,
-                    height,
+                    image,
                     png,
                 } => {
-                    self.record_history_png(width, height, &png, HistoryAction::Copy, None);
-                    if self.clipboard.copy_png_bytes(&png).is_ok() {
+                    self.record_history_png(
+                        image.width(),
+                        image.height(),
+                        &png,
+                        HistoryAction::Copy,
+                        None,
+                    );
+                    // The tray and the hotkey often get here with no window open, so `ui`, which
+                    // copies a parked PNG, may not run for a long time: copy now instead.
+                    let copied = self
+                        .clipboard
+                        .copy_png_with_sdr_fallback(&png, Some(&image))
+                        .is_ok();
+                    // Linux has no direct PNG write. A shown window's CPUI copy keeps the
+                    // clipboard for the app's lifetime, so park for that; with none shown, arboard
+                    // copies now, and the image outlives the call only if a clipboard manager
+                    // takes it over.
+                    #[cfg(all(unix, not(target_os = "macos")))]
+                    let copied = copied
+                        || (!app.windows().iter().any(|&w| app.is_window_visible(w))
+                            && self.clipboard.copy_image(&image).is_ok());
+                    drop(image);
+                    if copied {
                         self.state.status_message = t!(
                             "status-code-image-created",
                             language = language.display_name()

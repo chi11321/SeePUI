@@ -49,7 +49,7 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                 cancel = true;
             }
 
-            ui.container(Style::column().w_fill().h_fill().px(22).pb(20).gap(14))
+            ui.container(Style::column().w_fill().h_fill().px(22).pt(16).pb(20).gap(14))
                 .children(|ui| {
                     ui.container(Style::row().w_fill())
                         .text_size(12)

@@ -67,7 +67,30 @@ enum CodeImageJob {
         source: String,
         opts: CodeImageOptions,
     },
+    /// Render the sample snippet for the Settings preview (no PNG, no clipboard).
+    Preview {
+        generation: u64,
+        opts: CodeImageOptions,
+    },
 }
+
+/// The snippet the Settings preview renders: a doc comment in Chinese shows the CJK fallback and
+/// the comment slant, and the rest touches every common token color.
+const CODE_IMAGE_PREVIEW_SOURCE: &str = "use std::time::Duration;
+
+/// 截图完成后，编码为 PNG 并写入剪贴板
+pub fn copy_capture(image: &RgbaImage, delay: u64) -> Result<()> {
+    let png = encode_png(image)?;
+    std::thread::sleep(Duration::from_millis(delay));
+    clipboard::write_png(&png)?;
+    Ok(())
+}
+";
+
+/// How long the code image settings must stay unchanged before the preview re-renders.
+const CODE_IMAGE_PREVIEW_SETTLE: Duration = Duration::from_millis(150);
+/// Smallest gap between the preview's card and the edges of its box, in logical pixels.
+const CODE_IMAGE_PREVIEW_MARGIN: f32 = 16.0;
 
 /// Result delivered from the background `seepui-codeimage` worker thread back to the UI thread.
 enum CodeImageWorkerResult {
@@ -82,6 +105,11 @@ enum CodeImageWorkerResult {
         png: Vec<u8>,
     },
     Failed(String),
+    /// The Settings preview numbered `generation`.
+    Preview {
+        generation: u64,
+        image: Result<RgbaImage, String>,
+    },
 }
 
 /// What the toolbar customization tab's drag preview paints in its custom area: the icon bitmap
@@ -437,6 +465,23 @@ impl SeePuiApp {
             seepui_platform::release_unused_memory();
             self.schedule_memory_trim();
         }
+    }
+
+    /// Drops the Code Image tab's preview once it is out of sight (another tab, or Settings
+    /// closed); it renders again when the tab comes back.
+    pub fn release_code_image_preview(&mut self) {
+        let preview = &mut self.state.code_image_preview;
+        if preview.image.is_none() && preview.requested.is_none() {
+            return;
+        }
+        preview.clear();
+        self.schedule_memory_trim();
+    }
+
+    /// Frees what only the Settings window shows, when it closes or hides.
+    pub fn release_settings_caches(&mut self) {
+        self.clear_history_thumbs();
+        self.release_code_image_preview();
     }
 
     /// Lazily starts the single persistent background worker thread for History thumbnail decoding.
@@ -2107,6 +2152,15 @@ impl SeePuiApp {
                         CodeImageJob::Render { source, opts } => {
                             render_code_image_job(&source, &opts)
                         }
+                        CodeImageJob::Preview { generation, opts } => {
+                            CodeImageWorkerResult::Preview {
+                                generation,
+                                image: seepui_codeimage::render_code_image(
+                                    CODE_IMAGE_PREVIEW_SOURCE,
+                                    &opts,
+                                ),
+                            }
+                        }
                     };
                     let should_trim = matches!(result, CodeImageWorkerResult::Rendered { .. });
                     let _ = res_tx.send(result);
@@ -2132,10 +2186,69 @@ impl SeePuiApp {
             max_width: None,
             scale: 2.0,
             theme: seepui_codeimage::CodeTheme::parse(&cfg.theme),
+            background: seepui_codeimage::BackgroundStyle::parse(&cfg.background),
             font_family: Some(cfg.font_family.clone()).filter(|s| !s.trim().is_empty()),
             overrides: code_image_palette_overrides(&cfg.colors),
             ..Default::default()
         }
+    }
+
+    /// Keeps the Settings preview in step with the code image settings. The first preview
+    /// renders at once; after that a change waits until the settings have been still for
+    /// [`CODE_IMAGE_PREVIEW_SETTLE`], then the sample renders on the code image worker.
+    ///
+    /// The sample renders at exactly `box_size`, the preview box's logical size as last laid
+    /// out, so its background fills the box; a new size renders again like a new setting.
+    ///
+    /// Returns when the Settings window should draw again to check, while a render is pending
+    /// or in flight, or the box has not been laid out yet.
+    pub fn refresh_code_image_preview(&mut self, box_size: (f32, f32)) -> Option<Duration> {
+        const POLL: Duration = Duration::from_millis(100);
+        // Whole pixels, rounded up: the box clips the fraction, where a gap would show.
+        let size = [box_size.0.max(0.0).ceil() as u32, box_size.1.max(0.0).ceil() as u32];
+        if size[0] < 2 || size[1] < 2 {
+            return Some(Duration::from_millis(16));
+        }
+        let current = &self.state.config.code_image;
+        let preview = &mut self.state.code_image_preview;
+        if preview
+            .requested
+            .as_ref()
+            .is_some_and(|(config, at)| config == current && *at == size)
+        {
+            preview.changed_at = None;
+            return preview.in_flight.then_some(POLL);
+        }
+        let now = Instant::now();
+        let changed_at = *preview.changed_at.get_or_insert(now);
+        if preview.requested.is_some() {
+            let still_for = now.saturating_duration_since(changed_at);
+            if still_for < CODE_IMAGE_PREVIEW_SETTLE {
+                return Some(CODE_IMAGE_PREVIEW_SETTLE - still_for);
+            }
+        }
+        preview.requested = Some((current.clone(), size));
+        preview.changed_at = None;
+        preview.generation += 1;
+        let generation = preview.generation;
+        let opts = CodeImageOptions {
+            fit: Some(seepui_codeimage::FitCanvas {
+                width: size[0] as f32,
+                height: size[1] as f32,
+                margin: CODE_IMAGE_PREVIEW_MARGIN,
+            }),
+            ..self.code_image_options(CodeLanguage::Rust)
+        };
+        self.ensure_code_image_worker();
+        let sent = self
+            .code_image_req_tx
+            .as_ref()
+            .is_some_and(|tx| tx.send(CodeImageJob::Preview { generation, opts }).is_ok());
+        self.state.code_image_preview.in_flight = sent;
+        if !sent {
+            self.state.code_image_preview.error = Some("code image worker unavailable".into());
+        }
+        Some(POLL)
     }
 
     /// Opens or focuses the manual language picker dialog for `source`.
@@ -2245,7 +2358,7 @@ impl SeePuiApp {
 
         self.restore_main_after_capture = false;
         if app.windows().contains(&Window::MAIN) && app.is_window_visible(Window::MAIN) {
-            self.clear_history_thumbs();
+            self.release_settings_caches();
             app.close_window(Window::MAIN);
             self.pending_capture_at = Some(Instant::now() + Duration::from_millis(160));
             self.schedule_wake(Duration::from_millis(170));
@@ -3230,6 +3343,21 @@ impl App for SeePuiApp {
                     self.state.status_message = t!("code-image-failed", error = err).to_string();
                     self.wake_now();
                 }
+                CodeImageWorkerResult::Preview { generation, image } => {
+                    let preview = &mut self.state.code_image_preview;
+                    if generation == preview.generation {
+                        preview.in_flight = false;
+                        match image {
+                            Ok(img) => {
+                                let (w, h) = (img.width(), img.height());
+                                preview.image = Bitmap::from_rgba(w, h, img.into_arc_bytes())
+                                    .map(|bmp| (bmp, w, h));
+                                preview.error = None;
+                            }
+                            Err(err) => preview.error = Some(err),
+                        }
+                    }
+                }
             }
         }
 
@@ -3842,7 +3970,7 @@ impl App for SeePuiApp {
             .any(|&id| capture_overlay_window(id) == window);
 
         if window == Window::MAIN {
-            self.clear_history_thumbs();
+            self.release_settings_caches();
             self.notify_foreground_window_closed();
         } else if window == about_window() {
             self.notify_foreground_window_closed();

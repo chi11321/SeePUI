@@ -1,9 +1,11 @@
+#[cfg(any(all(feature = "os-hotkey", target_os = "linux"), test))]
+mod linux;
 #[cfg(all(feature = "os-hotkey", target_os = "macos"))]
 mod macos;
 
-#[cfg(all(feature = "os-hotkey", not(target_os = "macos")))]
+#[cfg(all(feature = "os-hotkey", target_os = "windows"))]
 use std::collections::{HashMap, HashSet};
-#[cfg(all(feature = "os-hotkey", not(target_os = "macos")))]
+#[cfg(all(feature = "os-hotkey", target_os = "windows"))]
 use std::sync::{Arc, Mutex};
 
 /// Global shortcut actions that wake the CPUI event loop via `cpui::Waker`.
@@ -19,15 +21,18 @@ pub struct GlobalHotkeyService {
     #[cfg(all(feature = "os-hotkey", target_os = "macos"))]
     backend: macos::MacHotkeyBackend,
 
-    #[cfg(all(feature = "os-hotkey", not(target_os = "macos")))]
+    #[cfg(all(feature = "os-hotkey", target_os = "linux"))]
+    backend: linux::LinuxHotkeyBackend,
+
+    #[cfg(all(feature = "os-hotkey", target_os = "windows"))]
     manager: global_hotkey::GlobalHotKeyManager,
-    #[cfg(all(feature = "os-hotkey", not(target_os = "macos")))]
+    #[cfg(all(feature = "os-hotkey", target_os = "windows"))]
     id_map: Arc<Mutex<HashMap<u32, HotkeyAction>>>,
-    #[cfg(all(feature = "os-hotkey", not(target_os = "macos")))]
+    #[cfg(all(feature = "os-hotkey", target_os = "windows"))]
     registered: Vec<global_hotkey::hotkey::HotKey>,
-    #[cfg(all(feature = "os-hotkey", not(target_os = "macos")))]
+    #[cfg(all(feature = "os-hotkey", target_os = "windows"))]
     registered_actions: HashSet<HotkeyAction>,
-    #[cfg(all(feature = "os-hotkey", not(target_os = "macos")))]
+    #[cfg(all(feature = "os-hotkey", target_os = "windows"))]
     active_specs: Option<(String, String, String)>,
 }
 
@@ -42,7 +47,14 @@ impl GlobalHotkeyService {
             })
         }
 
-        #[cfg(all(feature = "os-hotkey", not(target_os = "macos")))]
+        #[cfg(all(feature = "os-hotkey", target_os = "linux"))]
+        {
+            Ok(Self {
+                backend: linux::LinuxHotkeyBackend::new(on_action)?,
+            })
+        }
+
+        #[cfg(all(feature = "os-hotkey", target_os = "windows"))]
         {
             use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
@@ -73,7 +85,10 @@ impl GlobalHotkeyService {
             })
         }
 
-        #[cfg(not(feature = "os-hotkey"))]
+        #[cfg(not(all(
+            feature = "os-hotkey",
+            any(target_os = "macos", target_os = "linux", target_os = "windows")
+        )))]
         {
             let _ = on_action;
             Ok(Self {})
@@ -82,15 +97,18 @@ impl GlobalHotkeyService {
 
     /// Returns whether the given global shortcut action is currently active.
     pub fn is_registered(&self, action: HotkeyAction) -> bool {
-        #[cfg(all(feature = "os-hotkey", target_os = "macos"))]
+        #[cfg(all(feature = "os-hotkey", any(target_os = "macos", target_os = "linux")))]
         {
             self.backend.is_registered(action)
         }
-        #[cfg(all(feature = "os-hotkey", not(target_os = "macos")))]
+        #[cfg(all(feature = "os-hotkey", target_os = "windows"))]
         {
             self.registered_actions.contains(&action)
         }
-        #[cfg(not(feature = "os-hotkey"))]
+        #[cfg(not(all(
+            feature = "os-hotkey",
+            any(target_os = "macos", target_os = "linux", target_os = "windows")
+        )))]
         {
             let _ = action;
             false
@@ -107,13 +125,13 @@ impl GlobalHotkeyService {
         pin_spec: &str,
         code_image_spec: &str,
     ) -> Result<(), String> {
-        #[cfg(all(feature = "os-hotkey", target_os = "macos"))]
+        #[cfg(all(feature = "os-hotkey", any(target_os = "macos", target_os = "linux")))]
         {
             self.backend
                 .sync_bindings(capture_spec, pin_spec, code_image_spec)
         }
 
-        #[cfg(all(feature = "os-hotkey", not(target_os = "macos")))]
+        #[cfg(all(feature = "os-hotkey", target_os = "windows"))]
         {
             let desired = (
                 capture_spec.to_owned(),
@@ -180,7 +198,10 @@ impl GlobalHotkeyService {
             }
         }
 
-        #[cfg(not(feature = "os-hotkey"))]
+        #[cfg(not(all(
+            feature = "os-hotkey",
+            any(target_os = "macos", target_os = "linux", target_os = "windows")
+        )))]
         {
             let _ = (capture_spec, pin_spec, code_image_spec);
             Ok(())
@@ -190,11 +211,11 @@ impl GlobalHotkeyService {
     /// Temporarily unregisters all active global hotkeys (used while recording a new shortcut
     /// in Settings so the OS does not intercept the keystroke before the recorder sees it).
     pub fn suspend(&mut self) {
-        #[cfg(all(feature = "os-hotkey", target_os = "macos"))]
+        #[cfg(all(feature = "os-hotkey", any(target_os = "macos", target_os = "linux")))]
         {
             self.backend.suspend();
         }
-        #[cfg(all(feature = "os-hotkey", not(target_os = "macos")))]
+        #[cfg(all(feature = "os-hotkey", target_os = "windows"))]
         {
             if self.active_specs.is_some() || !self.registered.is_empty() {
                 self.unregister_all_inner();
@@ -203,7 +224,7 @@ impl GlobalHotkeyService {
         }
     }
 
-    #[cfg(all(feature = "os-hotkey", not(target_os = "macos")))]
+    #[cfg(all(feature = "os-hotkey", target_os = "windows"))]
     fn unregister_all_inner(&mut self) {
         if !self.registered.is_empty() {
             let _ = self.manager.unregister_all(&self.registered);
@@ -216,14 +237,14 @@ impl GlobalHotkeyService {
     }
 }
 
-#[cfg(all(feature = "os-hotkey", not(target_os = "macos")))]
+#[cfg(all(feature = "os-hotkey", target_os = "windows"))]
 impl Drop for GlobalHotkeyService {
     fn drop(&mut self) {
         self.unregister_all_inner();
     }
 }
 
-#[cfg(all(feature = "os-hotkey", not(target_os = "macos")))]
+#[cfg(all(feature = "os-hotkey", target_os = "windows"))]
 fn parse_hotkey_spec(spec: &str) -> Option<global_hotkey::hotkey::HotKey> {
     use global_hotkey::hotkey::{CMD_OR_CTRL, HotKey, Modifiers};
 
@@ -246,7 +267,7 @@ fn parse_hotkey_spec(spec: &str) -> Option<global_hotkey::hotkey::HotKey> {
     Some(HotKey::new(mods_opt, code))
 }
 
-#[cfg(all(feature = "os-hotkey", not(target_os = "macos")))]
+#[cfg(all(feature = "os-hotkey", target_os = "windows"))]
 fn parse_key_code(token: &str) -> Option<global_hotkey::hotkey::Code> {
     use global_hotkey::hotkey::Code;
 
@@ -329,7 +350,7 @@ fn parse_key_code(token: &str) -> Option<global_hotkey::hotkey::Code> {
     Some(code)
 }
 
-#[cfg(all(test, feature = "os-hotkey", not(target_os = "macos")))]
+#[cfg(all(test, feature = "os-hotkey", target_os = "windows"))]
 mod tests {
     use super::*;
     use global_hotkey::hotkey::{CMD_OR_CTRL, Code, Modifiers};

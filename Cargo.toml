@@ -103,6 +103,6 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = ["
 objc2-foundation = { version = "0.3", default-features = false, features = ["alloc", "NSArray", "NSData", "NSError", "NSGeometry", "NSProcessInfo", "NSString", "objc2-core-foundation"] }
 objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["SCShareableContent", "SCStream", "SCScreenshotManager", "block2", "objc2-core-foundation", "objc2-core-graphics"] }
 windows = "0.62"
-x11rb = { version = "0.13", default-features = false, features = ["shape", "xtest"] }
+x11rb = { version = "0.13", default-features = false, features = ["shape", "xkb", "xtest"] }
 pure-onnx-ocr = "0.3"
 betlang = "0.1"

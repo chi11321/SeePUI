@@ -25,8 +25,10 @@ use x11rb::wrapper::ConnectionExt as _;
 const NET_WM_STATE_ADD: u32 = 1;
 
 fn connect_x11() -> Option<(RustConnection, Window)> {
-    // Prefer not to touch XWayland when running natively on Wayland without X11 windows.
-    if std::env::var_os("DISPLAY").is_none() {
+    // On Wayland sessions winit creates native Wayland surfaces (`wl_surface`) that are absent
+    // from XWayland's window tree, and XWayland's `query_pointer` returns stale coordinates when
+    // the pointer is over native Wayland windows. Skip X11 helpers completely on Wayland.
+    if is_wayland_session() || std::env::var_os("DISPLAY").is_none() {
         return None;
     }
     let (conn, screen_num) = x11rb::connect(None).ok()?;
@@ -35,12 +37,42 @@ fn connect_x11() -> Option<(RustConnection, Window)> {
 }
 
 /// Whether this is a Wayland session, where XWayland's root window does not see pointer state
-/// over native Wayland surfaces.
+/// over native Wayland surfaces and client-side top-level positioning is forbidden.
 fn is_wayland_session() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some()
-        && std::env::var("XDG_SESSION_TYPE")
+        || std::env::var("XDG_SESSION_TYPE")
             .map(|s| s.eq_ignore_ascii_case("wayland"))
             .unwrap_or(false)
+}
+
+/// Reads the X11 desktop scale factor (`Xft.dpi / 96.0`, matching `xcap` and `winit`) so logical
+/// coordinates from CPUI convert accurately to/from X11 physical pixels on HiDPI X11 setups.
+fn x11_dpi_scale(conn: &RustConnection, root: Window) -> f64 {
+    let reply = conn
+        .get_property(
+            false,
+            root,
+            AtomEnum::RESOURCE_MANAGER,
+            AtomEnum::STRING,
+            0,
+            1024,
+        )
+        .ok()
+        .and_then(|c| c.reply().ok());
+    let Some(reply) = reply else {
+        return 1.0;
+    };
+    let text = String::from_utf8_lossy(&reply.value);
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("Xft.dpi:")
+            && let Ok(dpi) = rest.trim().parse::<f64>()
+            && dpi.is_finite()
+            && dpi >= 48.0
+        {
+            return (dpi / 96.0).clamp(1.0, 4.0);
+        }
+    }
+    1.0
 }
 
 pub fn supports_native_window_drag() -> bool {
@@ -228,11 +260,12 @@ pub fn promote_capture_overlay_window(
             b"_NET_WM_STATE_SKIP_TASKBAR",
         ],
     );
+    let scale = x11_dpi_scale(&conn, root);
     let aux = ConfigureWindowAux::new()
-        .x(logical_x.round() as i32)
-        .y(logical_y.round() as i32)
-        .width(logical_w.round().max(1.0) as u32)
-        .height(logical_h.round().max(1.0) as u32)
+        .x((logical_x * scale).round() as i32)
+        .y((logical_y * scale).round() as i32)
+        .width((logical_w * scale).round().max(1.0) as u32)
+        .height((logical_h * scale).round().max(1.0) as u32)
         .stack_mode(StackMode::ABOVE);
     let _ = conn.configure_window(win, &aux);
     if make_key {
@@ -249,6 +282,18 @@ pub fn promote_capture_toolbar_window(title: &str) -> bool {
     let Some(win) = find_window_by_title(&conn, root, title) else {
         return false;
     };
+    if let (Some(wm_type), Some(utility)) = (
+        intern(&conn, b"_NET_WM_WINDOW_TYPE"),
+        intern(&conn, b"_NET_WM_WINDOW_TYPE_UTILITY"),
+    ) {
+        let _ = conn.change_property32(
+            PropMode::REPLACE,
+            win,
+            wm_type,
+            AtomEnum::ATOM,
+            &[utility],
+        );
+    }
     send_net_wm_state(
         &conn,
         root,
@@ -300,11 +345,12 @@ pub fn promote_scroll_frame_window(
     );
     // Set an empty XShape input region so all clicks & scroll-wheel events pass straight through.
     let _ = shape::rectangles(&conn, SO::SET, SK::INPUT, ClipOrdering::UNSORTED, win, 0, 0, &[]);
+    let scale = x11_dpi_scale(&conn, root);
     let aux = ConfigureWindowAux::new()
-        .x(logical_x.round() as i32)
-        .y(logical_y.round() as i32)
-        .width(logical_w.round().max(1.0) as u32)
-        .height(logical_h.round().max(1.0) as u32)
+        .x((logical_x * scale).round() as i32)
+        .y((logical_y * scale).round() as i32)
+        .width((logical_w * scale).round().max(1.0) as u32)
+        .height((logical_h * scale).round().max(1.0) as u32)
         .stack_mode(StackMode::ABOVE);
     let _ = conn.configure_window(win, &aux);
     let _ = conn.flush();
@@ -330,11 +376,12 @@ pub fn promote_scroll_auxiliary_window(
         win,
         &[b"_NET_WM_STATE_ABOVE", b"_NET_WM_STATE_SKIP_TASKBAR"],
     );
+    let scale = x11_dpi_scale(&conn, root);
     let aux = ConfigureWindowAux::new()
-        .x(logical_x.round() as i32)
-        .y(logical_y.round() as i32)
-        .width(logical_w.round().max(1.0) as u32)
-        .height(logical_h.round().max(1.0) as u32)
+        .x((logical_x * scale).round() as i32)
+        .y((logical_y * scale).round() as i32)
+        .width((logical_w * scale).round().max(1.0) as u32)
+        .height((logical_h * scale).round().max(1.0) as u32)
         .stack_mode(StackMode::ABOVE);
     let _ = conn.configure_window(win, &aux);
     let _ = conn.flush();
@@ -360,11 +407,12 @@ pub fn promote_pin_window(
         win,
         &[b"_NET_WM_STATE_ABOVE", b"_NET_WM_STATE_SKIP_TASKBAR"],
     );
+    let scale = x11_dpi_scale(&conn, root);
     let aux = ConfigureWindowAux::new()
-        .x(logical_x.round() as i32)
-        .y(logical_y.round() as i32)
-        .width(logical_w.round().max(1.0) as u32)
-        .height(logical_h.round().max(1.0) as u32)
+        .x((logical_x * scale).round() as i32)
+        .y((logical_y * scale).round() as i32)
+        .width((logical_w * scale).round().max(1.0) as u32)
+        .height((logical_h * scale).round().max(1.0) as u32)
         .stack_mode(StackMode::ABOVE);
     let _ = conn.configure_window(win, &aux);
     let _ = conn.flush();
@@ -391,8 +439,12 @@ pub fn set_window_alpha(title: &str, alpha: f64) -> bool {
 
 pub fn current_mouse_location_screen() -> Option<(f64, f64)> {
     let (conn, root) = connect_x11()?;
+    let scale = x11_dpi_scale(&conn, root);
     let reply = conn.query_pointer(root).ok()?.reply().ok()?;
-    Some((f64::from(reply.root_x), f64::from(reply.root_y)))
+    Some((
+        f64::from(reply.root_x) / scale,
+        f64::from(reply.root_y) / scale,
+    ))
 }
 
 pub fn current_mouse_location_top_left() -> Option<(f64, f64)> {
@@ -441,6 +493,7 @@ pub fn warp_cursor_top_left(logical_x: f64, logical_y: f64) -> bool {
     let Some((conn, root)) = connect_x11() else {
         return false;
     };
+    let scale = x11_dpi_scale(&conn, root);
     let ok = conn
         .warp_pointer(
             x11rb::NONE,
@@ -449,8 +502,8 @@ pub fn warp_cursor_top_left(logical_x: f64, logical_y: f64) -> bool {
             0,
             0,
             0,
-            logical_x.round() as i16,
-            logical_y.round() as i16,
+            (logical_x * scale).round() as i16,
+            (logical_y * scale).round() as i16,
         )
         .is_ok();
     let _ = conn.flush();
@@ -465,6 +518,7 @@ pub fn get_window_origin_screen(title: &str) -> Option<(f64, f64)> {
 pub fn get_window_frame_top_left(title: &str) -> Option<(f64, f64, f64, f64)> {
     let (conn, root) = connect_x11()?;
     let win = find_window_by_title(&conn, root, title)?;
+    let scale = x11_dpi_scale(&conn, root);
     let geom = conn.get_geometry(win).ok()?.reply().ok()?;
     let pos = conn
         .translate_coordinates(win, root, 0, 0)
@@ -472,10 +526,10 @@ pub fn get_window_frame_top_left(title: &str) -> Option<(f64, f64, f64, f64)> {
         .reply()
         .ok()?;
     Some((
-        f64::from(pos.dst_x),
-        f64::from(pos.dst_y),
-        f64::from(geom.width),
-        f64::from(geom.height),
+        f64::from(pos.dst_x) / scale,
+        f64::from(pos.dst_y) / scale,
+        f64::from(geom.width) / scale,
+        f64::from(geom.height) / scale,
     ))
 }
 
@@ -486,9 +540,10 @@ pub fn set_window_origin_screen(title: &str, x: f64, y: f64) -> bool {
     let Some(win) = find_window_by_title(&conn, root, title) else {
         return false;
     };
+    let scale = x11_dpi_scale(&conn, root);
     let aux = ConfigureWindowAux::new()
-        .x(x.round() as i32)
-        .y(y.round() as i32);
+        .x((x * scale).round() as i32)
+        .y((y * scale).round() as i32);
     let ok = conn.configure_window(win, &aux).is_ok();
     let _ = conn.flush();
     ok
@@ -501,11 +556,12 @@ pub fn set_window_frame_top_left(title: &str, x: f64, y: f64, w: f64, h: f64) ->
     let Some(win) = find_window_by_title(&conn, root, title) else {
         return false;
     };
+    let scale = x11_dpi_scale(&conn, root);
     let aux = ConfigureWindowAux::new()
-        .x(x.round() as i32)
-        .y(y.round() as i32)
-        .width(w.round().max(1.0) as u32)
-        .height(h.round().max(1.0) as u32);
+        .x((x * scale).round() as i32)
+        .y((y * scale).round() as i32)
+        .width((w * scale).round().max(1.0) as u32)
+        .height((h * scale).round().max(1.0) as u32);
     let ok = conn.configure_window(win, &aux).is_ok();
     let _ = conn.flush();
     ok
@@ -518,6 +574,7 @@ pub fn post_scroll_wheel_at(logical_x: f64, logical_y: f64, delta_pixels: i32) -
     if delta_pixels == 0 {
         return false;
     }
+    let scale = x11_dpi_scale(&conn, root);
     let _ = conn.warp_pointer(
         x11rb::NONE,
         root,
@@ -525,8 +582,8 @@ pub fn post_scroll_wheel_at(logical_x: f64, logical_y: f64, delta_pixels: i32) -
         0,
         0,
         0,
-        logical_x.round() as i16,
-        logical_y.round() as i16,
+        (logical_x * scale).round() as i16,
+        (logical_y * scale).round() as i16,
     );
     // X11 Button 5 = scroll down (reveal lower content), Button 4 = scroll up.
     let button: u8 = if delta_pixels < 0 { 5 } else { 4 };

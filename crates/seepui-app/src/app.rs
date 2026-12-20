@@ -174,8 +174,14 @@ pub struct SeePuiApp {
     pending_save_history_png: Option<Vec<u8>>,
     /// History action type for the pending Save dialog (`Save` vs `Scroll`).
     pending_save_action: HistoryAction,
-    /// Result of the native Save dialog running on a worker thread (Windows), drained by `update()`.
+    /// Result of the native Save dialog running on a worker thread (Windows / Linux), drained by `update()`.
     save_dialog_rx: Option<Receiver<Option<PathBuf>>>,
+    /// On Linux (especially Wayland where X11 `unmap_window` does not apply), hide capture windows
+    /// via CPUI while the native Save dialog is open and restore them if cancelled.
+    #[cfg(target_os = "linux")]
+    pending_hide_capture_for_save: bool,
+    #[cfg(target_os = "linux")]
+    pending_restore_capture_after_save: bool,
     /// Single background worker request queue for asynchronous History thumbnail decoding.
     history_thumb_req_tx: Option<Sender<(u64, u64, PathBuf)>>,
     /// Background worker result queue for asynchronous History thumbnail decoding.
@@ -252,6 +258,10 @@ impl SeePuiApp {
             pending_save_history_png: None,
             pending_save_action: HistoryAction::Save,
             save_dialog_rx: None,
+            #[cfg(target_os = "linux")]
+            pending_hide_capture_for_save: false,
+            #[cfg(target_os = "linux")]
+            pending_restore_capture_after_save: false,
             history_thumb_req_tx: None,
             history_thumb_res_rx: None,
             history_thumb_gen: Arc::new(AtomicU64::new(0)),
@@ -970,11 +980,21 @@ impl SeePuiApp {
         self.hide_all_capture_windows_immediately();
         seepui_platform::release_unused_memory();
         let (filter_name, filter_exts) = format.dialog_filter();
-        // CPUI hands its dialog result to a frame of the hidden toolbar, which Windows never
-        // repaints, so on Windows the dialog runs on a worker and `update()` finishes the save.
-        #[cfg(target_os = "windows")]
-        self.spawn_save_dialog(default_screenshot_filename(format), filter_name, filter_exts);
-        #[cfg(not(target_os = "windows"))]
+        // CPUI hands its dialog result to a frame of the hidden toolbar/overlay, which Windows and
+        // Linux X11/Wayland do not repaint while hidden. Run the native Save dialog on a worker
+        // thread with an empty parent handle and finish the save from `update()`.
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        {
+            #[cfg(target_os = "linux")]
+            {
+                ui.hide_window();
+                self.pending_hide_capture_for_save = true;
+                self.pending_restore_capture_after_save = false;
+                self.wake_now();
+            }
+            self.spawn_save_dialog(default_screenshot_filename(format), filter_name, filter_exts);
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
         ui.show_file_dialog(
             SAVE_DIALOG_ID,
             cpui::FileDialog::save_file()
@@ -985,7 +1005,7 @@ impl SeePuiApp {
 
     /// Runs the native Save dialog on a named worker thread; the chosen path (or `None` on cancel)
     /// comes back through `save_dialog_rx` and `update()` hands it to [`Self::complete_pending_save`].
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     fn spawn_save_dialog(
         &mut self,
         default_name: String,
@@ -1181,14 +1201,30 @@ impl SeePuiApp {
                 }
                 session.toolbar_promoted = false;
             }
-            seepui_platform::promote_capture_toolbar_window(CAPTURE_TOOLBAR_TITLE);
-            let owner_title = self
-                .state
-                .active_capture
-                .as_ref()
-                .filter(|s| !s.is_scroll_active())
-                .map(|s| capture_overlay_title(s.active_monitor_id));
-            seepui_platform::sync_capture_toolbar_owner(CAPTURE_TOOLBAR_TITLE, owner_title.as_deref());
+            let separate_toolbar = !windows::capture_overlay::EMBEDDED_TOOLBAR_IN_OVERLAY
+                || self
+                    .state
+                    .active_capture
+                    .as_ref()
+                    .is_some_and(CaptureSession::is_scroll_active);
+            if separate_toolbar {
+                seepui_platform::promote_capture_toolbar_window(CAPTURE_TOOLBAR_TITLE);
+                let owner_title = self
+                    .state
+                    .active_capture
+                    .as_ref()
+                    .filter(|s| !s.is_scroll_active())
+                    .map(|s| capture_overlay_title(s.active_monitor_id));
+                seepui_platform::sync_capture_toolbar_owner(
+                    CAPTURE_TOOLBAR_TITLE,
+                    owner_title.as_deref(),
+                );
+            }
+            #[cfg(target_os = "linux")]
+            {
+                self.pending_hide_capture_for_save = false;
+                self.pending_restore_capture_after_save = true;
+            }
             self.wake_now();
             return false;
         };
@@ -2338,6 +2374,24 @@ impl SeePuiApp {
         {
             self.finish_capture_session(false);
         }
+        // Self-heal if all overlay windows were closed externally (e.g. by a WM shortcut like
+        // Alt+F4 / Super+Q on Linux) while not waiting on a Save dialog or running live scroll.
+        if self.state.active_capture.is_some()
+            && self.pending_save_bytes.is_none()
+            && self.save_dialog_rx.is_none()
+            && !self
+                .state
+                .active_capture
+                .as_ref()
+                .is_some_and(CaptureSession::is_scroll_active)
+            && !self.active_overlay_monitors.is_empty()
+            && !self
+                .active_overlay_monitors
+                .iter()
+                .any(|&id| app.windows().contains(&capture_overlay_window(id)))
+        {
+            self.finish_capture_session(false);
+        }
         if self.state.active_capture.is_some() || self.pending_capture_at.is_some() {
             return false;
         }
@@ -2455,18 +2509,28 @@ impl SeePuiApp {
     fn start_capture_from_control(&mut self, app: &mut AppControl<'_>) {
         if let Some(windows_to_open) = self.prepare_capture_session() {
             seepui_platform::activate_app_for_capture();
+            #[cfg(target_os = "linux")]
+            let wayland_single_fullscreen = windows_to_open.len() == 1
+                && (std::env::var_os("WAYLAND_DISPLAY").is_some()
+                    || std::env::var("XDG_SESSION_TYPE")
+                        .map(|s| s.eq_ignore_ascii_case("wayland"))
+                        .unwrap_or(false));
             for (mon_id, bounds, is_initial) in windows_to_open {
-                app.open_window(
-                    capture_overlay_window(mon_id),
-                    Options::new(capture_overlay_title(mon_id))
-                        .position(bounds.x, bounds.y)
-                        .size(bounds.width, bounds.height)
-                        .decorations(false)
-                        .resizable(false)
-                        .always_on_top(true)
-                        .skip_taskbar(true)
-                        .focused(is_initial),
-                );
+                let opts = Options::new(capture_overlay_title(mon_id))
+                    .position(bounds.x, bounds.y)
+                    .size(bounds.width, bounds.height)
+                    .decorations(false)
+                    .resizable(false)
+                    .always_on_top(true)
+                    .skip_taskbar(true)
+                    .focused(is_initial);
+                #[cfg(target_os = "linux")]
+                let opts = if wayland_single_fullscreen {
+                    opts.fullscreen(true)
+                } else {
+                    opts
+                };
+                app.open_window(capture_overlay_window(mon_id), opts);
             }
         } else if std::mem::take(&mut self.restore_main_after_capture) {
             self.pending_restore_main = true;
@@ -3169,8 +3233,8 @@ impl App for SeePuiApp {
             }
         }
 
-        // Finish a Save whose native dialog ran on a worker thread (Windows). A finished save sets
-        // `pending_close_capture`, which closes every capture window further down this pass.
+        // Finish a Save whose native dialog ran on a worker thread (Windows / Linux). A finished
+        // save sets `pending_close_capture`, which closes every capture window further down this pass.
         let save_outcome = self.save_dialog_rx.as_ref().map(Receiver::try_recv);
         match save_outcome {
             Some(Ok(chosen)) => {
@@ -3186,6 +3250,53 @@ impl App for SeePuiApp {
                 }
             }
             Some(Err(TryRecvError::Empty)) | None => {}
+        }
+
+        #[cfg(target_os = "linux")]
+        if std::mem::take(&mut self.pending_hide_capture_for_save) {
+            for &mon_id in &self.active_overlay_monitors {
+                let win = capture_overlay_window(mon_id);
+                if app.windows().contains(&win) {
+                    app.hide_window(win);
+                }
+            }
+            for win in [
+                capture_toolbar_window(),
+                scroll_frame_window(),
+                scroll_preview_window(),
+            ] {
+                if app.windows().contains(&win) {
+                    app.hide_window(win);
+                }
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        if std::mem::take(&mut self.pending_restore_capture_after_save)
+            && let Some(session) = self.state.active_capture.as_ref()
+        {
+            if session.is_scroll_active() {
+                for win in [
+                    scroll_frame_window(),
+                    scroll_preview_window(),
+                    capture_toolbar_window(),
+                ] {
+                    if app.windows().contains(&win) {
+                        app.show_window(win);
+                    }
+                }
+            } else {
+                let active_id = session.active_monitor_id;
+                for &mon_id in &self.active_overlay_monitors {
+                    let win = capture_overlay_window(mon_id);
+                    if app.windows().contains(&win) {
+                        app.show_window(win);
+                        if mon_id == active_id {
+                            app.focus_window(win);
+                        }
+                    }
+                }
+            }
         }
 
         // Keep macOS overlay/toolbar window levels below IME candidate layer (20) while typing text/watermark.
@@ -3807,12 +3918,21 @@ impl App for SeePuiApp {
                 }
             }
 
-        // Automatically open the dedicated borderless floating toolbar window once selection enters Editing stage.
-        let should_open_toolbar = self
-            .state
-            .active_capture
-            .as_ref()
-            .is_some_and(|s| s.stage == CaptureStage::Editing && !s.is_closing())
+        // Automatically open the dedicated borderless floating toolbar window once selection enters
+        // Editing stage (on Linux, only during live scroll capture because non-scroll editing embeds
+        // the toolbar directly inside the fullscreen capture overlay).
+        let use_separate_toolbar = !windows::capture_overlay::EMBEDDED_TOOLBAR_IN_OVERLAY
+            || self
+                .state
+                .active_capture
+                .as_ref()
+                .is_some_and(CaptureSession::is_scroll_active);
+        let should_open_toolbar = use_separate_toolbar
+            && self
+                .state
+                .active_capture
+                .as_ref()
+                .is_some_and(|s| s.stage == CaptureStage::Editing && !s.is_closing())
             && !self.state.config.toolbar.is_disabled()
             && !app.windows().contains(&capture_toolbar_window());
         if should_open_toolbar {

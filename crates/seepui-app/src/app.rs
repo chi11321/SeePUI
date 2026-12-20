@@ -3211,6 +3211,12 @@ impl App for SeePuiApp {
                 }
                 Err(err) => {
                     self.state.status_message = err;
+                    // On Linux desktops without a StatusNotifierWatcher daemon, fall back to
+                    // opening Settings so the app never appears stuck silently in the background.
+                    #[cfg(all(unix, not(target_os = "macos")))]
+                    {
+                        self.open_main_on_startup = true;
+                    }
                 }
             }
         }

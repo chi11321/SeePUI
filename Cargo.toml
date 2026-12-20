@@ -94,6 +94,7 @@ xcap = "0.9"
 arboard = "3.7"
 global-hotkey = "0.11"
 tray-icon = "0.24"
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSEvent", "NSImage", "NSPasteboard", "NSWindow", "NSScreen", "NSResponder", "NSRunningApplication", "block2", "objc2-core-foundation"] }

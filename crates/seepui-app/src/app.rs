@@ -2464,6 +2464,7 @@ impl SeePuiApp {
                         .decorations(false)
                         .resizable(false)
                         .always_on_top(true)
+                        .skip_taskbar(true)
                         .focused(is_initial),
                 );
             }
@@ -3645,6 +3646,7 @@ impl App for SeePuiApp {
             for mon_id in mon_ids {
                 let win = capture_overlay_window(mon_id);
                 if app.windows().contains(&win) {
+                    seepui_platform::hide_window_by_title(&capture_overlay_title(mon_id));
                     app.close_window(win);
                 }
             }
@@ -3710,6 +3712,9 @@ impl App for SeePuiApp {
                 for mon in &session.monitors {
                     let win = capture_overlay_window(mon.monitor_id);
                     if app.windows().contains(&win) {
+                        seepui_platform::hide_window_by_title(&capture_overlay_title(
+                            mon.monitor_id,
+                        ));
                         app.close_window(win);
                     }
                 }
@@ -3790,6 +3795,7 @@ impl App for SeePuiApp {
                             .decorations(false)
                             .resizable(false)
                             .always_on_top(true)
+                            .skip_taskbar(true)
                             .focused(true),
                     );
                 }

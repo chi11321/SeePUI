@@ -13,6 +13,10 @@ use std::mem::size_of;
 use std::sync::OnceLock;
 
 use windows::Win32::Foundation::{COLORREF, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SetLastError, WIN32_ERROR, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_CLOAK, DWMWA_TRANSITIONS_FORCEDISABLED,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
@@ -29,10 +33,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_SWAPBUTTON, SendMessageW, WINEVENT_OUTOFCONTEXT, WM_GETICON, WM_SETICON,
     EnumWindows, GW_HWNDNEXT, GWL_EXSTYLE, GWLP_HWNDPARENT, GetCursorPos, GetTopWindow, GetWindow,
     GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST,
-    IsWindowVisible, LWA_ALPHA, SMTO_ABORTIFHUNG, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, WDA_EXCLUDEFROMCAPTURE, WHEEL_DELTA, WM_MOUSEWHEEL, WS_EX_LAYERED,
+    IsWindowVisible, LWA_ALPHA, SMTO_ABORTIFHUNG, SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW, SetCursorPos,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WHEEL_DELTA, WM_MOUSEWHEEL, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, PCWSTR};
@@ -227,14 +231,62 @@ fn dpi_scale_for_physical_point(px: i32, py: i32) -> f64 {
     }
 }
 
-fn add_ex_style(hwnd: HWND, bits: u32) {
+fn add_ex_style(hwnd: HWND, bits: u32) -> bool {
     unsafe {
         let cur = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         let next = cur | (bits as isize);
         if next != cur {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+            return true;
         }
     }
+    false
+}
+
+/// Disables Windows 10/11 DWM open/close/hide/show transition animations on `hwnd`.
+///
+/// Without `DWMWA_TRANSITIONS_FORCEDISABLED`, hiding or closing a fullscreen capture overlay on
+/// Windows 11 plays DWM's default window dismiss animation (zoom-out + fade), making the entire
+/// monitor visibly flash when exiting capture.
+fn disable_dwm_transitions(hwnd: HWND) {
+    let disable = BOOL(1);
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            (&raw const disable).cast(),
+            size_of::<BOOL>() as u32,
+        )
+    };
+}
+
+/// Immediately cloaks or uncloaks `hwnd` from DWM composition without triggering any transition
+/// animation. Cloaking right before `SW_HIDE` guarantees a single-frame zero-flash dismissal on
+/// Windows 11, and uncloaking before re-showing restores visibility cleanly.
+fn set_dwm_cloaked(hwnd: HWND, cloaked: bool) {
+    let val = BOOL(i32::from(cloaked));
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAK,
+            (&raw const val).cast(),
+            size_of::<BOOL>() as u32,
+        )
+    };
+}
+
+/// Disables Windows 11 rounded corners and outer DWM border on fullscreen capture overlays so the
+/// frozen screenshot aligns edge-to-edge with the physical monitor without corner/edge artifacts.
+fn disable_dwm_rounded_corners(hwnd: HWND) {
+    let pref: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_DONOTROUND;
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const pref).cast(),
+            size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+        )
+    };
 }
 
 fn exclude_from_capture(hwnd: HWND) {
@@ -249,6 +301,8 @@ pub fn hide_window_by_title(title: &str) -> bool {
     let Some(hwnd) = find_hwnd_by_title(title) else {
         return false;
     };
+    disable_dwm_transitions(hwnd);
+    set_dwm_cloaked(hwnd, true);
     let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
     true
 }
@@ -257,6 +311,8 @@ pub fn show_window_no_activate_by_title(title: &str) -> bool {
     let Some(hwnd) = find_hwnd_by_title(title) else {
         return false;
     };
+    disable_dwm_transitions(hwnd);
+    set_dwm_cloaked(hwnd, false);
     // `SWP_SHOWWINDOW | SWP_NOACTIVATE` shows it without stealing activation, and keeps the
     // extended styles (`WS_EX_NOACTIVATE`, `WS_EX_TOOLWINDOW`) the promote helpers added.
     let _ = unsafe {
@@ -290,12 +346,18 @@ pub fn promote_capture_overlay_window(
     let pw = (logical_w * scale).round().max(1.0) as i32;
     let ph = (logical_h * scale).round().max(1.0) as i32;
 
-    add_ex_style(hwnd, WS_EX_TOOLWINDOW.0);
-    let flags = if make_key {
+    disable_dwm_transitions(hwnd);
+    disable_dwm_rounded_corners(hwnd);
+    set_dwm_cloaked(hwnd, false);
+    let style_changed = add_ex_style(hwnd, WS_EX_TOOLWINDOW.0);
+    let mut flags = if make_key {
         SWP_SHOWWINDOW
     } else {
         SWP_SHOWWINDOW | SWP_NOACTIVATE
     };
+    if style_changed {
+        flags |= SWP_FRAMECHANGED;
+    }
     let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), px, py, pw, ph, flags) };
     if make_key {
         let _ = unsafe { SetForegroundWindow(hwnd) };
@@ -307,19 +369,15 @@ pub fn promote_capture_toolbar_window(title: &str) -> bool {
     let Some(hwnd) = find_hwnd_by_title(title) else {
         return false;
     };
-    add_ex_style(hwnd, WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0);
+    disable_dwm_transitions(hwnd);
+    set_dwm_cloaked(hwnd, false);
+    let style_changed = add_ex_style(hwnd, WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0);
     exclude_from_capture(hwnd);
-    let _ = unsafe {
-        SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOMOVE,
-        )
-    };
+    let mut flags = SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOMOVE;
+    if style_changed {
+        flags |= SWP_FRAMECHANGED;
+    }
+    let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) };
     true
 }
 
@@ -383,22 +441,18 @@ pub fn promote_scroll_frame_window(
     let pw = (logical_w * scale).round().max(1.0) as i32;
     let ph = (logical_h * scale).round().max(1.0) as i32;
 
-    add_ex_style(
+    disable_dwm_transitions(hwnd);
+    set_dwm_cloaked(hwnd, false);
+    let style_changed = add_ex_style(
         hwnd,
         WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0,
     );
     exclude_from_capture(hwnd);
-    let _ = unsafe {
-        SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            px,
-            py,
-            pw,
-            ph,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        )
-    };
+    let mut flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+    if style_changed {
+        flags |= SWP_FRAMECHANGED;
+    }
+    let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), px, py, pw, ph, flags) };
     true
 }
 
@@ -418,19 +472,15 @@ pub fn promote_scroll_auxiliary_window(
     let pw = (logical_w * scale).round().max(1.0) as i32;
     let ph = (logical_h * scale).round().max(1.0) as i32;
 
-    add_ex_style(hwnd, WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0);
+    disable_dwm_transitions(hwnd);
+    set_dwm_cloaked(hwnd, false);
+    let style_changed = add_ex_style(hwnd, WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0);
     exclude_from_capture(hwnd);
-    let _ = unsafe {
-        SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            px,
-            py,
-            pw,
-            ph,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        )
-    };
+    let mut flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+    if style_changed {
+        flags |= SWP_FRAMECHANGED;
+    }
+    let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), px, py, pw, ph, flags) };
     true
 }
 
@@ -450,18 +500,14 @@ pub fn promote_pin_window(
     let pw = (logical_w * scale).round().max(1.0) as i32;
     let ph = (logical_h * scale).round().max(1.0) as i32;
 
-    add_ex_style(hwnd, WS_EX_TOOLWINDOW.0);
-    let _ = unsafe {
-        SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            px,
-            py,
-            pw,
-            ph,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        )
-    };
+    disable_dwm_transitions(hwnd);
+    set_dwm_cloaked(hwnd, false);
+    let style_changed = add_ex_style(hwnd, WS_EX_TOOLWINDOW.0);
+    let mut flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+    if style_changed {
+        flags |= SWP_FRAMECHANGED;
+    }
+    let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), px, py, pw, ph, flags) };
     true
 }
 

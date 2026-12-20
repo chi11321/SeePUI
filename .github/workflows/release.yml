@@ -207,6 +207,7 @@ jobs:
             libwayland-dev \
             libpipewire-0.3-dev \
             libfontconfig1-dev \
+            libegl-dev \
             libgbm-dev \
             libdbus-1-dev
 

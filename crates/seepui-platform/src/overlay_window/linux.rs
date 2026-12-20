@@ -250,16 +250,6 @@ pub fn promote_capture_overlay_window(
     let Some(win) = find_window_by_title(&conn, root, title) else {
         return false;
     };
-    send_net_wm_state(
-        &conn,
-        root,
-        win,
-        &[
-            b"_NET_WM_STATE_ABOVE",
-            b"_NET_WM_STATE_STICKY",
-            b"_NET_WM_STATE_SKIP_TASKBAR",
-        ],
-    );
     let scale = x11_dpi_scale(&conn, root);
     let aux = ConfigureWindowAux::new()
         .x((logical_x * scale).round() as i32)
@@ -268,6 +258,19 @@ pub fn promote_capture_overlay_window(
         .height((logical_h * scale).round().max(1.0) as u32)
         .stack_mode(StackMode::ABOVE);
     let _ = conn.configure_window(win, &aux);
+    // Request EWMH `_NET_WM_STATE_FULLSCREEN` after placing the window on the target monitor so
+    // X11 window managers cover the top panel / status bar and dock instead of clamping to workarea.
+    send_net_wm_state(
+        &conn,
+        root,
+        win,
+        &[
+            b"_NET_WM_STATE_FULLSCREEN",
+            b"_NET_WM_STATE_ABOVE",
+            b"_NET_WM_STATE_STICKY",
+            b"_NET_WM_STATE_SKIP_TASKBAR",
+        ],
+    );
     if make_key {
         let _ = conn.set_input_focus(InputFocus::POINTER_ROOT, win, x11rb::CURRENT_TIME);
     }

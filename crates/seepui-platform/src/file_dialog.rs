@@ -278,6 +278,23 @@ mod linux_impl {
         extensions: &[&str],
         start_dir: Option<&Path>,
     ) -> PortalOutcome {
+        // First try with start folder & format filters; if a strict/older portal rejects those
+        // options with a D-Bus Error, retry once with only `current_name`.
+        match try_portal_save_once(default_name, filter_name, extensions, start_dir) {
+            PortalOutcome::Unavailable if start_dir.is_some() || !extensions.is_empty() => {
+                try_portal_save_once(default_name, "", &[], None)
+            }
+            other => other,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn try_portal_save_once(
+        default_name: &str,
+        filter_name: &str,
+        extensions: &[&str],
+        start_dir: Option<&Path>,
+    ) -> PortalOutcome {
         use std::io::Write;
         use crate::dbus_portal::{Kind, PORTAL_DEST, PORTAL_PATH, PORTAL_REQUEST_IFACE};
 
@@ -349,8 +366,9 @@ mod linux_impl {
                 Kind::Signal
                     if reply.member.as_deref() == Some("Response")
                         && reply.path.as_deref() == Some(request_path.as_str())
-                        && portal_sender.is_some()
-                        && reply.sender == portal_sender =>
+                        && portal_sender
+                            .as_ref()
+                            .is_none_or(|s| reply.sender.as_ref() == Some(s)) =>
                 {
                     return parse_portal_response(&reply);
                 }
@@ -480,8 +498,23 @@ mod linux_impl {
             ]
         };
 
+        let in_appimage = std::env::var_os("APPIMAGE").is_some();
         for (program, args) in candidates {
-            match Command::new(program).args(&args).output() {
+            let mut cmd = Command::new(program);
+            cmd.args(&args);
+            if in_appimage {
+                // Prevent AppImage-bundled libraries from breaking host zenity/kdialog/yad.
+                for var in [
+                    "LD_LIBRARY_PATH",
+                    "GTK_PATH",
+                    "GIO_MODULE_DIR",
+                    "GSETTINGS_SCHEMA_DIR",
+                    "QT_PLUGIN_PATH",
+                ] {
+                    cmd.env_remove(var);
+                }
+            }
+            match cmd.output() {
                 Ok(out) if out.status.success() => return parse_cli_output_path(&out.stdout),
                 Ok(out) if out.status.code() == Some(1) => {
                     // Zenity/kdialog exit with code 1 on user Cancel, but some CLI tools also

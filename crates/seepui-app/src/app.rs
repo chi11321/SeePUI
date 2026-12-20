@@ -783,6 +783,11 @@ impl SeePuiApp {
         self.pending_save_bytes = None;
         self.pending_save_dims = (0, 0);
         self.pending_save_history_png = None;
+        #[cfg(target_os = "linux")]
+        {
+            self.pending_linux_save_dialog = None;
+            self.pending_restore_capture_after_save = false;
+        }
     }
 
     /// Marks the capture session as finished, synchronously hides & closes all overlays + toolbar +
@@ -1193,7 +1198,7 @@ impl SeePuiApp {
         ui.open_window(file_picker_window(), Self::file_picker_window_options(&title));
     }
 
-    fn open_fallback_save_picker_via_ui(&mut self, ui: &mut Ui<'_>) {
+    fn prepare_fallback_save_picker(&mut self) -> Options {
         let format = self.pending_save_format;
         let title = t!("action-save").to_string();
         let default_name = default_screenshot_filename(format);
@@ -1207,25 +1212,18 @@ impl SeePuiApp {
         );
         self.state.file_picker = Some(picker);
         self.file_picker_window_seen = false;
-        ui.open_window(file_picker_window(), Self::file_picker_window_options(&title));
+        Self::file_picker_window_options(&title)
+    }
+
+    fn open_fallback_save_picker_via_ui(&mut self, ui: &mut Ui<'_>) {
+        let opts = self.prepare_fallback_save_picker();
+        ui.open_window(file_picker_window(), opts);
     }
 
     fn open_fallback_save_picker_from_control(&mut self, app: &mut AppControl<'_>) {
-        let format = self.pending_save_format;
-        let title = t!("action-save").to_string();
-        let default_name = default_screenshot_filename(format);
-        let picker = FilePickerState::new(
-            FilePickerTarget::SaveCapture {
-                default_ext: format.extension(),
-            },
-            title.clone(),
-            None,
-            default_name,
-        );
-        self.state.file_picker = Some(picker);
-        self.file_picker_window_seen = false;
+        let opts = self.prepare_fallback_save_picker();
         self.set_dock_visible(true);
-        app.open_window(file_picker_window(), Self::file_picker_window_options(&title));
+        app.open_window(file_picker_window(), opts);
     }
 
     /// Confirms the built-in fallback file/folder picker selection.
@@ -3408,7 +3406,7 @@ impl App for SeePuiApp {
             Some(Err(TryRecvError::Disconnected)) => {
                 self.save_dialog_rx = None;
                 if self.pending_save_bytes.is_some() {
-                    self.open_fallback_save_picker_from_control(app);
+                    self.complete_pending_save(None);
                 }
             }
             Some(Err(TryRecvError::Empty)) | None => {}

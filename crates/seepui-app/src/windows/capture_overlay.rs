@@ -446,6 +446,7 @@ fn restore_toolbar_after_drag(session: &mut CaptureSession) {
     seepui_platform::show_window_no_activate_by_title(CAPTURE_TOOLBAR_TITLE);
     // Re-apply target position after mapping so X11 window managers that ignore ConfigureWindow on
     // unmapped windows still place the toolbar cleanly below the updated selection.
+    #[cfg(target_os = "linux")]
     if !session.toolbar_user_moved
         && session.toolbar_promoted
         && let Some((main_x, main_y)) = session.toolbar_main_origin_tl

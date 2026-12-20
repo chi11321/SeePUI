@@ -512,22 +512,10 @@ mod linux_impl {
             ]
         };
 
-        let in_appimage = std::env::var_os("APPIMAGE").is_some();
         for (program, args) in candidates {
             let mut cmd = Command::new(program);
             cmd.args(&args);
-            if in_appimage {
-                // Prevent AppImage-bundled libraries from breaking host zenity/kdialog/yad.
-                for var in [
-                    "LD_LIBRARY_PATH",
-                    "GTK_PATH",
-                    "GIO_MODULE_DIR",
-                    "GSETTINGS_SCHEMA_DIR",
-                    "QT_PLUGIN_PATH",
-                ] {
-                    cmd.env_remove(var);
-                }
-            }
+            crate::modifiers::scrub_appimage_env(&mut cmd);
             match cmd.output() {
                 Ok(out) if out.status.success() => {
                     return match parse_cli_output_path(&out.stdout) {

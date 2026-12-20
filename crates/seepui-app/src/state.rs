@@ -94,8 +94,8 @@ pub struct FilePickerState {
     pub current_dir: PathBuf,
     pub path_input: String,
     pub file_name: String,
-    pub entries: Vec<FilePickerEntry>,
-    pub places: Vec<(String, PathBuf)>,
+    pub entries: Arc<[FilePickerEntry]>,
+    pub places: Arc<[(String, PathBuf)]>,
     pub show_hidden: bool,
     pub new_folder_open: bool,
     pub new_folder_name: String,
@@ -148,8 +148,8 @@ impl FilePickerState {
             current_dir,
             path_input,
             file_name: default_file_name,
-            entries: Vec::new(),
-            places,
+            entries: Arc::from([]),
+            places: Arc::from(places),
             show_hidden: false,
             new_folder_open: false,
             new_folder_name: String::new(),
@@ -205,10 +205,10 @@ impl FilePickerState {
     }
 
     pub fn refresh_entries(&mut self) {
-        self.entries.clear();
         let read = match std::fs::read_dir(&self.current_dir) {
             Ok(rd) => rd,
             Err(err) => {
+                self.entries = Arc::from([]);
                 self.error = Some(err.to_string());
                 return;
             }
@@ -242,8 +242,8 @@ impl FilePickerState {
         }
         dirs.sort_by_key(|a| a.name.to_ascii_lowercase());
         files.sort_by_key(|a| a.name.to_ascii_lowercase());
-        self.entries = dirs;
-        self.entries.extend(files);
+        dirs.extend(files);
+        self.entries = Arc::from(dirs);
     }
 
     pub fn resolved_selection(&self) -> Result<PathBuf, String> {

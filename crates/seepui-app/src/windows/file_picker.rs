@@ -5,6 +5,7 @@
 //! `qarma`). Supports both saving screenshots and choosing folders in Settings.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use cpui::{CursorIcon, Key, Style, Ui, t};
 
@@ -41,8 +42,8 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
     let mut show_hidden = picker.show_hidden;
     let mut new_folder_open = picker.new_folder_open;
     let mut new_folder_name = picker.new_folder_name.clone();
-    let places = picker.places.clone();
-    let entries = picker.entries.clone();
+    let places = Arc::clone(&picker.places);
+    let entries = Arc::clone(&picker.entries);
     let error = picker.error.clone();
 
     let mut navigate_to: Option<PathBuf> = None;
@@ -153,7 +154,7 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                         .bordered()
                         .children(|ui| {
                             ui.scroll().w_fill().h_fill().children(|ui| {
-                                for (label, path) in &places {
+                                for (label, path) in places.iter() {
                                     let is_active = *path == current_dir;
                                     let btn = ui
                                         .button(label)
@@ -191,7 +192,7 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                         });
                                 } else {
                                     let hover_bg = theme.muted;
-                                    for entry in &entries {
+                                    for entry in entries.iter() {
                                         let (_, resp) = ui
                                             .container(
                                                 Style::row()

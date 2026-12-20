@@ -220,6 +220,23 @@ pub fn open_screen_capture_privacy_settings() {
 #[cfg(not(target_os = "macos"))]
 pub fn open_screen_capture_privacy_settings() {}
 
+/// Strips AppImage-injected library/plugin environment variables before spawning host desktop
+/// utilities (`xdg-open`, `zenity`, `kdialog`, `yad`, `qarma`) so bundled libraries never break them.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) fn scrub_appimage_env(cmd: &mut std::process::Command) {
+    if std::env::var_os("APPIMAGE").is_some() {
+        for var in [
+            "LD_LIBRARY_PATH",
+            "GTK_PATH",
+            "GIO_MODULE_DIR",
+            "GSETTINGS_SCHEMA_DIR",
+            "QT_PLUGIN_PATH",
+        ] {
+            cmd.env_remove(var);
+        }
+    }
+}
+
 /// Opens `url` in the default web browser. Only `http(s)://` URLs are accepted.
 pub fn open_url(url: &str) -> bool {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
@@ -244,17 +261,7 @@ pub fn open_url(url: &str) -> bool {
     {
         let mut cmd = std::process::Command::new("xdg-open");
         cmd.arg(url);
-        if std::env::var_os("APPIMAGE").is_some() {
-            for var in [
-                "LD_LIBRARY_PATH",
-                "GTK_PATH",
-                "GIO_MODULE_DIR",
-                "GSETTINGS_SCHEMA_DIR",
-                "QT_PLUGIN_PATH",
-            ] {
-                cmd.env_remove(var);
-            }
-        }
+        scrub_appimage_env(&mut cmd);
         spawn_and_reap(cmd)
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", unix)))]
@@ -284,17 +291,7 @@ pub fn open_directory(path: &std::path::Path) -> bool {
     {
         let mut cmd = std::process::Command::new("xdg-open");
         cmd.arg(path);
-        if std::env::var_os("APPIMAGE").is_some() {
-            for var in [
-                "LD_LIBRARY_PATH",
-                "GTK_PATH",
-                "GIO_MODULE_DIR",
-                "GSETTINGS_SCHEMA_DIR",
-                "QT_PLUGIN_PATH",
-            ] {
-                cmd.env_remove(var);
-            }
-        }
+        scrub_appimage_env(&mut cmd);
         spawn_and_reap(cmd)
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", unix)))]

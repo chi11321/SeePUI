@@ -59,6 +59,241 @@ pub fn code_image_language_window() -> Window {
     Window::named("code-image-language")
 }
 
+/// Built-in CPUI file/folder picker shown when the OS has no native file dialog backend
+/// (e.g. minimal Linux desktops without `xdg-desktop-portal`, `zenity`, or `kdialog`).
+pub fn file_picker_window() -> Window {
+    Window::named("file-picker")
+}
+
+/// Destination of the built-in fallback file/folder picker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilePickerTarget {
+    SaveCapture { default_ext: &'static str },
+    SettingsSaveDir,
+    SettingsOcrModelDir,
+}
+
+impl FilePickerTarget {
+    pub fn is_save_file(self) -> bool {
+        matches!(self, Self::SaveCapture { .. })
+    }
+}
+
+/// One entry listed inside the built-in file/folder picker.
+#[derive(Debug, Clone)]
+pub struct FilePickerEntry {
+    pub name: String,
+    pub path: PathBuf,
+    pub is_dir: bool,
+}
+
+/// State for the built-in CPUI file/folder picker window.
+pub struct FilePickerState {
+    pub target: FilePickerTarget,
+    pub title: String,
+    pub current_dir: PathBuf,
+    pub path_input: String,
+    pub file_name: String,
+    pub entries: Vec<FilePickerEntry>,
+    pub places: Vec<(String, PathBuf)>,
+    pub show_hidden: bool,
+    pub new_folder_open: bool,
+    pub new_folder_name: String,
+    pub error: Option<String>,
+}
+
+impl FilePickerState {
+    pub fn new(
+        target: FilePickerTarget,
+        title: String,
+        start_dir: Option<PathBuf>,
+        default_file_name: String,
+    ) -> Self {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir());
+        let current_dir = start_dir
+            .filter(|p| p.is_dir())
+            .or_else(|| {
+                target
+                    .is_save_file()
+                    .then(AppConfig::default_user_pictures_dir)
+                    .flatten()
+                    .filter(|p| p.is_dir())
+            })
+            .or_else(|| home.clone())
+            .or_else(|| std::env::current_dir().ok().filter(|p| p.is_dir()))
+            .unwrap_or_else(|| PathBuf::from("/"));
+
+        let mut places: Vec<(String, PathBuf)> = Vec::new();
+        let mut push_place = |label: &str, p: PathBuf| {
+            if p.is_dir() && !places.iter().any(|(_, existing)| existing == &p) {
+                places.push((label.to_owned(), p));
+            }
+        };
+        if let Some(ref h) = home {
+            push_place("Home", h.clone());
+            for sub in ["Desktop", "Pictures", "Downloads", "Documents"] {
+                push_place(sub, h.join(sub));
+            }
+        }
+        #[cfg(unix)]
+        push_place("/", PathBuf::from("/"));
+
+        let path_input = current_dir.display().to_string();
+        let mut state = Self {
+            target,
+            title,
+            current_dir,
+            path_input,
+            file_name: default_file_name,
+            entries: Vec::new(),
+            places,
+            show_hidden: false,
+            new_folder_open: false,
+            new_folder_name: String::new(),
+            error: None,
+        };
+        state.refresh_entries();
+        state
+    }
+
+    pub fn navigate(&mut self, dir: PathBuf) {
+        if !dir.is_dir() {
+            self.error = Some(format!("Not a directory: {}", dir.display()));
+            return;
+        }
+        self.current_dir = dir;
+        self.path_input = self.current_dir.display().to_string();
+        self.error = None;
+        self.new_folder_open = false;
+        self.new_folder_name.clear();
+        self.refresh_entries();
+    }
+
+    pub fn navigate_from_input(&mut self) {
+        let trimmed = self.path_input.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let expanded = if let Some(rest) = trimmed.strip_prefix("~/")
+            && let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+        {
+            home.join(rest)
+        } else if trimmed == "~"
+            && let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+        {
+            home
+        } else {
+            PathBuf::from(trimmed)
+        };
+        self.navigate(expanded);
+    }
+
+    pub fn create_subfolder(&mut self) {
+        let name = self.new_folder_name.trim().to_owned();
+        if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+            self.error = Some("Invalid folder name".to_owned());
+            return;
+        }
+        let next = self.current_dir.join(&name);
+        match std::fs::create_dir_all(&next) {
+            Ok(()) => self.navigate(next),
+            Err(err) => self.error = Some(err.to_string()),
+        }
+    }
+
+    pub fn refresh_entries(&mut self) {
+        self.entries.clear();
+        let read = match std::fs::read_dir(&self.current_dir) {
+            Ok(rd) => rd,
+            Err(err) => {
+                self.error = Some(err.to_string());
+                return;
+            }
+        };
+        let mut dirs = Vec::new();
+        let mut files = Vec::new();
+        let include_files = self.target.is_save_file();
+        for entry in read.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !self.show_hidden && name.starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            let is_dir = entry
+                .file_type()
+                .map(|ft| ft.is_dir() || (ft.is_symlink() && path.is_dir()))
+                .unwrap_or_else(|_| path.is_dir());
+            if is_dir {
+                dirs.push(FilePickerEntry {
+                    name,
+                    path,
+                    is_dir: true,
+                });
+            } else if include_files {
+                files.push(FilePickerEntry {
+                    name,
+                    path,
+                    is_dir: false,
+                });
+            }
+        }
+        dirs.sort_by_key(|a| a.name.to_ascii_lowercase());
+        files.sort_by_key(|a| a.name.to_ascii_lowercase());
+        self.entries = dirs;
+        self.entries.extend(files);
+    }
+
+    pub fn resolved_selection(&self) -> Result<PathBuf, String> {
+        match self.target {
+            FilePickerTarget::SaveCapture { default_ext } => {
+                let raw_name = self.file_name.trim();
+                if raw_name.is_empty() {
+                    return Err("Please enter a file name".to_owned());
+                }
+                let candidate = PathBuf::from(raw_name);
+                let mut target = if candidate.is_absolute() {
+                    candidate
+                } else {
+                    self.current_dir.join(candidate)
+                };
+                if target.extension().is_none() && !default_ext.is_empty() {
+                    target.set_extension(default_ext);
+                }
+                if target.is_dir() {
+                    return Err("Selected path is a directory".to_owned());
+                }
+                if let Some(parent) = target.parent()
+                    && !parent.as_os_str().is_empty()
+                    && !parent.is_dir()
+                {
+                    return Err(format!("Folder does not exist: {}", parent.display()));
+                }
+                Ok(target)
+            }
+            FilePickerTarget::SettingsSaveDir | FilePickerTarget::SettingsOcrModelDir => {
+                let trimmed = self.path_input.trim();
+                if !trimmed.is_empty() {
+                    let typed = PathBuf::from(trimmed);
+                    if typed.is_dir() {
+                        return Ok(typed);
+                    }
+                }
+                if self.current_dir.is_dir() {
+                    Ok(self.current_dir.clone())
+                } else {
+                    Err(format!(
+                        "Folder does not exist: {}",
+                        self.current_dir.display()
+                    ))
+                }
+            }
+        }
+    }
+}
+
 /// Pending clipboard snippet awaiting a manual language choice in the picker window.
 pub struct PendingCodeImage {
     /// Raw clipboard text captured when the hotkey fired.
@@ -1183,6 +1418,8 @@ pub struct AppState {
     pub active_capture: Option<CaptureSession>,
     pub pins: BTreeMap<u64, PinWindowState>,
     pub pending_code_image: Option<PendingCodeImage>,
+    /// Active built-in fallback file/folder picker (when the OS has no native file dialog backend).
+    pub file_picker: Option<FilePickerState>,
     pub next_pin_id: u64,
     pub history_dir: PathBuf,
     pub history: HistoryStore,
@@ -1205,6 +1442,7 @@ impl AppState {
             active_capture: None,
             pins: BTreeMap::new(),
             pending_code_image: None,
+            file_picker: None,
             next_pin_id: 1,
             history_dir,
             history,

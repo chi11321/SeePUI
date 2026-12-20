@@ -11,7 +11,7 @@ use crate::icons::LucideIcon;
 use crate::shortcut_ui::{
     render_keycaps, render_shortcut_recorder, render_tool_shortcut_recorder, shortcut_triggered,
 };
-use crate::state::{HotkeyField, SettingsTab, UpdateStatus};
+use crate::state::{FilePickerTarget, HotkeyField, SettingsTab, UpdateStatus};
 
 const SAVE_DIR_DIALOG_ID: &str = "seepui-save-dir";
 const OCR_MODEL_DIR_DIALOG_ID: &str = "seepui-ocr-model-dir";
@@ -126,14 +126,57 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
     let drag_bar_h = insets.height.max(38.0);
 
     // Poll native folder pickers before rendering fields so chosen paths appear immediately.
-    if let Some(FileDialogOutcome::Chosen(paths)) = ui.file_dialog_outcome(SAVE_DIR_DIALOG_ID)
-        && let Some(dir) = paths.first() {
-            app.state.settings_form.save_dir_input = dir.display().to_string();
+    // When the OS has no native file dialog backend (e.g. minimal Linux without portal/zenity),
+    // automatically open SeePUI's built-in CPUI folder picker.
+    match ui.file_dialog_outcome(SAVE_DIR_DIALOG_ID) {
+        Some(FileDialogOutcome::Chosen(paths)) => {
+            if let Some(dir) = paths.first() {
+                app.state.settings_form.save_dir_input = dir.display().to_string();
+            }
         }
-    if let Some(FileDialogOutcome::Chosen(paths)) = ui.file_dialog_outcome(OCR_MODEL_DIR_DIALOG_ID)
-        && let Some(dir) = paths.first() {
-            app.state.settings_form.ocr_model_dir_input = dir.display().to_string();
+        Some(FileDialogOutcome::Unavailable) => {
+            let start_dir = app
+                .state
+                .config
+                .default_save_dir
+                .clone()
+                .filter(|p| p.is_dir());
+            app.open_fallback_folder_picker(
+                ui,
+                FilePickerTarget::SettingsSaveDir,
+                t!("settings-save-dir").to_string(),
+                start_dir,
+            );
         }
+        _ => {}
+    }
+    match ui.file_dialog_outcome(OCR_MODEL_DIR_DIALOG_ID) {
+        Some(FileDialogOutcome::Chosen(paths)) => {
+            if let Some(dir) = paths.first() {
+                app.state.settings_form.ocr_model_dir_input = dir.display().to_string();
+            }
+        }
+        Some(FileDialogOutcome::Unavailable) => {
+            let start_dir = app
+                .state
+                .config
+                .ocr
+                .model_dir
+                .clone()
+                .filter(|p| p.is_dir())
+                .or_else(|| {
+                    let dir = AppConfig::default_ocr_model_dir();
+                    dir.is_dir().then_some(dir)
+                });
+            app.open_fallback_folder_picker(
+                ui,
+                FilePickerTarget::SettingsOcrModelDir,
+                t!("settings-ocr-model-dir").to_string(),
+                start_dir,
+            );
+        }
+        _ => {}
+    }
 
     if matches!(app.state.update_status, UpdateStatus::Checking) {
         ui.request_repaint_after(Duration::from_millis(150));

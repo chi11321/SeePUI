@@ -14,6 +14,7 @@ pub mod tray;
 
 pub use autostart::{AUTOSTART_ARG, is_autostart_enabled, set_autostart_enabled};
 pub use clipboard::{ClipboardError, ClipboardService};
+pub use file_dialog::NativeDialogOutcome;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 pub use file_dialog::save_file_dialog_blocking;
 pub use hotkey::{GlobalHotkeyService, HotkeyAction};

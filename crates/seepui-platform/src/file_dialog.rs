@@ -10,6 +10,19 @@
 //! Running this blocking dialog on a worker thread with an empty parent handle and delivering the
 //! result back to `App::update` through a channel avoids both failure modes cleanly.
 
+use std::path::PathBuf;
+
+/// Result of a native OS file/folder dialog run outside CPUI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NativeDialogOutcome {
+    /// User chose a target path.
+    Chosen(PathBuf),
+    /// User dismissed or cancelled the dialog.
+    Cancelled,
+    /// No OS file dialog backend (e.g. XDG Desktop Portal, `zenity`, `kdialog`, `yad`) is available.
+    Unavailable,
+}
+
 #[cfg(target_os = "linux")]
 pub use linux_impl::save_file_dialog_blocking;
 #[cfg(target_os = "windows")]
@@ -27,17 +40,18 @@ mod windows_impl {
     };
     use windows::core::{PCWSTR, PWSTR};
 
+    use super::NativeDialogOutcome;
+
     /// UTF-16 units available for the chosen path.
     const BUFFER: usize = 32 * 1024;
 
     /// Shows a blocking native Save dialog with no owner window and returns the chosen path, or
-    /// `None` when the user cancels or the dialog fails. Call it from a worker thread: it blocks
-    /// until the dialog closes.
+    /// `Cancelled` when the user cancels. Call it from a worker thread: it blocks until closed.
     pub fn save_file_dialog_blocking(
         default_name: &str,
         filter_name: &str,
         extensions: &[&str],
-    ) -> Option<PathBuf> {
+    ) -> NativeDialogOutcome {
         let mut buffer = vec![0u16; BUFFER];
         let name: Vec<u16> = default_name.encode_utf16().take(BUFFER - 1).collect();
         buffer[..name.len()].copy_from_slice(&name);
@@ -48,7 +62,7 @@ mod windows_impl {
             lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
             lpstrFile: PWSTR(buffer.as_mut_ptr()),
             nMaxFile: BUFFER as u32,
-            Flags: OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT,
+            Flags: OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST,
             ..Default::default()
         };
         if let Some(filter) = filter.as_ref() {
@@ -66,10 +80,14 @@ mod windows_impl {
         // `nMaxFile` is `buffer`'s real length.
         let chosen = unsafe { GetSaveFileNameW(&mut options) }.as_bool();
         if !chosen {
-            return None;
+            return NativeDialogOutcome::Cancelled;
         }
         let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
-        (len > 0).then(|| PathBuf::from(OsString::from_wide(&buffer[..len])))
+        if len > 0 {
+            NativeDialogOutcome::Chosen(PathBuf::from(OsString::from_wide(&buffer[..len])))
+        } else {
+            NativeDialogOutcome::Cancelled
+        }
     }
 
     /// NUL-terminated UTF-16.
@@ -114,6 +132,7 @@ mod linux_impl {
     use std::ffi::{OsStr, OsString};
     use std::path::{Path, PathBuf};
 
+    use super::NativeDialogOutcome;
     use crate::dbus_portal::{self, Body, Message, Writer};
 
     #[cfg(target_os = "linux")]
@@ -121,29 +140,24 @@ mod linux_impl {
     #[cfg(target_os = "linux")]
     const PORTAL_STARTUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-    #[derive(Debug, PartialEq, Eq)]
-    enum PortalOutcome {
-        Chosen(PathBuf),
-        Cancelled,
-        Unavailable,
-    }
-
     /// Shows a blocking native Linux Save dialog on a worker thread:
     /// 1. XDG Desktop Portal (`org.freedesktop.portal.FileChooser.SaveFile`) with an empty parent
     ///    handle (works on Wayland & X11 without requiring a mapped parent window).
     /// 2. Fallback to `zenity` (Zenity 3 & 4 compatible — omits the removed `--confirm-overwrite`),
     ///    `kdialog`, `yad`, or `qarma`.
+    /// 3. Returns [`NativeDialogOutcome::Unavailable`] when no OS dialog backend exists so the app
+    ///    can present its built-in CPUI file picker.
     #[cfg(target_os = "linux")]
     pub fn save_file_dialog_blocking(
         default_name: &str,
         filter_name: &str,
         extensions: &[&str],
-    ) -> Option<PathBuf> {
+    ) -> NativeDialogOutcome {
         let start_dir = default_start_dir();
         match try_portal_save(default_name, filter_name, extensions, start_dir.as_deref()) {
-            PortalOutcome::Chosen(path) => return Some(path),
-            PortalOutcome::Cancelled => return None,
-            PortalOutcome::Unavailable => {}
+            NativeDialogOutcome::Chosen(path) => return NativeDialogOutcome::Chosen(path),
+            NativeDialogOutcome::Cancelled => return NativeDialogOutcome::Cancelled,
+            NativeDialogOutcome::Unavailable => {}
         }
         try_cli_dialogs(default_name, filter_name, extensions, start_dir.as_deref())
     }
@@ -231,12 +245,12 @@ mod linux_impl {
         body
     }
 
-    fn parse_portal_response(message: &Message) -> PortalOutcome {
+    fn parse_portal_response(message: &Message) -> NativeDialogOutcome {
         let mut body = Body::new(&message.body, message.big);
         match body.u32() {
             Some(0) => {}
-            Some(1) => return PortalOutcome::Cancelled,
-            _ => return PortalOutcome::Unavailable,
+            Some(1) => return NativeDialogOutcome::Cancelled,
+            _ => return NativeDialogOutcome::Unavailable,
         }
         let mut chosen: Option<PathBuf> = None;
         let ok = body.entries(|b, key, sig| {
@@ -263,11 +277,11 @@ mod linux_impl {
             Some(())
         });
         if ok.is_none() {
-            return PortalOutcome::Unavailable;
+            return NativeDialogOutcome::Unavailable;
         }
         match chosen {
-            Some(p) => PortalOutcome::Chosen(p),
-            None => PortalOutcome::Cancelled,
+            Some(p) => NativeDialogOutcome::Chosen(p),
+            None => NativeDialogOutcome::Cancelled,
         }
     }
 
@@ -277,11 +291,11 @@ mod linux_impl {
         filter_name: &str,
         extensions: &[&str],
         start_dir: Option<&Path>,
-    ) -> PortalOutcome {
+    ) -> NativeDialogOutcome {
         // First try with start folder & format filters; if a strict/older portal rejects those
         // options with a D-Bus Error, retry once with only `current_name`.
         match try_portal_save_once(default_name, filter_name, extensions, start_dir) {
-            PortalOutcome::Unavailable if start_dir.is_some() || !extensions.is_empty() => {
+            NativeDialogOutcome::Unavailable if start_dir.is_some() || !extensions.is_empty() => {
                 try_portal_save_once(default_name, "", &[], None)
             }
             other => other,
@@ -294,15 +308,15 @@ mod linux_impl {
         filter_name: &str,
         extensions: &[&str],
         start_dir: Option<&Path>,
-    ) -> PortalOutcome {
+    ) -> NativeDialogOutcome {
         use std::io::Write;
         use crate::dbus_portal::{Kind, PORTAL_DEST, PORTAL_PATH, PORTAL_REQUEST_IFACE};
 
         let Some(mut bus) = dbus_portal::connect_session_bus() else {
-            return PortalOutcome::Unavailable;
+            return NativeDialogOutcome::Unavailable;
         };
         let Some(unique_name) = dbus_portal::hello(&mut bus) else {
-            return PortalOutcome::Unavailable;
+            return NativeDialogOutcome::Unavailable;
         };
         let sender_seg = dbus_portal::sender_path_segment(&unique_name);
         let handle_token = dbus_portal::next_token("seepui_save");
@@ -314,7 +328,7 @@ mod linux_impl {
             dbus_portal::add_match(bus, serial, &rule)
         };
         if watch(&mut bus, 2, &request_path).is_none() {
-            return PortalOutcome::Unavailable;
+            return NativeDialogOutcome::Unavailable;
         }
 
         let body = build_portal_save_body(
@@ -334,33 +348,33 @@ mod linux_impl {
             body,
         );
         if bus.write_all(&msg).is_err() {
-            return PortalOutcome::Unavailable;
+            return NativeDialogOutcome::Unavailable;
         }
         if bus.set_read_timeout(Some(PORTAL_STARTUP_TIMEOUT)).is_err() {
-            return PortalOutcome::Unavailable;
+            return NativeDialogOutcome::Unavailable;
         }
 
         let mut portal_sender: Option<String> = None;
         loop {
             let Some(reply) = Message::read(&mut bus) else {
-                return PortalOutcome::Unavailable;
+                return NativeDialogOutcome::Unavailable;
             };
             match reply.kind {
-                Kind::Error if reply.reply_to == Some(3) => return PortalOutcome::Unavailable,
+                Kind::Error if reply.reply_to == Some(3) => return NativeDialogOutcome::Unavailable,
                 Kind::Return if reply.reply_to == Some(3) => {
                     portal_sender = reply.sender.clone();
                     let returned_path = Body::new(&reply.body, reply.big)
                         .string()
                         .map(str::to_owned);
                     let Some(path) = returned_path else {
-                        return PortalOutcome::Unavailable;
+                        return NativeDialogOutcome::Unavailable;
                     };
                     if path != request_path && watch(&mut bus, 4, &path).is_none() {
-                        return PortalOutcome::Unavailable;
+                        return NativeDialogOutcome::Unavailable;
                     }
                     request_path = path;
                     if bus.set_read_timeout(None).is_err() {
-                        return PortalOutcome::Unavailable;
+                        return NativeDialogOutcome::Unavailable;
                     }
                 }
                 Kind::Signal
@@ -472,7 +486,7 @@ mod linux_impl {
         filter_name: &str,
         extensions: &[&str],
         start_dir: Option<&Path>,
-    ) -> Option<PathBuf> {
+    ) -> NativeDialogOutcome {
         use std::process::Command;
 
         let is_kde = std::env::var("XDG_CURRENT_DESKTOP")
@@ -515,20 +529,25 @@ mod linux_impl {
                 }
             }
             match cmd.output() {
-                Ok(out) if out.status.success() => return parse_cli_output_path(&out.stdout),
+                Ok(out) if out.status.success() => {
+                    return match parse_cli_output_path(&out.stdout) {
+                        Some(p) => NativeDialogOutcome::Chosen(p),
+                        None => NativeDialogOutcome::Cancelled,
+                    };
+                }
                 Ok(out) if out.status.code() == Some(1) => {
                     // Zenity/kdialog exit with code 1 on user Cancel, but some CLI tools also
                     // exit with code 1 when an option is invalid; only treat as Cancel when stderr
                     // does not look like an option/display failure.
                     let stderr = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
                     if !stderr.contains("option") && !stderr.contains("cannot open display") {
-                        return None;
+                        return NativeDialogOutcome::Cancelled;
                     }
                 }
                 _ => {}
             }
         }
-        None
+        NativeDialogOutcome::Unavailable
     }
 
     #[cfg(test)]
@@ -589,15 +608,15 @@ mod linux_impl {
             ));
             assert_eq!(
                 chosen,
-                PortalOutcome::Chosen(PathBuf::from("/home/user/My Shots/截图.png"))
+                NativeDialogOutcome::Chosen(PathBuf::from("/home/user/My Shots/截图.png"))
             );
             assert_eq!(
                 parse_portal_response(&make_response(1, &[])),
-                PortalOutcome::Cancelled
+                NativeDialogOutcome::Cancelled
             );
             assert_eq!(
                 parse_portal_response(&make_response(2, &[])),
-                PortalOutcome::Unavailable
+                NativeDialogOutcome::Unavailable
             );
         }
 

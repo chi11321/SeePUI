@@ -21,18 +21,18 @@ use seepui_codeimage::{CodeImageOptions, Language as CodeLanguage};
 use seepui_editor::ToolKind;
 use seepui_ocr::{OcrBackendPreference, OcrDownloadTarget, OcrOptions, OcrRouter};
 use seepui_platform::{
-    ClipboardService, DesktopTrayService, GlobalHotkeyService, HotkeyAction, TrayCommand,
-    TrayLabels,
+    ClipboardService, DesktopTrayService, GlobalHotkeyService, HotkeyAction, NativeDialogOutcome,
+    TrayCommand, TrayLabels,
 };
 
 use crate::icons::LucideIconCache;
 use crate::state::{
     AppState, AxProbeHandle, AxProbeRequest, AxProbeResult, CaptureSession, CaptureStage,
-    LiveScrollSession, MonitorOverlay, OcrDownloadState, OcrDownloadWorkerMessage,
-    OcrWorkerMessage, PendingCodeImage, PinWindowState, ScrollWorkerMessage, SettingsTab,
-    SpilledDocumentBackup, about_window, capture_overlay_title, capture_overlay_window,
-    capture_toolbar_window, code_image_language_window, pin_window, pin_window_title,
-    scroll_frame_window, scroll_preview_window,
+    FilePickerState, FilePickerTarget, LiveScrollSession, MonitorOverlay, OcrDownloadState,
+    OcrDownloadWorkerMessage, OcrWorkerMessage, PendingCodeImage, PinWindowState,
+    ScrollWorkerMessage, SettingsTab, SpilledDocumentBackup, about_window, capture_overlay_title,
+    capture_overlay_window, capture_toolbar_window, code_image_language_window, file_picker_window,
+    pin_window, pin_window_title, scroll_frame_window, scroll_preview_window,
 };
 use crate::windows;
 
@@ -175,7 +175,10 @@ pub struct SeePuiApp {
     /// History action type for the pending Save dialog (`Save` vs `Scroll`).
     pending_save_action: HistoryAction,
     /// Result of the native Save dialog running on a worker thread (Windows / Linux), drained by `update()`.
-    save_dialog_rx: Option<Receiver<Option<PathBuf>>>,
+    save_dialog_rx: Option<Receiver<NativeDialogOutcome>>,
+    /// Tracks whether `file_picker_window()` has been observed open so closing it via OS chrome
+    /// cleanly cancels any pending Save capture.
+    file_picker_window_seen: bool,
     /// On Linux (Wayland `set_visible(false)` is a no-op in winit), close capture windows before
     /// launching the native Save dialog so the fullscreen surface never covers it, and reopen on cancel.
     #[cfg(target_os = "linux")]
@@ -258,6 +261,7 @@ impl SeePuiApp {
             pending_save_history_png: None,
             pending_save_action: HistoryAction::Save,
             save_dialog_rx: None,
+            file_picker_window_seen: false,
             #[cfg(target_os = "linux")]
             pending_linux_save_dialog: None,
             #[cfg(target_os = "linux")]
@@ -1144,11 +1148,127 @@ impl SeePuiApp {
                 ui.close_window();
                 true
             }
+            Some(FileDialogOutcome::Unavailable) => {
+                self.open_fallback_save_picker_via_ui(ui);
+                true
+            }
             Some(_) => {
                 self.complete_pending_save(None);
                 false
             }
             None => self.pending_save_bytes.is_some(),
+        }
+    }
+
+    fn file_picker_window_options(title: &str) -> Options {
+        let opts = Options::new(title.to_owned())
+            .icon(crate::icons::render_app_icon_bitmap(64))
+            .size(640, 440)
+            .min_size(500, 360)
+            .resizable(true)
+            .decorations(false)
+            .centered()
+            .focused(true);
+        #[cfg(target_os = "macos")]
+        {
+            opts.integrated_title_bar(true)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            opts
+        }
+    }
+
+    /// Opens the built-in CPUI folder picker when the OS native folder dialog is unavailable.
+    pub fn open_fallback_folder_picker(
+        &mut self,
+        ui: &mut Ui<'_>,
+        target: FilePickerTarget,
+        title: String,
+        start_dir: Option<PathBuf>,
+    ) {
+        let picker = FilePickerState::new(target, title.clone(), start_dir, String::new());
+        self.state.file_picker = Some(picker);
+        self.file_picker_window_seen = false;
+        ui.open_window(file_picker_window(), Self::file_picker_window_options(&title));
+    }
+
+    fn open_fallback_save_picker_via_ui(&mut self, ui: &mut Ui<'_>) {
+        let format = self.pending_save_format;
+        let title = t!("action-save").to_string();
+        let default_name = default_screenshot_filename(format);
+        let picker = FilePickerState::new(
+            FilePickerTarget::SaveCapture {
+                default_ext: format.extension(),
+            },
+            title.clone(),
+            None,
+            default_name,
+        );
+        self.state.file_picker = Some(picker);
+        self.file_picker_window_seen = false;
+        ui.open_window(file_picker_window(), Self::file_picker_window_options(&title));
+    }
+
+    fn open_fallback_save_picker_from_control(&mut self, app: &mut AppControl<'_>) {
+        let format = self.pending_save_format;
+        let title = t!("action-save").to_string();
+        let default_name = default_screenshot_filename(format);
+        let picker = FilePickerState::new(
+            FilePickerTarget::SaveCapture {
+                default_ext: format.extension(),
+            },
+            title.clone(),
+            None,
+            default_name,
+        );
+        self.state.file_picker = Some(picker);
+        self.file_picker_window_seen = false;
+        self.set_dock_visible(true);
+        app.open_window(file_picker_window(), Self::file_picker_window_options(&title));
+    }
+
+    /// Confirms the built-in fallback file/folder picker selection.
+    pub fn confirm_file_picker(&mut self, ui: &mut Ui<'_>) {
+        let resolved = match self.state.file_picker.as_ref() {
+            Some(picker) => match picker.resolved_selection() {
+                Ok(path) => (picker.target, path),
+                Err(err) => {
+                    if let Some(p) = self.state.file_picker.as_mut() {
+                        p.error = Some(err);
+                    }
+                    return;
+                }
+            },
+            None => {
+                ui.close_window();
+                return;
+            }
+        };
+        self.state.file_picker = None;
+        self.file_picker_window_seen = false;
+        ui.close_window();
+
+        match resolved {
+            (FilePickerTarget::SaveCapture { .. }, path) => {
+                self.complete_pending_save(Some(path));
+            }
+            (FilePickerTarget::SettingsSaveDir, dir) => {
+                self.state.settings_form.save_dir_input = dir.display().to_string();
+            }
+            (FilePickerTarget::SettingsOcrModelDir, dir) => {
+                self.state.settings_form.ocr_model_dir_input = dir.display().to_string();
+            }
+        }
+    }
+
+    /// Cancels the built-in fallback file/folder picker (restoring capture overlay on Save cancel).
+    pub fn cancel_file_picker(&mut self, ui: &mut Ui<'_>) {
+        let target = self.state.file_picker.take().map(|p| p.target);
+        self.file_picker_window_seen = false;
+        ui.close_window();
+        if matches!(target, Some(FilePickerTarget::SaveCapture { .. })) {
+            self.complete_pending_save(None);
         }
     }
 
@@ -3163,6 +3283,8 @@ impl App for SeePuiApp {
             windows::about::render(self, ui);
         } else if current == code_image_language_window() {
             windows::code_image_language::render(self, ui);
+        } else if current == file_picker_window() {
+            windows::file_picker::render(self, ui);
         } else if current == capture_toolbar_window() {
             windows::capture_overlay::render_toolbar(self, ui);
         } else if current == scroll_frame_window() {
@@ -3265,19 +3387,44 @@ impl App for SeePuiApp {
         // save sets `pending_close_capture`, which closes every capture window further down this pass.
         let save_outcome = self.save_dialog_rx.as_ref().map(Receiver::try_recv);
         match save_outcome {
-            Some(Ok(chosen)) => {
+            Some(Ok(NativeDialogOutcome::Chosen(path))) => {
                 self.save_dialog_rx = None;
                 if self.pending_save_bytes.is_some() {
-                    self.complete_pending_save(chosen);
+                    self.complete_pending_save(Some(path));
                 }
             }
-            Some(Err(TryRecvError::Disconnected)) => {
+            Some(Ok(NativeDialogOutcome::Cancelled)) => {
                 self.save_dialog_rx = None;
                 if self.pending_save_bytes.is_some() {
                     self.complete_pending_save(None);
                 }
             }
+            Some(Ok(NativeDialogOutcome::Unavailable)) => {
+                self.save_dialog_rx = None;
+                if self.pending_save_bytes.is_some() {
+                    self.open_fallback_save_picker_from_control(app);
+                }
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.save_dialog_rx = None;
+                if self.pending_save_bytes.is_some() {
+                    self.open_fallback_save_picker_from_control(app);
+                }
+            }
             Some(Err(TryRecvError::Empty)) | None => {}
+        }
+
+        // If the user closed the built-in fallback picker window via OS chrome, treat it as Cancel.
+        if self.state.file_picker.is_some() {
+            if app.windows().contains(&file_picker_window()) {
+                self.file_picker_window_seen = true;
+            } else if self.file_picker_window_seen {
+                self.file_picker_window_seen = false;
+                let target = self.state.file_picker.take().map(|p| p.target);
+                if matches!(target, Some(FilePickerTarget::SaveCapture { .. })) {
+                    self.complete_pending_save(None);
+                }
+            }
         }
 
         #[cfg(target_os = "linux")]

@@ -21,18 +21,18 @@ use seepui_codeimage::{CodeImageOptions, Language as CodeLanguage};
 use seepui_editor::ToolKind;
 use seepui_ocr::{OcrBackendPreference, OcrDownloadTarget, OcrOptions, OcrRouter};
 use seepui_platform::{
-    ClipboardService, DesktopTrayService, GlobalHotkeyService, HotkeyAction, TrayCommand,
-    TrayLabels,
+    ClipboardService, DesktopTrayService, GlobalHotkeyService, HotkeyAction, NativeDialogOutcome,
+    TrayCommand, TrayLabels,
 };
 
 use crate::icons::LucideIconCache;
 use crate::state::{
     AppState, AxProbeHandle, AxProbeRequest, AxProbeResult, CaptureSession, CaptureStage,
-    LiveScrollSession, MonitorOverlay, OcrDownloadState, OcrDownloadWorkerMessage,
-    OcrWorkerMessage, PendingCodeImage, PinWindowState, ScrollWorkerMessage, SettingsTab,
-    SpilledDocumentBackup, about_window, capture_overlay_title, capture_overlay_window,
-    capture_toolbar_window, code_image_language_window, pin_window, pin_window_title,
-    scroll_frame_window, scroll_preview_window,
+    FilePickerState, FilePickerTarget, LiveScrollSession, MonitorOverlay, OcrDownloadState,
+    OcrDownloadWorkerMessage, OcrWorkerMessage, PendingCodeImage, PinWindowState,
+    ScrollWorkerMessage, SettingsTab, SpilledDocumentBackup, about_window, capture_overlay_title,
+    capture_overlay_window, capture_toolbar_window, code_image_language_window, file_picker_window,
+    pin_window, pin_window_title, scroll_frame_window, scroll_preview_window,
 };
 use crate::windows;
 
@@ -174,8 +174,17 @@ pub struct SeePuiApp {
     pending_save_history_png: Option<Vec<u8>>,
     /// History action type for the pending Save dialog (`Save` vs `Scroll`).
     pending_save_action: HistoryAction,
-    /// Result of the native Save dialog running on a worker thread (Windows), drained by `update()`.
-    save_dialog_rx: Option<Receiver<Option<PathBuf>>>,
+    /// Result of the native Save dialog running on a worker thread (Windows / Linux), drained by `update()`.
+    save_dialog_rx: Option<Receiver<NativeDialogOutcome>>,
+    /// Tracks whether `file_picker_window()` has been observed open so closing it via OS chrome
+    /// cleanly cancels any pending Save capture.
+    file_picker_window_seen: bool,
+    /// On Linux (Wayland `set_visible(false)` is a no-op in winit), close capture windows before
+    /// launching the native Save dialog so the fullscreen surface never covers it, and reopen on cancel.
+    #[cfg(target_os = "linux")]
+    pending_linux_save_dialog: Option<(String, &'static str, &'static [&'static str])>,
+    #[cfg(target_os = "linux")]
+    pending_restore_capture_after_save: bool,
     /// Single background worker request queue for asynchronous History thumbnail decoding.
     history_thumb_req_tx: Option<Sender<(u64, u64, PathBuf)>>,
     /// Background worker result queue for asynchronous History thumbnail decoding.
@@ -252,6 +261,11 @@ impl SeePuiApp {
             pending_save_history_png: None,
             pending_save_action: HistoryAction::Save,
             save_dialog_rx: None,
+            file_picker_window_seen: false,
+            #[cfg(target_os = "linux")]
+            pending_linux_save_dialog: None,
+            #[cfg(target_os = "linux")]
+            pending_restore_capture_after_save: false,
             history_thumb_req_tx: None,
             history_thumb_res_rx: None,
             history_thumb_gen: Arc::new(AtomicU64::new(0)),
@@ -769,6 +783,11 @@ impl SeePuiApp {
         self.pending_save_bytes = None;
         self.pending_save_dims = (0, 0);
         self.pending_save_history_png = None;
+        #[cfg(target_os = "linux")]
+        {
+            self.pending_linux_save_dialog = None;
+            self.pending_restore_capture_after_save = false;
+        }
     }
 
     /// Marks the capture session as finished, synchronously hides & closes all overlays + toolbar +
@@ -970,11 +989,24 @@ impl SeePuiApp {
         self.hide_all_capture_windows_immediately();
         seepui_platform::release_unused_memory();
         let (filter_name, filter_exts) = format.dialog_filter();
-        // CPUI hands its dialog result to a frame of the hidden toolbar, which Windows never
-        // repaints, so on Windows the dialog runs on a worker and `update()` finishes the save.
+        // CPUI hands its dialog result to a frame of the hidden toolbar/overlay, which Windows and
+        // Linux X11/Wayland do not repaint while hidden. Run the native Save dialog on a worker
+        // thread with an empty parent handle and finish the save from `update()`.
         #[cfg(target_os = "windows")]
         self.spawn_save_dialog(default_screenshot_filename(format), filter_name, filter_exts);
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "linux")]
+        {
+            // On Wayland, `winit`'s `Window::set_visible(false)` is a no-op, so keeping the
+            // fullscreen overlay open would cover the Save dialog. Close the capture windows now
+            // (preserving `active_capture` state in memory) and spawn the Save dialog right after
+            // `update()` closes any remaining capture windows; cancelling reopens the overlay.
+            ui.close_window();
+            self.pending_linux_save_dialog =
+                Some((default_screenshot_filename(format), filter_name, filter_exts));
+            self.pending_restore_capture_after_save = false;
+            self.wake_now();
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
         ui.show_file_dialog(
             SAVE_DIALOG_ID,
             cpui::FileDialog::save_file()
@@ -985,7 +1017,7 @@ impl SeePuiApp {
 
     /// Runs the native Save dialog on a named worker thread; the chosen path (or `None` on cancel)
     /// comes back through `save_dialog_rx` and `update()` hands it to [`Self::complete_pending_save`].
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     fn spawn_save_dialog(
         &mut self,
         default_name: String,
@@ -1121,11 +1153,120 @@ impl SeePuiApp {
                 ui.close_window();
                 true
             }
+            Some(FileDialogOutcome::Unavailable) => {
+                self.open_fallback_save_picker_via_ui(ui);
+                true
+            }
             Some(_) => {
                 self.complete_pending_save(None);
                 false
             }
             None => self.pending_save_bytes.is_some(),
+        }
+    }
+
+    fn file_picker_window_options(title: &str) -> Options {
+        let opts = Options::new(title.to_owned())
+            .icon(crate::icons::render_app_icon_bitmap(64))
+            .size(640, 440)
+            .min_size(500, 360)
+            .resizable(true)
+            .decorations(false)
+            .centered()
+            .focused(true);
+        #[cfg(target_os = "macos")]
+        {
+            opts.integrated_title_bar(true)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            opts
+        }
+    }
+
+    /// Opens the built-in CPUI folder picker when the OS native folder dialog is unavailable.
+    pub fn open_fallback_folder_picker(
+        &mut self,
+        ui: &mut Ui<'_>,
+        target: FilePickerTarget,
+        title: String,
+        start_dir: Option<PathBuf>,
+    ) {
+        let picker = FilePickerState::new(target, title.clone(), start_dir, String::new());
+        self.state.file_picker = Some(picker);
+        self.file_picker_window_seen = false;
+        ui.open_window(file_picker_window(), Self::file_picker_window_options(&title));
+    }
+
+    fn prepare_fallback_save_picker(&mut self) -> Options {
+        let format = self.pending_save_format;
+        let title = t!("action-save").to_string();
+        let default_name = default_screenshot_filename(format);
+        let picker = FilePickerState::new(
+            FilePickerTarget::SaveCapture {
+                default_ext: format.extension(),
+            },
+            title.clone(),
+            None,
+            default_name,
+        );
+        self.state.file_picker = Some(picker);
+        self.file_picker_window_seen = false;
+        Self::file_picker_window_options(&title)
+    }
+
+    fn open_fallback_save_picker_via_ui(&mut self, ui: &mut Ui<'_>) {
+        let opts = self.prepare_fallback_save_picker();
+        ui.open_window(file_picker_window(), opts);
+    }
+
+    fn open_fallback_save_picker_from_control(&mut self, app: &mut AppControl<'_>) {
+        let opts = self.prepare_fallback_save_picker();
+        self.set_dock_visible(true);
+        app.open_window(file_picker_window(), opts);
+    }
+
+    /// Confirms the built-in fallback file/folder picker selection.
+    pub fn confirm_file_picker(&mut self, ui: &mut Ui<'_>) {
+        let resolved = match self.state.file_picker.as_ref() {
+            Some(picker) => match picker.resolved_selection() {
+                Ok(path) => (picker.target, path),
+                Err(err) => {
+                    if let Some(p) = self.state.file_picker.as_mut() {
+                        p.error = Some(err);
+                    }
+                    return;
+                }
+            },
+            None => {
+                ui.close_window();
+                return;
+            }
+        };
+        self.state.file_picker = None;
+        self.file_picker_window_seen = false;
+        ui.close_window();
+
+        match resolved {
+            (FilePickerTarget::SaveCapture { .. }, path) => {
+                self.complete_pending_save(Some(path));
+            }
+            (FilePickerTarget::SettingsSaveDir, dir) => {
+                self.state.settings_form.save_dir_input = dir.display().to_string();
+            }
+            (FilePickerTarget::SettingsOcrModelDir, dir) => {
+                self.state.settings_form.ocr_model_dir_input = dir.display().to_string();
+            }
+        }
+    }
+
+    /// Cancels the built-in fallback file/folder picker (restoring capture overlay on Save cancel).
+    pub fn cancel_file_picker(&mut self, ui: &mut Ui<'_>) {
+        let target = self.state.file_picker.take().map(|p| p.target);
+        self.file_picker_window_seen = false;
+        ui.close_window();
+        if matches!(target, Some(FilePickerTarget::SaveCapture { .. })) {
+            self.complete_pending_save(None);
         }
     }
 
@@ -1181,14 +1322,30 @@ impl SeePuiApp {
                 }
                 session.toolbar_promoted = false;
             }
-            seepui_platform::promote_capture_toolbar_window(CAPTURE_TOOLBAR_TITLE);
-            let owner_title = self
-                .state
-                .active_capture
-                .as_ref()
-                .filter(|s| !s.is_scroll_active())
-                .map(|s| capture_overlay_title(s.active_monitor_id));
-            seepui_platform::sync_capture_toolbar_owner(CAPTURE_TOOLBAR_TITLE, owner_title.as_deref());
+            let separate_toolbar = !windows::capture_overlay::EMBEDDED_TOOLBAR_IN_OVERLAY
+                || self
+                    .state
+                    .active_capture
+                    .as_ref()
+                    .is_some_and(CaptureSession::is_scroll_active);
+            if separate_toolbar {
+                seepui_platform::promote_capture_toolbar_window(CAPTURE_TOOLBAR_TITLE);
+                let owner_title = self
+                    .state
+                    .active_capture
+                    .as_ref()
+                    .filter(|s| !s.is_scroll_active())
+                    .map(|s| capture_overlay_title(s.active_monitor_id));
+                seepui_platform::sync_capture_toolbar_owner(
+                    CAPTURE_TOOLBAR_TITLE,
+                    owner_title.as_deref(),
+                );
+            }
+            #[cfg(target_os = "linux")]
+            {
+                self.pending_linux_save_dialog = None;
+                self.pending_restore_capture_after_save = true;
+            }
             self.wake_now();
             return false;
         };
@@ -2338,6 +2495,24 @@ impl SeePuiApp {
         {
             self.finish_capture_session(false);
         }
+        // Self-heal if all overlay windows were closed externally (e.g. by a WM shortcut like
+        // Alt+F4 / Super+Q on Linux) while not waiting on a Save dialog or running live scroll.
+        if self.state.active_capture.is_some()
+            && self.pending_save_bytes.is_none()
+            && self.save_dialog_rx.is_none()
+            && !self
+                .state
+                .active_capture
+                .as_ref()
+                .is_some_and(CaptureSession::is_scroll_active)
+            && !self.active_overlay_monitors.is_empty()
+            && !self
+                .active_overlay_monitors
+                .iter()
+                .any(|&id| app.windows().contains(&capture_overlay_window(id)))
+        {
+            self.finish_capture_session(false);
+        }
         if self.state.active_capture.is_some() || self.pending_capture_at.is_some() {
             return false;
         }
@@ -2452,20 +2627,55 @@ impl SeePuiApp {
         self.state.status_message = t!("status-pinned", id = id).to_string();
     }
 
+    /// Builds window options for a fullscreen capture overlay.
+    ///
+    /// On Linux, `resizable(true)` is required because `winit` locks `min_size == max_size` when
+    /// `resizable(false)`, causing GNOME Mutter / COSMIC / KWin (both Wayland and X11) to reject
+    /// fullscreen requests and push the window beneath the top panel bar.
+    fn capture_overlay_options(
+        mon_id: u32,
+        bounds: CoreRect,
+        focused: bool,
+        single_monitor: bool,
+    ) -> Options {
+        #[cfg(target_os = "linux")]
+        {
+            let opts = Options::new(capture_overlay_title(mon_id))
+                .position(bounds.x, bounds.y)
+                .size(bounds.width, bounds.height)
+                .decorations(false)
+                .resizable(true)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .focused(focused);
+            if single_monitor {
+                opts.fullscreen(true)
+            } else {
+                opts
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = single_monitor;
+            Options::new(capture_overlay_title(mon_id))
+                .position(bounds.x, bounds.y)
+                .size(bounds.width, bounds.height)
+                .decorations(false)
+                .resizable(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .focused(focused)
+        }
+    }
+
     fn start_capture_from_control(&mut self, app: &mut AppControl<'_>) {
         if let Some(windows_to_open) = self.prepare_capture_session() {
             seepui_platform::activate_app_for_capture();
+            let single_monitor = windows_to_open.len() == 1;
             for (mon_id, bounds, is_initial) in windows_to_open {
                 app.open_window(
                     capture_overlay_window(mon_id),
-                    Options::new(capture_overlay_title(mon_id))
-                        .position(bounds.x, bounds.y)
-                        .size(bounds.width, bounds.height)
-                        .decorations(false)
-                        .resizable(false)
-                        .always_on_top(true)
-                        .skip_taskbar(true)
-                        .focused(is_initial),
+                    Self::capture_overlay_options(mon_id, bounds, is_initial, single_monitor),
                 );
             }
         } else if std::mem::take(&mut self.restore_main_after_capture) {
@@ -3071,6 +3281,8 @@ impl App for SeePuiApp {
             windows::about::render(self, ui);
         } else if current == code_image_language_window() {
             windows::code_image_language::render(self, ui);
+        } else if current == file_picker_window() {
+            windows::file_picker::render(self, ui);
         } else if current == capture_toolbar_window() {
             windows::capture_overlay::render_toolbar(self, ui);
         } else if current == scroll_frame_window() {
@@ -3169,14 +3381,26 @@ impl App for SeePuiApp {
             }
         }
 
-        // Finish a Save whose native dialog ran on a worker thread (Windows). A finished save sets
-        // `pending_close_capture`, which closes every capture window further down this pass.
+        // Finish a Save whose native dialog ran on a worker thread (Windows / Linux). A finished
+        // save sets `pending_close_capture`, which closes every capture window further down this pass.
         let save_outcome = self.save_dialog_rx.as_ref().map(Receiver::try_recv);
         match save_outcome {
-            Some(Ok(chosen)) => {
+            Some(Ok(NativeDialogOutcome::Chosen(path))) => {
                 self.save_dialog_rx = None;
                 if self.pending_save_bytes.is_some() {
-                    self.complete_pending_save(chosen);
+                    self.complete_pending_save(Some(path));
+                }
+            }
+            Some(Ok(NativeDialogOutcome::Cancelled)) => {
+                self.save_dialog_rx = None;
+                if self.pending_save_bytes.is_some() {
+                    self.complete_pending_save(None);
+                }
+            }
+            Some(Ok(NativeDialogOutcome::Unavailable)) => {
+                self.save_dialog_rx = None;
+                if self.pending_save_bytes.is_some() {
+                    self.open_fallback_save_picker_from_control(app);
                 }
             }
             Some(Err(TryRecvError::Disconnected)) => {
@@ -3186,6 +3410,65 @@ impl App for SeePuiApp {
                 }
             }
             Some(Err(TryRecvError::Empty)) | None => {}
+        }
+
+        // If the user closed the built-in fallback picker window via OS chrome, treat it as Cancel.
+        if self.state.file_picker.is_some() {
+            if app.windows().contains(&file_picker_window()) {
+                self.file_picker_window_seen = true;
+            } else if self.file_picker_window_seen {
+                self.file_picker_window_seen = false;
+                let target = self.state.file_picker.take().map(|p| p.target);
+                if matches!(target, Some(FilePickerTarget::SaveCapture { .. })) {
+                    self.complete_pending_save(None);
+                }
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        if let Some((default_name, filter_name, filter_exts)) = self.pending_linux_save_dialog.take()
+        {
+            // Close every capture window before opening the native Save dialog so the fullscreen
+            // Wayland/X11 surface never sits in front of the file chooser.
+            for &mon_id in &self.active_overlay_monitors {
+                let win = capture_overlay_window(mon_id);
+                if app.windows().contains(&win) {
+                    app.close_window(win);
+                }
+            }
+            for win in [
+                capture_toolbar_window(),
+                scroll_frame_window(),
+                scroll_preview_window(),
+            ] {
+                if app.windows().contains(&win) {
+                    app.close_window(win);
+                }
+            }
+            self.spawn_save_dialog(default_name, filter_name, filter_exts);
+        }
+
+        #[cfg(target_os = "linux")]
+        if std::mem::take(&mut self.pending_restore_capture_after_save)
+            && let Some(session) = self.state.active_capture.as_mut()
+            && !session.is_scroll_active()
+        {
+            let active_id = session.active_monitor_id;
+            let bounds = session.monitor_bounds;
+            if let Some(mon) = session.monitor_mut(active_id) {
+                mon.overlay_promoted = false;
+            }
+            let win = capture_overlay_window(active_id);
+            if app.windows().contains(&win) {
+                app.show_window(win);
+                app.focus_window(win);
+            } else {
+                let single_monitor = session.monitors.len() <= 1;
+                app.open_window(
+                    win,
+                    Self::capture_overlay_options(active_id, bounds, true, single_monitor),
+                );
+            }
         }
 
         // Keep macOS overlay/toolbar window levels below IME candidate layer (20) while typing text/watermark.
@@ -3211,6 +3494,12 @@ impl App for SeePuiApp {
                 }
                 Err(err) => {
                     self.state.status_message = err;
+                    // On Linux desktops without a StatusNotifierWatcher daemon, fall back to
+                    // opening Settings so the app never appears stuck silently in the background.
+                    #[cfg(all(unix, not(target_os = "macos")))]
+                    {
+                        self.open_main_on_startup = true;
+                    }
                 }
             }
         }
@@ -3720,7 +4009,9 @@ impl App for SeePuiApp {
                 }
 
                 // Open click-through outer border frame window around the capture region.
-                if !app.windows().contains(&scroll_frame_window()) {
+                if self.pending_save_bytes.is_none()
+                    && !app.windows().contains(&scroll_frame_window())
+                {
                     let r = ls.region_logical;
                     let outset = windows::scroll_capture::SCROLL_FRAME_OUTSET;
                     ls.frame_promoted = false;
@@ -3743,7 +4034,9 @@ impl App for SeePuiApp {
 
                 // Open or close the live growing preview side panel window.
                 if ls.show_preview {
-                    if !app.windows().contains(&scroll_preview_window()) {
+                    if self.pending_save_bytes.is_none()
+                        && !app.windows().contains(&scroll_preview_window())
+                    {
                         let (px, py, pw, ph) = windows::scroll_capture::compute_preview_window_rect(
                             ls.region_logical,
                             ls.monitor_bounds,
@@ -3787,26 +4080,31 @@ impl App for SeePuiApp {
                 let win = capture_overlay_window(mon_id);
                 if !app.windows().contains(&win) {
                     seepui_platform::activate_app_for_capture();
+                    let single_monitor = session.monitors.len() <= 1;
                     app.open_window(
                         win,
-                        Options::new(capture_overlay_title(mon_id))
-                            .position(bounds.x, bounds.y)
-                            .size(bounds.width, bounds.height)
-                            .decorations(false)
-                            .resizable(false)
-                            .always_on_top(true)
-                            .skip_taskbar(true)
-                            .focused(true),
+                        Self::capture_overlay_options(mon_id, bounds, true, single_monitor),
                     );
                 }
             }
 
-        // Automatically open the dedicated borderless floating toolbar window once selection enters Editing stage.
-        let should_open_toolbar = self
-            .state
-            .active_capture
-            .as_ref()
-            .is_some_and(|s| s.stage == CaptureStage::Editing && !s.is_closing())
+        // Automatically open the dedicated borderless floating toolbar window once selection enters
+        // Editing stage (on Linux, only during live scroll capture because non-scroll editing embeds
+        // the toolbar directly inside the fullscreen capture overlay).
+        let use_separate_toolbar = !windows::capture_overlay::EMBEDDED_TOOLBAR_IN_OVERLAY
+            || self
+                .state
+                .active_capture
+                .as_ref()
+                .is_some_and(CaptureSession::is_scroll_active);
+        let should_open_toolbar = use_separate_toolbar
+            && self.pending_save_bytes.is_none()
+            && self.save_dialog_rx.is_none()
+            && self
+                .state
+                .active_capture
+                .as_ref()
+                .is_some_and(|s| s.stage == CaptureStage::Editing && !s.is_closing())
             && !self.state.config.toolbar.is_disabled()
             && !app.windows().contains(&capture_toolbar_window());
         if should_open_toolbar {

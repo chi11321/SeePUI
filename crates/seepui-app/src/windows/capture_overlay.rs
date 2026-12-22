@@ -26,8 +26,9 @@ use self::paint::{
     image_display_rect, map_rect, text_draft_caret_rect, to_cpui_color,
 };
 pub use self::toolbar::{
-    TOOLBAR_SECONDARY_HEIGHT, TOOLTIP_PAD_TOP, TOOLTIP_PAD_X, render_toolbar,
-    snap_toolbar_to_selection, toolbar_window_metrics,
+    EMBEDDED_TOOLBAR_IN_OVERLAY, EmbeddedToolbarContext, TOOLBAR_SECONDARY_HEIGHT, TOOLTIP_PAD_TOP,
+    TOOLTIP_PAD_X, render_embedded_toolbar, render_toolbar, snap_toolbar_to_selection,
+    toolbar_window_metrics,
 };
 
 /// Base tag for per-monitor custom canvas painting (`CAPTURE_CANVAS_TAG_BASE + mon_idx`).
@@ -170,7 +171,8 @@ pub(crate) fn handle_capture_shortcuts(app: &mut SeePuiApp, ui: &mut Ui<'_>) -> 
             .as_ref()
             .is_some_and(|s| s.color_picker_open);
         let in_toolbar_text_input = color_picker_open
-            || (ui.window() == capture_toolbar_window() && active_tool == ToolKind::Watermark);
+            || ((ui.window() == capture_toolbar_window() || EMBEDDED_TOOLBAR_IN_OVERLAY)
+                && active_tool == ToolKind::Watermark);
 
         if !has_text_draft && !in_toolbar_text_input {
             if is_scrolling {
@@ -437,8 +439,29 @@ fn restore_toolbar_after_drag(session: &mut CaptureSession) {
         return;
     }
     session.toolbar_hidden_for_drag = false;
+    if EMBEDDED_TOOLBAR_IN_OVERLAY && !session.is_scroll_active() {
+        return;
+    }
     snap_toolbar_to_selection(session);
     seepui_platform::show_window_no_activate_by_title(CAPTURE_TOOLBAR_TITLE);
+    // Re-apply target position after mapping so X11 window managers that ignore ConfigureWindow on
+    // unmapped windows still place the toolbar cleanly below the updated selection.
+    #[cfg(target_os = "linux")]
+    if !session.toolbar_user_moved
+        && session.toolbar_promoted
+        && let Some((main_x, main_y)) = session.toolbar_main_origin_tl
+    {
+        let (win_w, win_h) = session.toolbar_last_size;
+        let win_x = (main_x - TOOLTIP_PAD_X).round();
+        let win_y = (main_y - session.toolbar_extra_top - TOOLTIP_PAD_TOP).round();
+        seepui_platform::set_window_frame_top_left(
+            CAPTURE_TOOLBAR_TITLE,
+            f64::from(win_x),
+            f64::from(win_y),
+            f64::from(win_w),
+            f64::from(win_h),
+        );
+    }
 }
 
 /// Ensures at least one tiled watermark annotation exists across `selection_rect` (or the full canvas).
@@ -958,10 +981,31 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
         .zip(pointer)
         .is_some_and(|(r, (px, py))| rect_contains(r, px, py));
 
+    // When the toolbar is embedded inside the capture overlay (Linux non-scroll editing), block
+    // canvas pointer interactions while dragging the toolbar or hovering/clicking inside its rect
+    // when no canvas drag is already active.
+    let pointer_blocked_by_embedded_toolbar = EMBEDDED_TOOLBAR_IN_OVERLAY
+        && app.state.active_capture.as_ref().is_some_and(|s| {
+            s.stage == CaptureStage::Editing
+                && s.active_monitor_id == monitor_id
+                && !s.is_scroll_active()
+                && !s.toolbar_hidden_for_drag
+                && matches!(s.interaction, CanvasInteraction::Idle)
+                && (s.toolbar_drag.is_some()
+                    || s.toolbar_embedded_rect
+                        .zip(pointer)
+                        .is_some_and(|((tx, ty, tw, th), (px, py))| {
+                            rect_contains(Rect::new(tx - 2.0, ty - 2.0, tw + 4.0, th + 4.0), px, py)
+                        }))
+        });
+
     // 3. Canvas pointer interaction (smart selection, drag rect, resize/move handles, secondary editing, drawing tools).
     if !entered_editing && img_rect.w > 1.0 && img_rect.h > 1.0 {
         let can_interact = is_active_monitor || pointer_secondary;
-        if can_interact && !(pointer_in_ocr_panel && pointer_pressed) {
+        if can_interact
+            && !(pointer_in_ocr_panel && pointer_pressed)
+            && !pointer_blocked_by_embedded_toolbar
+        {
             let prev_stage = app.state.active_capture.as_ref().map(|s| s.stage);
             let result = handle_canvas_pointer(
                 app,
@@ -1059,6 +1103,29 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
     // 4b. Floating recognized-text preview & 1-click copy panel while OCR mode is active.
     if let Some(panel_rect) = active_ocr_panel_rect {
         render_ocr_panel(app, ui, panel_rect);
+    }
+
+    // 4c. On Linux (non-scroll editing), render the capture toolbar directly as an overlay inside
+    // this fullscreen capture window so it always anchors cleanly beneath the active selection on
+    // both Wayland and X11 without top-level window placement/Z-order glitches.
+    if EMBEDDED_TOOLBAR_IN_OVERLAY
+        && app.state.active_capture.as_ref().is_some_and(|s| {
+            s.stage == CaptureStage::Editing
+                && s.active_monitor_id == monitor_id
+                && !s.is_closing()
+                && !s.is_scroll_active()
+        })
+    {
+        render_embedded_toolbar(
+            app,
+            ui,
+            EmbeddedToolbarContext {
+                canvas_rect,
+                img_rect,
+                img_w,
+                img_h,
+            },
+        );
     }
 
     // 5. Pixel magnifier loupe + live #RRGGBB HEX color readout during Selecting stage on the active monitor.
@@ -2600,12 +2667,15 @@ fn handle_canvas_pointer(
                 // beside the dragged edge it sits in the pointer's path. It comes back on release
                 // (`restore_toolbar_after_drag`). Hiding on the first movement keeps a plain
                 // click on the selection from flashing it.
-                if !session.toolbar_hidden_for_drag
-                    && session.toolbar_promoted
-                    && !session.is_scroll_active()
-                    && seepui_platform::hide_window_by_title(CAPTURE_TOOLBAR_TITLE)
-                {
-                    session.toolbar_hidden_for_drag = true;
+                if !session.toolbar_hidden_for_drag && !session.is_scroll_active() {
+                    if EMBEDDED_TOOLBAR_IN_OVERLAY {
+                        session.toolbar_hidden_for_drag = true;
+                        session.toolbar_embedded_rect = None;
+                    } else if session.toolbar_promoted
+                        && seepui_platform::hide_window_by_title(CAPTURE_TOOLBAR_TITLE)
+                    {
+                        session.toolbar_hidden_for_drag = true;
+                    }
                 }
             }
             if selection_changed {

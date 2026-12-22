@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use cpui::{Color, ColorStop, CursorIcon, GradientShape, Rect, Style, Ui, t};
+use cpui::{Color, ColorStop, CursorIcon, GradientShape, Place, Rect, Style, Ui, t};
 use seepui_core::{RgbaColor, ToolbarConfig, ToolbarItem};
 use seepui_editor::{
     Annotation, AnnotationShape, ToolKind, ToolStyle, arrow_head_length_for_stroke,
@@ -17,6 +17,45 @@ use super::{
     apply_redo, apply_undo, commit_text_draft, ensure_tiled_watermark, handle_capture_shortcuts,
     sync_active_watermarks,
 };
+
+/// On Linux, normal (non-scroll) capture editing renders the toolbar directly as an overlay inside
+/// the fullscreen capture window instead of a second top-level OS window. Wayland forbids clients
+/// from positioning or stacking top-level windows, and many X11 window managers override initial
+/// coordinates or remember prior window placement across captures; embedding eliminates both.
+pub const EMBEDDED_TOOLBAR_IN_OVERLAY: bool = cfg!(target_os = "linux");
+
+/// Canvas coordinate context passed when rendering the toolbar embedded inside the capture overlay.
+#[derive(Debug, Clone, Copy)]
+pub struct EmbeddedToolbarContext {
+    pub canvas_rect: Rect,
+    pub img_rect: Rect,
+    pub img_w: f32,
+    pub img_h: f32,
+}
+
+/// Computes the canvas-local `(main_x, main_y)` origin of an embedded toolbar pill directly below
+/// (or above / inside bottom of) `sel_rect` within `canvas_rect`, matching the standalone layout.
+pub fn compute_embedded_toolbar_origin(
+    canvas_rect: Rect,
+    sel_rect: Rect,
+    pill_w: f32,
+    pill_h: f32,
+) -> (f32, f32) {
+    let min_x = canvas_rect.x + 12.0;
+    let max_x = (canvas_rect.x + canvas_rect.w - pill_w - 12.0).max(min_x);
+    let x = (sel_rect.x + sel_rect.w - pill_w).clamp(min_x, max_x);
+
+    let below_y = sel_rect.y + sel_rect.h + 10.0;
+    let above_y = sel_rect.y - pill_h - 10.0;
+    let y = if below_y + pill_h <= canvas_rect.y + canvas_rect.h - 12.0 {
+        below_y
+    } else if above_y >= canvas_rect.y + 12.0 {
+        above_y
+    } else {
+        (canvas_rect.y + canvas_rect.h - pill_h - 16.0).max(canvas_rect.y + 12.0)
+    };
+    (x.round(), y.round())
+}
 
 /// Transparent headroom around the opaque toolbar pills inside the floating toolbar window
 /// so CPUI `.tooltip(...)` bubbles float cleanly above/below buttons and never squeeze inward.
@@ -976,7 +1015,11 @@ fn render_secondary_ocr_bar(
 /// toolbar window is shown, or during scroll capture. The secondary bar's above/below side is left
 /// to the toolbar's own render pass, which re-checks it against the new position.
 pub fn snap_toolbar_to_selection(session: &mut CaptureSession) {
-    if session.toolbar_user_moved || !session.toolbar_promoted || session.is_scroll_active() {
+    if session.toolbar_user_moved
+        || session.is_scroll_active()
+        || EMBEDDED_TOOLBAR_IN_OVERLAY
+        || !session.toolbar_promoted
+    {
         return;
     }
     let (win_w, win_h) = session.toolbar_last_size;
@@ -1020,16 +1063,60 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
         .active_capture
         .as_ref()
         .is_some_and(|s| s.stage == CaptureStage::Editing && !s.is_closing());
-    if !is_editing {
+    let should_stay_open = is_editing
+        && (!EMBEDDED_TOOLBAR_IN_OVERLAY
+            || app
+                .state
+                .active_capture
+                .as_ref()
+                .is_some_and(CaptureSession::is_scroll_active));
+    if !should_stay_open {
         ui.close_window();
         return;
     }
 
-    // Elevate the native toolbar window above the fullscreen capture overlay and exclude it from
-    // screen capture (`NSWindowSharingType::None` / `WDA_EXCLUDEFROMCAPTURE`) so it never appears
-    // in live scroll captures.
-    if let Some(session) = app.state.active_capture.as_mut()
-        && !session.toolbar_promoted
+    render_toolbar_impl(app, ui, None);
+}
+
+/// Renders the capture toolbar embedded directly inside the fullscreen capture overlay window
+/// (used on Linux during non-scroll editing so placement under the selection is exact on both
+/// Wayland and X11).
+pub fn render_embedded_toolbar(
+    app: &mut SeePuiApp,
+    ui: &mut Ui<'_>,
+    ctx: EmbeddedToolbarContext,
+) {
+    if app.state.config.toolbar.is_disabled() {
+        return;
+    }
+    let visible = app.state.active_capture.as_ref().is_some_and(|s| {
+        s.stage == CaptureStage::Editing
+            && !s.is_closing()
+            && !s.is_scroll_active()
+            && !s.toolbar_hidden_for_drag
+    });
+    if !visible {
+        if let Some(session) = app.state.active_capture.as_mut() {
+            session.toolbar_embedded_rect = None;
+        }
+        return;
+    }
+    render_toolbar_impl(app, ui, Some(ctx));
+}
+
+fn render_toolbar_impl(
+    app: &mut SeePuiApp,
+    ui: &mut Ui<'_>,
+    embedded_ctx: Option<EmbeddedToolbarContext>,
+) {
+    let is_embedded = embedded_ctx.is_some();
+
+    if !is_embedded {
+        // Elevate the native toolbar window above the fullscreen capture overlay and exclude it from
+        // screen capture (`NSWindowSharingType::None` / `WDA_EXCLUDEFROMCAPTURE`) so it never appears
+        // in live scroll captures.
+        if let Some(session) = app.state.active_capture.as_mut()
+            && !session.toolbar_promoted
             && seepui_platform::promote_capture_toolbar_window(CAPTURE_TOOLBAR_TITLE)
         {
             session.toolbar_promoted = true;
@@ -1055,20 +1142,63 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
             );
         }
 
-    // Keep macOS toolbar window level in sync with IME state (level 19 when typing text/watermark).
-    app.sync_capture_ime_window_level();
+        // Keep macOS toolbar window level in sync with IME state (level 19 when typing text/watermark).
+        app.sync_capture_ime_window_level();
 
-    // Allow keyboard shortcuts (Esc, Enter -> Copy, Delete, Undo/Redo, Cmd/Ctrl+C) even when toolbar has focus.
-    if handle_capture_shortcuts(app, ui) {
-        return;
+        // Allow keyboard shortcuts (Esc, Enter -> Copy, Delete, Undo/Redo, Cmd/Ctrl+C) even when toolbar has focus.
+        if handle_capture_shortcuts(app, ui) {
+            return;
+        }
     }
 
-    let native_drag = seepui_platform::supports_native_window_drag();
+    let native_drag = is_embedded || seepui_platform::supports_native_window_drag();
 
-    // Process deferred native drag starting strictly on the frame AFTER mouse-down once
-    // pointer movement exceeds 4px, so simple clicks never move or flash the toolbar.
+    // Process deferred drag starting strictly on the frame AFTER mouse-down once pointer movement
+    // exceeds 4px, so simple clicks never move or flash the toolbar.
     let mut is_actively_moving_toolbar = false;
-    if native_drag {
+    if let Some(ctx) = embedded_ctx {
+        if let Some(session) = app.state.active_capture.as_mut()
+            && let Some(mut drag) = session.toolbar_drag
+        {
+            let still_down = !ui.input().released && ui.input().down;
+            if !still_down {
+                session.toolbar_drag = None;
+                if drag.moving {
+                    session.toolbar_user_moved = true;
+                    session.toolbar_main_origin_tl =
+                        Some((drag.last_win_x as f32, drag.last_win_y as f32));
+                }
+            } else {
+                if let Some((mx, my)) = ui.input().pointer {
+                    let dx = f64::from(mx) - drag.mouse_x0;
+                    let dy = f64::from(my) - drag.mouse_y0;
+                    if !drag.moving && dx.hypot(dy) >= 4.0 {
+                        drag.moving = true;
+                        session.toolbar_user_moved = true;
+                    }
+                    if drag.moving {
+                        is_actively_moving_toolbar = true;
+                        let max_x = (ctx.canvas_rect.x + ctx.canvas_rect.w - 64.0)
+                            .max(ctx.canvas_rect.x + 8.0);
+                        let max_y = (ctx.canvas_rect.y + ctx.canvas_rect.h - 48.0)
+                            .max(ctx.canvas_rect.y + 8.0);
+                        let nx = (drag.win_x0 + dx)
+                            .clamp(f64::from(ctx.canvas_rect.x + 8.0), f64::from(max_x))
+                            .round();
+                        let ny = (drag.win_y0 + dy)
+                            .clamp(f64::from(ctx.canvas_rect.y + 8.0), f64::from(max_y))
+                            .round();
+                        drag.last_win_x = nx;
+                        drag.last_win_y = ny;
+                        session.toolbar_main_origin_tl = Some((nx as f32, ny as f32));
+                        ui.set_cursor(CursorIcon::Grabbing);
+                    }
+                }
+                session.toolbar_drag = Some(drag);
+                ui.request_repaint_after(Duration::from_millis(8));
+            }
+        }
+    } else if native_drag {
         if let Some(session) = app.state.active_capture.as_mut()
             && let Some(mut drag) = session.toolbar_drag {
                 let still_down =
@@ -1246,6 +1376,48 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
         0.0
     };
 
+    let base_pill_w = if scroll_active {
+        556.0
+    } else {
+        compute_toolbar_pill_width(theme.control_height, icon_px, &toolbar_cfg.items, is_stitched)
+    };
+    let target_h = main_pill_h + extra_stack_h + TOOLTIP_PAD_TOP + TOOLTIP_PAD_BOTTOM;
+
+    // For embedded overlay mode (Linux), compute canvas-local toolbar position directly from the
+    // active selection so it always anchors cleanly beneath the selection even after smart-select.
+    let embedded_main_origin: Option<(f32, f32)> = embedded_ctx.map(|ctx| {
+        let (user_moved, saved_origin, sel_img) = app
+            .state
+            .active_capture
+            .as_ref()
+            .map(|s| (s.toolbar_user_moved, s.toolbar_main_origin_tl, s.selection_rect))
+            .unwrap_or((false, None, None));
+        if user_moved && let Some((ox, oy)) = saved_origin {
+            let max_x = (ctx.canvas_rect.x + ctx.canvas_rect.w - base_pill_w - 8.0)
+                .max(ctx.canvas_rect.x + 8.0);
+            let max_y = (ctx.canvas_rect.y + ctx.canvas_rect.h - main_pill_h - 8.0)
+                .max(ctx.canvas_rect.y + 8.0);
+            (
+                ox.clamp(ctx.canvas_rect.x + 8.0, max_x).round(),
+                oy.clamp(ctx.canvas_rect.y + 8.0, max_y).round(),
+            )
+        } else {
+            let sel_rect = if let Some(sel) = sel_img {
+                let sx = ctx.img_rect.w / ctx.img_w.max(1.0);
+                let sy = ctx.img_rect.h / ctx.img_h.max(1.0);
+                Rect::new(
+                    ctx.img_rect.x + sel.x * sx,
+                    ctx.img_rect.y + sel.y * sy,
+                    sel.width * sx,
+                    sel.height * sy,
+                )
+            } else {
+                ctx.canvas_rect
+            };
+            compute_embedded_toolbar_origin(ctx.canvas_rect, sel_rect, base_pill_w, main_pill_h)
+        }
+    });
+
     // Sticky hysteresis for secondary bar placement: stay on the current side (ABOVE or BELOW)
     // and only flip when the current side runs out of space while the opposite side can fit it.
     let prev_above = app
@@ -1254,38 +1426,43 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
         .as_ref()
         .is_some_and(|s| s.toolbar_secondary_above);
     let secondary_above = if has_secondary {
-        let current_main_y = app
-            .state
-            .active_capture
-            .as_ref()
-            .and_then(|s| s.toolbar_main_origin_tl.map(|(_, y)| y))
-            .or_else(|| {
-                seepui_platform::get_window_frame_top_left(CAPTURE_TOOLBAR_TITLE)
-                    .map(|(_, wy, _, _)| wy as f32 + TOOLTIP_PAD_TOP)
-            });
-        if let Some(main_y) = current_main_y {
-            let room_below = (monitor_bounds.y + monitor_bounds.height) - (main_y + main_pill_h);
-            let room_above = main_y - monitor_bounds.y;
-            let needed_below = extra_stack_h + TOOLTIP_PAD_BOTTOM;
-            let needed_above = extra_stack_h + TOOLTIP_PAD_TOP;
+        if let (Some(ctx), Some((_, main_y))) = (embedded_ctx, embedded_main_origin) {
+            let room_below = (ctx.canvas_rect.y + ctx.canvas_rect.h) - (main_y + main_pill_h);
+            let room_above = main_y - ctx.canvas_rect.y;
+            let needed = extra_stack_h + 12.0;
             if prev_above {
-                !(room_above < needed_above && room_below >= needed_below)
+                !(room_above < needed && room_below >= needed)
             } else {
-                room_below < needed_below && room_above >= needed_above
+                room_below < needed && room_above >= needed
             }
         } else {
-            prev_above
+            let current_main_y = app
+                .state
+                .active_capture
+                .as_ref()
+                .and_then(|s| s.toolbar_main_origin_tl.map(|(_, y)| y))
+                .or_else(|| {
+                    seepui_platform::get_window_frame_top_left(CAPTURE_TOOLBAR_TITLE)
+                        .map(|(_, wy, _, _)| wy as f32 + TOOLTIP_PAD_TOP)
+                });
+            if let Some(main_y) = current_main_y {
+                let room_below =
+                    (monitor_bounds.y + monitor_bounds.height) - (main_y + main_pill_h);
+                let room_above = main_y - monitor_bounds.y;
+                let needed_below = extra_stack_h + TOOLTIP_PAD_BOTTOM;
+                let needed_above = extra_stack_h + TOOLTIP_PAD_TOP;
+                if prev_above {
+                    !(room_above < needed_above && room_below >= needed_below)
+                } else {
+                    room_below < needed_below && room_above >= needed_above
+                }
+            } else {
+                prev_above
+            }
         }
     } else {
         prev_above
     };
-
-    let base_pill_w = if scroll_active {
-        556.0
-    } else {
-        compute_toolbar_pill_width(theme.control_height, icon_px, &toolbar_cfg.items, is_stitched)
-    };
-    let target_h = main_pill_h + extra_stack_h + TOOLTIP_PAD_TOP + TOOLTIP_PAD_BOTTOM;
 
     let icon_grip = app.icons.get(LucideIcon::GripVertical, muted_fg);
     let icon_undo = app.icons.get(
@@ -1474,16 +1651,23 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
     let mut measured_pill_w = base_pill_w;
     let mut arm_native_drag = false;
 
-    // Transparent outer padding leaves clean breathing room for CPUI tooltips above & below the pills.
-    ui.container(
-        Style::column()
-            .w_fill()
-            .h_fill()
-            .px(TOOLTIP_PAD_X)
-            .py(TOOLTIP_PAD_TOP)
-            .gap(TOOLBAR_ROW_GAP),
-    )
-    .children(|ui| {
+    let embedded_placement = embedded_ctx.zip(embedded_main_origin).map(|(ctx, (mx, my))| {
+        let new_extra_top = if has_secondary && secondary_above {
+            extra_stack_h
+        } else {
+            0.0
+        };
+        let total_h = main_pill_h + extra_stack_h;
+        let max_y = (ctx.canvas_rect.y + ctx.canvas_rect.h - total_h - 8.0)
+            .max(ctx.canvas_rect.y + 8.0);
+        let oy = (my - new_extra_top)
+            .clamp(ctx.canvas_rect.y + 8.0, max_y)
+            .round();
+        let ox = mx.round();
+        (ox, oy, mx, my, new_extra_top)
+    });
+
+    let render_pills = |ui: &mut Ui<'_>| {
         if let Some((frames, w, h, auto_down, show_preview, is_warning)) = live_scroll_info {
             // Live Scroll Capture control bar (`snapit`-style).
             let scroll_row = ui
@@ -1926,79 +2110,136 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                 }
             }
         }
-    });
+    };
 
-    // Resize & atomically reposition the native toolbar window when secondary bar toggles/flips
-    // so the main toolbar pill stays rock-steady on screen across macOS, Windows, and X11!
-    let can_resize_window = !is_actively_moving_toolbar;
-    if can_resize_window {
-        let target_w = (measured_pill_w + TOOLTIP_PAD_X * 2.0).ceil();
-        let target_size = (target_w, target_h);
+    if let Some((ox, oy, mx, my, new_extra_top)) = embedded_placement {
+        ui.overlay(Place::At(ox, oy))
+            .style(Style::column().gap(TOOLBAR_ROW_GAP))
+            .children(render_pills);
+        let total_h = (main_pill_h + extra_stack_h).ceil();
+        let total_w = measured_pill_w.ceil();
         if let Some(session) = app.state.active_capture.as_mut() {
-            let new_extra_top = if has_secondary && secondary_above {
-                extra_stack_h
-            } else {
-                0.0
-            };
-            let size_changed = (session.toolbar_last_size.0 - target_size.0).abs() >= 1.0
-                || (session.toolbar_last_size.1 - target_size.1).abs() >= 1.0;
-            let side_changed = session.toolbar_secondary_above != secondary_above;
-            let secondary_changed = session.toolbar_had_secondary != has_secondary;
-            let extra_top_changed = (session.toolbar_extra_top - new_extra_top).abs() >= 0.5;
-            if size_changed || side_changed || secondary_changed || extra_top_changed {
-                let prev_extra_top = session.toolbar_extra_top;
-
-                let (main_x, main_y) = if let Some((cur_x, cur_y, _, _)) =
-                    seepui_platform::get_window_frame_top_left(CAPTURE_TOOLBAR_TITLE)
-                {
-                    (
-                        cur_x as f32 + TOOLTIP_PAD_X,
-                        cur_y as f32 + TOOLTIP_PAD_TOP + prev_extra_top,
-                    )
-                } else {
-                    session.toolbar_main_origin_tl.unwrap_or((0.0, 0.0))
-                };
-                let win_x = (main_x - TOOLTIP_PAD_X).round();
-                let win_y = (main_y - new_extra_top - TOOLTIP_PAD_TOP).round();
-                session.toolbar_main_origin_tl = Some((main_x, main_y));
-
-                if !seepui_platform::set_window_frame_top_left(
-                    CAPTURE_TOOLBAR_TITLE,
-                    f64::from(win_x),
-                    f64::from(win_y),
-                    f64::from(target_size.0),
-                    f64::from(target_size.1),
-                ) {
-                    ui.set_window_size(target_size.0, target_size.1);
+            session.toolbar_main_origin_tl = Some((mx, my));
+            session.toolbar_had_secondary = has_secondary;
+            session.toolbar_secondary_above = secondary_above;
+            session.toolbar_extra_top = new_extra_top;
+            session.toolbar_embedded_rect = Some((ox, oy, total_w, total_h));
+        }
+        // Arm deferred in-overlay drag on mouse-down when gripping the drag handle or empty pill margin.
+        if arm_native_drag && !is_actively_moving_toolbar && !ui.input().released {
+            let already_armed = app
+                .state
+                .active_capture
+                .as_ref()
+                .is_some_and(|s| s.toolbar_drag.is_some());
+            if !already_armed
+                && let Some((mx0, my0)) = ui.input().pointer
+            {
+                if let Some(session) = app.state.active_capture.as_mut() {
+                    session.toolbar_drag = Some(ToolbarDragState {
+                        mouse_x0: f64::from(mx0),
+                        mouse_y0: f64::from(my0),
+                        win_x0: f64::from(mx),
+                        win_y0: f64::from(my),
+                        last_win_x: f64::from(mx),
+                        last_win_y: f64::from(my),
+                        moving: false,
+                    });
                 }
-                let owner_title = (!session.is_scroll_active())
-                    .then(|| capture_overlay_title(session.active_monitor_id));
-                seepui_platform::sync_capture_toolbar_owner(
-                    CAPTURE_TOOLBAR_TITLE,
-                    owner_title.as_deref(),
-                );
-
-                session.toolbar_last_size = target_size;
-                session.toolbar_had_secondary = has_secondary;
-                session.toolbar_secondary_above = secondary_above;
-                session.toolbar_extra_top = new_extra_top;
+                ui.request_repaint_after(Duration::from_millis(8));
             }
         }
-    }
+    } else {
+        // Transparent outer padding leaves clean breathing room for CPUI tooltips above & below the pills.
+        ui.container(
+            Style::column()
+                .w_fill()
+                .h_fill()
+                .px(TOOLTIP_PAD_X)
+                .py(TOOLTIP_PAD_TOP)
+                .gap(TOOLBAR_ROW_GAP),
+        )
+        .children(render_pills);
 
-    // Arm deferred native drag on mouse-down ONLY when gripping the drag handle or empty pill margin
-    // (never on toolbar buttons or the secondary style bar / thickness slider).
-    if native_drag && arm_native_drag && !is_actively_moving_toolbar && !ui.input().released {
-        let already_armed = app
-            .state
-            .active_capture
-            .as_ref()
-            .is_some_and(|s| s.toolbar_drag.is_some());
-        if !already_armed
-            && let (Some((mx0, my0)), Some((wx0, wy0))) = (
-                seepui_platform::current_mouse_location_screen(),
-                seepui_platform::get_window_origin_screen(CAPTURE_TOOLBAR_TITLE),
-            ) {
+        // Resize & atomically reposition the native toolbar window when secondary bar toggles/flips
+        // so the main toolbar pill stays rock-steady on screen across macOS, Windows, and X11!
+        let can_resize_window = !is_actively_moving_toolbar;
+        if can_resize_window {
+            let target_w = (measured_pill_w + TOOLTIP_PAD_X * 2.0).ceil();
+            let target_size = (target_w, target_h);
+            if let Some(session) = app.state.active_capture.as_mut() {
+                let new_extra_top = if has_secondary && secondary_above {
+                    extra_stack_h
+                } else {
+                    0.0
+                };
+                let size_changed = (session.toolbar_last_size.0 - target_size.0).abs() >= 1.0
+                    || (session.toolbar_last_size.1 - target_size.1).abs() >= 1.0;
+                let side_changed = session.toolbar_secondary_above != secondary_above;
+                let secondary_changed = session.toolbar_had_secondary != has_secondary;
+                let extra_top_changed = (session.toolbar_extra_top - new_extra_top).abs() >= 0.5;
+                if size_changed || side_changed || secondary_changed || extra_top_changed {
+                    let prev_extra_top = session.toolbar_extra_top;
+
+                    // When the user hasn't dragged the toolbar by hand, trust our computed
+                    // selection-anchored origin instead of reading back the OS window frame
+                    // (which on X11/WM initial frames may still reflect WM smart-placement).
+                    let (main_x, main_y) = if !session.toolbar_user_moved
+                        && let Some(desired) = session.toolbar_main_origin_tl
+                    {
+                        desired
+                    } else if let Some((cur_x, cur_y, _, _)) =
+                        seepui_platform::get_window_frame_top_left(CAPTURE_TOOLBAR_TITLE)
+                    {
+                        (
+                            cur_x as f32 + TOOLTIP_PAD_X,
+                            cur_y as f32 + TOOLTIP_PAD_TOP + prev_extra_top,
+                        )
+                    } else {
+                        session.toolbar_main_origin_tl.unwrap_or((0.0, 0.0))
+                    };
+                    let win_x = (main_x - TOOLTIP_PAD_X).round();
+                    let win_y = (main_y - new_extra_top - TOOLTIP_PAD_TOP).round();
+                    session.toolbar_main_origin_tl = Some((main_x, main_y));
+
+                    if !seepui_platform::set_window_frame_top_left(
+                        CAPTURE_TOOLBAR_TITLE,
+                        f64::from(win_x),
+                        f64::from(win_y),
+                        f64::from(target_size.0),
+                        f64::from(target_size.1),
+                    ) {
+                        ui.set_window_size(target_size.0, target_size.1);
+                    }
+                    let owner_title = (!session.is_scroll_active())
+                        .then(|| capture_overlay_title(session.active_monitor_id));
+                    seepui_platform::sync_capture_toolbar_owner(
+                        CAPTURE_TOOLBAR_TITLE,
+                        owner_title.as_deref(),
+                    );
+
+                    session.toolbar_last_size = target_size;
+                    session.toolbar_had_secondary = has_secondary;
+                    session.toolbar_secondary_above = secondary_above;
+                    session.toolbar_extra_top = new_extra_top;
+                }
+            }
+        }
+
+        // Arm deferred native drag on mouse-down ONLY when gripping the drag handle or empty pill margin
+        // (never on toolbar buttons or the secondary style bar / thickness slider).
+        if native_drag && arm_native_drag && !is_actively_moving_toolbar && !ui.input().released {
+            let already_armed = app
+                .state
+                .active_capture
+                .as_ref()
+                .is_some_and(|s| s.toolbar_drag.is_some());
+            if !already_armed
+                && let (Some((mx0, my0)), Some((wx0, wy0))) = (
+                    seepui_platform::current_mouse_location_screen(),
+                    seepui_platform::get_window_origin_screen(CAPTURE_TOOLBAR_TITLE),
+                )
+            {
                 if let Some(session) = app.state.active_capture.as_mut() {
                     session.toolbar_drag = Some(ToolbarDragState {
                         mouse_x0: mx0,
@@ -2012,6 +2253,7 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                 }
                 ui.request_repaint_after(Duration::from_millis(8));
             }
+        }
     }
 
     // Apply style changes to both active tool defaults and live text draft / selected annotation / watermark.
@@ -2295,7 +2537,9 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
     }
     if actions.close {
         app.begin_capture_fade_out(true);
-        ui.close_window();
+        if !is_embedded {
+            ui.close_window();
+        }
         return;
     }
     if actions.confirm {
@@ -2303,7 +2547,7 @@ pub fn render_toolbar(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
         return;
     }
 
-    if refocus_overlay {
+    if refocus_overlay && !is_embedded {
         app.request_focus_overlay();
     }
 }
@@ -2362,5 +2606,23 @@ mod tests {
                 assert!(toolbar_item_tool(item).is_none(), "{item:?}");
             }
         }
+    }
+
+    #[test]
+    fn embedded_toolbar_anchors_below_small_selection_and_falls_back_for_large_selection() {
+        let canvas = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        let pill_w = 500.0;
+        let pill_h = 46.0;
+
+        // Large selection reaching near the bottom falls back inside bottom.
+        let large_sel = Rect::new(20.0, 10.0, 1880.0, 1060.0);
+        let (_, ly) = compute_embedded_toolbar_origin(canvas, large_sel, pill_w, pill_h);
+        assert_eq!(ly, 1080.0 - pill_h - 16.0);
+
+        // Small smart-selected region anchors directly 10px below its bottom edge.
+        let small_sel = Rect::new(300.0, 200.0, 260.0, 140.0);
+        let (sx, sy) = compute_embedded_toolbar_origin(canvas, small_sel, pill_w, pill_h);
+        assert_eq!(sy, 200.0 + 140.0 + 10.0);
+        assert_eq!(sx, (300.0 + 260.0 - pill_w).max(12.0));
     }
 }

@@ -248,7 +248,7 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
     let (_, img_resp) = outer.children_with_response(|ui| {
         if let Some(bmp) = bitmap.as_ref() {
             if is_scrollable {
-                let draw_w = (win_w - 2.0).max(40.0);
+                let draw_w = win_w.max(40.0);
                 let draw_h = (draw_w * (img_h / img_w)).max(40.0);
                 ui.scroll()
                     .style(Style::column().w_fill().h_fill())
@@ -256,8 +256,8 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
                         ui.image(bmp).size(draw_w, draw_h).alt(t!("pin-image-alt"));
                     });
             } else {
-                let draw_w = (win_w - 2.0).max(40.0);
-                let draw_h = (win_h - 2.0).max(40.0);
+                let draw_w = win_w.max(40.0);
+                let draw_h = win_h.max(40.0);
                 ui.image(bmp).size(draw_w, draw_h).alt(t!("pin-image-alt"));
             }
         }

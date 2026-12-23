@@ -11,7 +11,7 @@ use crate::icons::LucideIcon;
 use crate::shortcut_ui::{
     render_keycaps, render_shortcut_recorder, render_tool_shortcut_recorder, shortcut_triggered,
 };
-use crate::state::{HotkeyField, SettingsTab, UpdateStatus};
+use crate::state::{FilePickerTarget, HotkeyField, SettingsTab, UpdateStatus};
 
 const SAVE_DIR_DIALOG_ID: &str = "seepui-save-dir";
 const OCR_MODEL_DIR_DIALOG_ID: &str = "seepui-ocr-model-dir";
@@ -105,6 +105,9 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
         app.clear_history_thumbs();
         Vec::new()
     };
+    if app.state.settings_tab != SettingsTab::CodeImage {
+        app.release_code_image_preview();
+    }
 
     // Query OS privacy permission APIs only while viewing the Capture tab.
     let has_capture_permission = if app.state.settings_tab == SettingsTab::Capture {
@@ -123,14 +126,57 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
     let drag_bar_h = insets.height.max(38.0);
 
     // Poll native folder pickers before rendering fields so chosen paths appear immediately.
-    if let Some(FileDialogOutcome::Chosen(paths)) = ui.file_dialog_outcome(SAVE_DIR_DIALOG_ID)
-        && let Some(dir) = paths.first() {
-            app.state.settings_form.save_dir_input = dir.display().to_string();
+    // When the OS has no native file dialog backend (e.g. minimal Linux without portal/zenity),
+    // automatically open SeePUI's built-in CPUI folder picker.
+    match ui.file_dialog_outcome(SAVE_DIR_DIALOG_ID) {
+        Some(FileDialogOutcome::Chosen(paths)) => {
+            if let Some(dir) = paths.first() {
+                app.state.settings_form.save_dir_input = dir.display().to_string();
+            }
         }
-    if let Some(FileDialogOutcome::Chosen(paths)) = ui.file_dialog_outcome(OCR_MODEL_DIR_DIALOG_ID)
-        && let Some(dir) = paths.first() {
-            app.state.settings_form.ocr_model_dir_input = dir.display().to_string();
+        Some(FileDialogOutcome::Unavailable) => {
+            let start_dir = app
+                .state
+                .config
+                .default_save_dir
+                .clone()
+                .filter(|p| p.is_dir());
+            app.open_fallback_folder_picker(
+                ui,
+                FilePickerTarget::SettingsSaveDir,
+                t!("settings-save-dir").to_string(),
+                start_dir,
+            );
         }
+        _ => {}
+    }
+    match ui.file_dialog_outcome(OCR_MODEL_DIR_DIALOG_ID) {
+        Some(FileDialogOutcome::Chosen(paths)) => {
+            if let Some(dir) = paths.first() {
+                app.state.settings_form.ocr_model_dir_input = dir.display().to_string();
+            }
+        }
+        Some(FileDialogOutcome::Unavailable) => {
+            let start_dir = app
+                .state
+                .config
+                .ocr
+                .model_dir
+                .clone()
+                .filter(|p| p.is_dir())
+                .or_else(|| {
+                    let dir = AppConfig::default_ocr_model_dir();
+                    dir.is_dir().then_some(dir)
+                });
+            app.open_fallback_folder_picker(
+                ui,
+                FilePickerTarget::SettingsOcrModelDir,
+                t!("settings-ocr-model-dir").to_string(),
+                start_dir,
+            );
+        }
+        _ => {}
+    }
 
     if matches!(app.state.update_status, UpdateStatus::Checking) {
         ui.request_repaint_after(Duration::from_millis(150));
@@ -145,49 +191,58 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
         ui.request_repaint_after(Duration::from_millis(120));
     }
 
-    ui.container(Style::column().w_fill().h_fill())
-        .children(|ui| {
-            #[cfg(not(target_os = "macos"))]
-            render_custom_title_bar(app, ui, drag_bar_h, fg);
-
-            ui.container(Style::row().w_fill().h_fill()).children(|ui| {
-                // Left sidebar navigation.
-                ui.container(Style::column().w(168).h_fill())
+    ui.container(Style::row().w_fill().h_fill()).children(|ui| {
+        // Left sidebar navigation.
+        ui.container(Style::column().w(168).h_fill())
+            .children(|ui| {
+                #[cfg(target_os = "macos")]
+                {
+                    ui.container(
+                        Style::row()
+                            .w_fill()
+                            .h(drag_bar_h)
+                            .pl(insets.left + 8.0)
+                            .pr(8)
+                            .items_center(),
+                    )
+                    .drag_window()
                     .children(|ui| {
+                        ui.spacer();
+                    });
+                }
+
+                ui.container(Style::column().w_fill().h_fill().px(10).pb(12).gap(4))
+                    .children(|ui| {
+                        let brand_size = theme.font_size + 2.0;
+                        let brand_icon = app.icons.brand((brand_size * 2.0).round() as u32);
                         #[cfg(target_os = "macos")]
-                        {
-                            ui.container(
+                        let brand_row = ui
+                            .container(
+                                Style::row()
+                                    .w_fill()
+                                    .px(8)
+                                    .pt(8)
+                                    .pb(4)
+                                    .gap(8)
+                                    .items_center(),
+                            )
+                            .font_bold();
+                        #[cfg(not(target_os = "macos"))]
+                        let brand_row = ui
+                            .container(
                                 Style::row()
                                     .w_fill()
                                     .h(drag_bar_h)
-                                    .pl(insets.left + 8.0)
-                                    .pr(8)
+                                    .px(8)
+                                    .gap(8)
                                     .items_center(),
                             )
                             .drag_window()
-                            .children(|ui| {
-                                ui.spacer();
-                            });
-                        }
-
-                        ui.container(Style::column().w_fill().h_fill().px(10).pb(12).gap(4))
-                            .children(|ui| {
-                                let brand_size = theme.font_size + 2.0;
-                                let brand_icon = app.icons.brand((brand_size * 2.0).round() as u32);
-                                ui.container(
-                                    Style::row()
-                                        .w_fill()
-                                        .px(8)
-                                        .pt(8)
-                                        .pb(4)
-                                        .gap(8)
-                                        .items_center(),
-                                )
-                                .font_bold()
-                                .children(|ui| {
-                                    ui.image(&brand_icon).size(brand_size, brand_size);
-                                    ui.text(t!("app-title")).text_size(theme.font_size);
-                                });
+                            .font_bold();
+                        brand_row.children(|ui| {
+                            ui.image(&brand_icon).size(brand_size, brand_size);
+                            ui.text(t!("app-title")).text_size(theme.font_size);
+                        });
                                 ui.sidebar_item(
                                     &mut app.state.settings_tab,
                                     SettingsTab::Capture,
@@ -276,11 +331,10 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                 ui.spacer();
                             });
                         }
-
-                        #[cfg(target_os = "macos")]
-                        let content_style = Style::column().w_fill().px(22).pb(20).gap(14);
                         #[cfg(not(target_os = "macos"))]
-                        let content_style = Style::column().w_fill().p(22).gap(14);
+                        render_window_action_bar(app, ui, drag_bar_h, fg);
+
+                        let content_style = Style::column().w_fill().px(22).pb(20).gap(14);
 
                         ui.scroll().w_fill().h_fill().children(|ui| {
                             ui.container(content_style).children(|ui| {
@@ -599,38 +653,64 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                             app.state.config.image_format =
                                                 ScreenshotFormat::parse(&fmt_str);
 
-                                            if app.state.config.image_format
-                                                == ScreenshotFormat::Jpeg
-                                            {
-                                                let quality_options: Vec<(String, String)> =
-                                                    [80u8, 85, 90, 92, 95, 100]
-                                                        .iter()
-                                                        .map(|q| (q.to_string(), format!("{q}%")))
-                                                        .collect();
-                                                let mut q_str =
-                                                    app.state.config.jpeg_quality.to_string();
-                                                ui.container(
-                                                    Style::row().w_fill().items_center().gap(12),
-                                                )
-                                                .children(|ui| {
-                                                    ui.text(t!("settings-jpeg-quality"));
-                                                    ui.spacer();
-                                                    ui.select(&mut q_str, &quality_options);
-                                                });
-                                                if let Ok(q) = q_str.parse::<u8>() {
-                                                    app.state.config.jpeg_quality =
-                                                        q.clamp(50, 100);
-                                                }
-                                            }
-
-                                            ui.separator();
-
-                                            render_switch_with_desc(
+                                            let show_jpeg_quality = app.state.config.image_format
+                                                == ScreenshotFormat::Jpeg;
+                                            render_presence_section(
                                                 ui,
-                                                &mut app.state.config.capture_hdr,
-                                                t!("settings-capture-hdr"),
-                                                t!("settings-capture-hdr-desc"),
-                                                muted,
+                                                "save-jpeg-quality-presence",
+                                                "save-jpeg-quality-h",
+                                                show_jpeg_quality,
+                                                10.0,
+                                                |ui| {
+                                                    ui.separator();
+                                                    let quality_options: Vec<(String, String)> =
+                                                        [80u8, 85, 90, 92, 95, 100]
+                                                            .iter()
+                                                            .map(|q| {
+                                                                (q.to_string(), format!("{q}%"))
+                                                            })
+                                                            .collect();
+                                                    let mut q_str = app
+                                                        .state
+                                                        .config
+                                                        .jpeg_quality
+                                                        .to_string();
+                                                    ui.container(
+                                                        Style::row()
+                                                            .w_fill()
+                                                            .items_center()
+                                                            .gap(12),
+                                                    )
+                                                    .children(|ui| {
+                                                        ui.text(t!("settings-jpeg-quality"));
+                                                        ui.spacer();
+                                                        ui.select(&mut q_str, &quality_options);
+                                                    });
+                                                    if let Ok(q) = q_str.parse::<u8>() {
+                                                        app.state.config.jpeg_quality =
+                                                            q.clamp(50, 100);
+                                                    }
+                                                },
+                                            );
+
+                                            let show_hdr = app.state.config.image_format
+                                                == ScreenshotFormat::Png;
+                                            render_presence_section(
+                                                ui,
+                                                "save-hdr-presence",
+                                                "save-hdr-h",
+                                                show_hdr,
+                                                10.0,
+                                                |ui| {
+                                                    ui.separator();
+                                                    render_switch_with_desc(
+                                                        ui,
+                                                        &mut app.state.config.capture_hdr,
+                                                        t!("settings-capture-hdr"),
+                                                        t!("settings-capture-hdr-desc"),
+                                                        muted,
+                                                    );
+                                                },
                                             );
 
                                             ui.separator();
@@ -823,6 +903,15 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                                 HotkeyField::ToolWatermark,
                                                 true,
                                             );
+                                            ui.separator();
+                                            render_hotkey_row(
+                                                ui,
+                                                t!("tool-eraser"),
+                                                &mut tools.eraser,
+                                                rec,
+                                                HotkeyField::ToolEraser,
+                                                true,
+                                            );
                                             if seepui_ocr::OCR_AVAILABLE {
                                                 ui.separator();
                                                 render_hotkey_row(
@@ -867,12 +956,18 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                         render_toolbar_tab(ui, app, muted);
                                     }
                                     SettingsTab::CodeImage => {
-                                        render_code_image_tab(
+                                        let preview_box = render_code_image_tab(
                                             ui,
                                             &mut app.state.config.code_image,
+                                            &app.state.code_image_preview,
                                             &app.state.config.language,
                                             muted,
                                         );
+                                        if let Some(wait) =
+                                            app.refresh_code_image_preview(preview_box)
+                                        {
+                                            ui.request_repaint_after(wait);
+                                        }
                                     }
                                     SettingsTab::Ocr if seepui_ocr::OCR_AVAILABLE => {
                                         render_section_header(
@@ -1259,7 +1354,6 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                         });
                     });
             });
-        });
 
     if open_permission_settings {
         let _ = seepui_capture::platform::request_screen_capture_permission();
@@ -1597,65 +1691,121 @@ fn render_switch_with_desc(
         });
 }
 
-/// Custom title bar rendered on Windows and Linux (frameless window with drag region and window action buttons).
+/// Frameless top-right window action strip rendered on Windows and Linux inside the content pane
+/// (no title text and no horizontal separator, mirroring macOS's integrated sidebar layout).
+/// All three ghost buttons share identical square dimensions and identical 10x10px optical glyph bounds.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
-fn render_custom_title_bar(app: &mut SeePuiApp, ui: &mut Ui<'_>, height: f32, fg: cpui::Color) {
-    let icon_min = app.icons.get(LucideIcon::Minus, fg);
-    let icon_max = app.icons.get(LucideIcon::Square, fg);
-    let icon_restore = app.icons.get(LucideIcon::Copy, fg);
-    let icon_close = app.icons.get(LucideIcon::X, fg);
-    let maximized = ui.window_maximized();
+fn render_window_action_bar(app: &mut SeePuiApp, ui: &mut Ui<'_>, height: f32, fg: cpui::Color) {
+    /// Identical square size (width == height) for all three ghost action buttons.
+    const BTN_SIZE: u32 = 28;
+    /// Identical optical bounding box (10x10px) shared by minimize, maximize, restore, and close.
+    const GLYPH_HALF: f32 = 5.0;
+    const STROKE: f32 = 1.4;
 
-    ui.container(Style::row().w_fill().h(height).px(12).items_center().gap(4))
+    let maximized = ui.window_maximized();
+    let theme = ui.theme();
+    let radius = theme.radius;
+    let hover_bg = theme.muted;
+    let press_bg = hover_bg.mix(fg, 0.06);
+    let min_label = t!("window-minimize").to_string();
+    let max_label = if maximized {
+        t!("window-restore").to_string()
+    } else {
+        t!("window-maximize").to_string()
+    };
+    let close_label = t!("action-close").to_string();
+
+    ui.container(Style::row().w_fill().h(height).pr(10).items_center().gap(4))
         .drag_window()
         .children(|ui| {
-            ui.text(t!("app-title"));
             ui.spacer();
 
-            if ui
-                .button(t!("window-minimize"))
-                .icon(&icon_min)
-                .icon_only()
-                .ghost()
-                .small()
-                .tooltip(t!("window-minimize"))
-                .clicked()
-            {
+            // Minimize button (28x28 square ghost pill, 10px wide bar)
+            let min_resp = ui
+                .canvas(BTN_SIZE, BTN_SIZE)
+                .aria_role(cpui::accesskit::Role::Button)
+                .aria_label(&min_label)
+                .paint(move |p| {
+                    let (w, h) = p.size();
+                    if p.response().pressed() {
+                        p.rounded(cpui::Rect::new(0.0, 0.0, w, h), radius, press_bg);
+                    } else if p.response().hovered() {
+                        p.rounded(cpui::Rect::new(0.0, 0.0, w, h), radius, hover_bg);
+                    }
+                    let (cx, cy) = ((w * 0.5).round(), (h * 0.5).round());
+                    p.line((cx - GLYPH_HALF, cy), (cx + GLYPH_HALF, cy), STROKE, fg);
+                });
+            if min_resp.clicked() {
                 ui.minimize_window();
             }
 
-            let (max_label, max_icon) = if maximized {
-                (t!("window-restore").to_string(), &icon_restore)
-            } else {
-                (t!("window-maximize").to_string(), &icon_max)
-            };
-            if ui
-                .button(&max_label)
-                .icon(max_icon)
-                .icon_only()
-                .ghost()
-                .small()
-                .tooltip(&max_label)
-                .clicked()
-            {
+            // Maximize / Restore button (28x28 square ghost pill, 10x10px square / twin squares)
+            let max_resp = ui
+                .canvas(BTN_SIZE, BTN_SIZE)
+                .aria_role(cpui::accesskit::Role::Button)
+                .aria_label(&max_label)
+                .paint(move |p| {
+                    let (w, h) = p.size();
+                    if p.response().pressed() {
+                        p.rounded(cpui::Rect::new(0.0, 0.0, w, h), radius, press_bg);
+                    } else if p.response().hovered() {
+                        p.rounded(cpui::Rect::new(0.0, 0.0, w, h), radius, hover_bg);
+                    }
+                    let (cx, cy) = ((w * 0.5).round(), (h * 0.5).round());
+                    let (x0, y0) = (cx - GLYPH_HALF, cy - GLYPH_HALF);
+                    let (x1, y1) = (cx + GLYPH_HALF, cy + GLYPH_HALF);
+                    if maximized {
+                        // Back square upper-right arms (spans x0+2..x1, y0..y1-2)
+                        p.line((x0 + 2.0, y0), (x1, y0), STROKE, fg);
+                        p.line((x1, y0), (x1, y1 - 2.0), STROKE, fg);
+                        // Front square (spans x0..x1-2, y0+2..y1)
+                        p.line((x0, y0 + 2.0), (x1 - 2.0, y0 + 2.0), STROKE, fg);
+                        p.line((x1 - 2.0, y0 + 2.0), (x1 - 2.0, y1), STROKE, fg);
+                        p.line((x1 - 2.0, y1), (x0, y1), STROKE, fg);
+                        p.line((x0, y1), (x0, y0 + 2.0), STROKE, fg);
+                    } else {
+                        p.line((x0, y0), (x1, y0), STROKE, fg);
+                        p.line((x1, y0), (x1, y1), STROKE, fg);
+                        p.line((x1, y1), (x0, y1), STROKE, fg);
+                        p.line((x0, y1), (x0, y0), STROKE, fg);
+                    }
+                });
+            if max_resp.clicked() {
                 ui.set_window_maximized(!maximized);
             }
 
-            if ui
-                .button(t!("action-close"))
-                .icon(&icon_close)
-                .icon_only()
-                .ghost()
-                .small()
-                .tooltip(t!("action-close"))
-                .clicked()
-            {
-                app.clear_history_thumbs();
+            // Close button (28x28 square ghost pill, 10x10px X)
+            let close_resp = ui
+                .canvas(BTN_SIZE, BTN_SIZE)
+                .aria_role(cpui::accesskit::Role::Button)
+                .aria_label(&close_label)
+                .paint(move |p| {
+                    let (w, h) = p.size();
+                    if p.response().pressed() {
+                        p.rounded(cpui::Rect::new(0.0, 0.0, w, h), radius, press_bg);
+                    } else if p.response().hovered() {
+                        p.rounded(cpui::Rect::new(0.0, 0.0, w, h), radius, hover_bg);
+                    }
+                    let (cx, cy) = ((w * 0.5).round(), (h * 0.5).round());
+                    p.line(
+                        (cx - GLYPH_HALF, cy - GLYPH_HALF),
+                        (cx + GLYPH_HALF, cy + GLYPH_HALF),
+                        STROKE,
+                        fg,
+                    );
+                    p.line(
+                        (cx - GLYPH_HALF, cy + GLYPH_HALF),
+                        (cx + GLYPH_HALF, cy - GLYPH_HALF),
+                        STROKE,
+                        fg,
+                    );
+                });
+            if close_resp.clicked() {
+                app.release_settings_caches();
                 app.notify_foreground_window_closed();
                 ui.close_window();
             }
         });
-    ui.separator();
 }
 
 fn render_hotkey_row(
@@ -1806,6 +1956,55 @@ impl SectionPresence {
         let moving = self.height.is_some() || self.fade.is_some();
         let visible = self.shown || share > 0.0 || opacity > 0.0;
         (share, opacity, visible, moving)
+    }
+}
+
+/// Renders an inline settings section with the same eased height + opacity presence animation used
+/// by the OCR model card. `gap` must match the enclosing column's gap so negative top margin
+/// cancels the parent spacing smoothly as the height collapses to zero.
+fn render_presence_section(
+    ui: &mut Ui<'_>,
+    presence_key: &'static str,
+    height_key: &'static str,
+    present: bool,
+    gap: f32,
+    build: impl FnOnce(&mut Ui<'_>),
+) {
+    let (share, opacity, visible, moving) = ui.local_mut(
+        presence_key,
+        SectionPresence::default,
+        |p| p.frame(present, Instant::now()),
+    );
+    if moving {
+        ui.request_repaint();
+    }
+    // Kept declared each frame so the measured height survives while the section is hidden.
+    let full_h: f32 = ui.local(height_key, || 0.0_f32);
+    if !visible {
+        return;
+    }
+    if present && full_h <= 0.0 {
+        ui.request_repaint();
+    }
+    let share = share.clamp(0.0, 1.0);
+    let clipped = share < 0.999 || opacity < 0.999;
+    let mut outer = Style::column().w_fill().gap(gap);
+    if clipped {
+        outer = outer
+            .mt(-gap * (1.0 - share))
+            .h((full_h * share).max(0.0))
+            .overflow_hidden()
+            .opacity(opacity.clamp(0.0, 1.0));
+    }
+    let (inner_resp, _) = ui.container(outer).children_with_response(|ui| {
+        let (_, inner_resp) = ui
+            .container(Style::column().w_fill().gap(gap))
+            .children_with_response(build);
+        inner_resp
+    });
+    let measured = inner_resp.rect().h;
+    if measured > 0.0 {
+        ui.local_mut(height_key, || 0.0_f32, |h| *h = measured);
     }
 }
 
@@ -2206,6 +2405,7 @@ fn render_toolbar_tab(ui: &mut Ui<'_>, app: &mut SeePuiApp, muted: Color) {
             ToolbarItem::Mosaic => LucideIcon::Grid3x3,
             ToolbarItem::Text => LucideIcon::Type,
             ToolbarItem::Watermark => LucideIcon::Stamp,
+            ToolbarItem::Eraser => LucideIcon::Eraser,
             ToolbarItem::Undo => LucideIcon::Undo2,
             ToolbarItem::Redo => LucideIcon::Redo2,
             ToolbarItem::Scroll => LucideIcon::ScrollText,
@@ -2228,6 +2428,7 @@ fn render_toolbar_tab(ui: &mut Ui<'_>, app: &mut SeePuiApp, muted: Color) {
             ToolbarItem::Mosaic => t!("tool-mosaic").to_string(),
             ToolbarItem::Text => t!("tool-text").to_string(),
             ToolbarItem::Watermark => t!("tool-watermark").to_string(),
+            ToolbarItem::Eraser => t!("tool-eraser").to_string(),
             ToolbarItem::Undo => t!("action-undo").to_string(),
             ToolbarItem::Redo => t!("action-redo").to_string(),
             ToolbarItem::Scroll => t!("action-scroll").to_string(),
@@ -2858,23 +3059,107 @@ struct CachedFontOptions {
     options: std::sync::Arc<[(String, String)]>,
 }
 
-/// Renders the dedicated Code Image settings tab: typography, theme selection, and per-token
-/// color overrides (defaults to the GitHub Dark highlighter theme).
+/// Shows the sample code image in a box as wide as the section. The sample is rendered at the
+/// box's size, so its background fills the box and the card is the same size on every
+/// background; a transparent one shows a checkerboard behind it.
+///
+/// Returns the box's logical size as last laid out, (0, 0) before its first layout.
+fn render_code_image_preview(
+    ui: &mut Ui<'_>,
+    preview: &crate::state::CodeImagePreview,
+    transparent: bool,
+    muted: Color,
+) -> (f32, f32) {
+    const BOX_H: f32 = 192.0;
+    const BOX_RADIUS: f32 = 10.0;
+    const CELL: f32 = 8.0;
+
+    let theme = ui.theme();
+    let (base, check) = (theme.muted, theme.border.alpha(0.6));
+    let mut box_size = (0.0, 0.0);
+    ui.container(
+        Style::stack()
+            .w_fill()
+            .h(BOX_H)
+            .rounded(BOX_RADIUS)
+            .overflow_hidden()
+            .items_center()
+            .justify_center()
+            .bg(base),
+    )
+    .children(|ui| {
+        // Measures the box, and draws the checkerboard a transparent sample shows through.
+        ui.canvas(cpui::Sizing::FILL, cpui::Sizing::FILL)
+            .pointer_events_none()
+            .paint(|p| {
+                box_size = p.size();
+                if !transparent {
+                    return;
+                }
+                let (w, h) = box_size;
+                let (cols, rows) = ((w / CELL).ceil() as u32, (h / CELL).ceil() as u32);
+                for row in 0..rows {
+                    for col in 0..cols {
+                        if (row + col) % 2 == 1 {
+                            let (x, y) = (col as f32 * CELL, row as f32 * CELL);
+                            p.rect(Rect::new(x, y, CELL.min(w - x), CELL.min(h - y)), check);
+                        }
+                    }
+                }
+            });
+        match (&preview.image, &preview.error) {
+            (Some((bmp, w, h)), _) => {
+                // Rendered at 2x the box's size; until a resized box renders again, the stale
+                // image stays centered at its own size and the box clips it.
+                ui.image(bmp)
+                    .size(*w as f32 / 2.0, *h as f32 / 2.0)
+                    .alt(t!("settings-code-image-preview-alt"));
+            }
+            (None, Some(err)) => {
+                ui.container(Style::row().px(12))
+                    .text_size(12)
+                    .text_color(muted)
+                    .children(|ui| {
+                        ui.text(t!("code-image-failed", error = err.as_str()));
+                    });
+            }
+            (None, None) => {
+                ui.container(Style::row())
+                    .text_size(12)
+                    .text_color(muted)
+                    .children(|ui| {
+                        ui.text(t!("settings-code-image-preview-loading"));
+                    });
+            }
+        }
+    });
+    box_size
+}
+
+/// Renders the dedicated Code Image settings tab: a live preview with the background style
+/// and theme, typography, and per-token color overrides (defaults to Timbre Night).
+///
+/// Returns the preview box's logical size, for the next preview render.
 fn render_code_image_tab(
     ui: &mut Ui<'_>,
     cfg: &mut seepui_core::CodeImageConfig,
+    preview: &crate::state::CodeImagePreview,
     language: &str,
     muted: Color,
-) {
-    use seepui_codeimage::{CodeTheme, Palette};
+) -> (f32, f32) {
+    use seepui_codeimage::{BackgroundStyle, CodeTheme, Palette};
 
-    const THEME_OPTIONS: [(CodeTheme, &str); 3] = [
-        (CodeTheme::GithubDark, CodeTheme::GithubDark.display_name()),
-        (
-            CodeTheme::GithubLight,
-            CodeTheme::GithubLight.display_name(),
-        ),
-        (CodeTheme::OneDark, CodeTheme::OneDark.display_name()),
+    const fn theme_option(theme: CodeTheme) -> (CodeTheme, &'static str) {
+        (theme, theme.display_name())
+    }
+    const THEME_OPTIONS: [(CodeTheme, &str); 7] = [
+        theme_option(CodeTheme::ALL[0]),
+        theme_option(CodeTheme::ALL[1]),
+        theme_option(CodeTheme::ALL[2]),
+        theme_option(CodeTheme::ALL[3]),
+        theme_option(CodeTheme::ALL[4]),
+        theme_option(CodeTheme::ALL[5]),
+        theme_option(CodeTheme::ALL[6]),
     ];
 
     let to_cpui = |c: seepui_core::RgbaColor| Color {
@@ -2890,6 +3175,60 @@ fn render_code_image_tab(
             (c.b.clamp(0.0, 1.0) * 255.0).round() as u8,
         )
     };
+
+    render_section_header(ui, t!("settings-code-image-style-section"));
+
+    let mut preview_box = (0.0, 0.0);
+    ui.container(Style::column().w_fill().p(14).rounded(12).gap(12))
+        .bg_surface()
+        .bordered()
+        .children(|ui| {
+            let mut background = BackgroundStyle::parse(&cfg.background);
+            preview_box = render_code_image_preview(
+                ui,
+                preview,
+                background == BackgroundStyle::Transparent,
+                muted,
+            );
+
+            ui.container(Style::row().w_fill().items_center().gap(12))
+                .children(|ui| {
+                    ui.text(t!("settings-code-image-background"));
+                    ui.spacer();
+                    ui.segmented(&mut background)
+                        .aria_label(t!("settings-code-image-background"))
+                        .children(|group| {
+                            group.item(
+                                BackgroundStyle::Gradient,
+                                t!("settings-code-image-background-gradient"),
+                            );
+                            group.item(
+                                BackgroundStyle::Solid,
+                                t!("settings-code-image-background-solid"),
+                            );
+                            group.item(
+                                BackgroundStyle::Transparent,
+                                t!("settings-code-image-background-transparent"),
+                            );
+                        });
+                });
+            if cfg.background != background.id() {
+                cfg.background = background.id().to_owned();
+            }
+
+            ui.separator();
+
+            let mut selected_theme = CodeTheme::parse(&cfg.theme);
+            ui.container(Style::row().w_fill().items_center().gap(12))
+                .children(|ui| {
+                    ui.text(t!("settings-code-image-theme"));
+                    ui.spacer();
+                    ui.select(&mut selected_theme, &THEME_OPTIONS).w(220);
+                });
+            if cfg.theme != selected_theme.id() {
+                cfg.theme = selected_theme.id().to_owned();
+            }
+        });
 
     render_section_header(ui, t!("settings-code-image-font-section"));
 
@@ -2952,24 +3291,6 @@ fn render_code_image_tab(
                 t!("settings-code-image-line-numbers-desc"),
                 muted,
             );
-        });
-
-    render_section_header(ui, t!("settings-code-image-theme-section"));
-
-    ui.container(Style::column().w_fill().p(14).rounded(12).gap(12))
-        .bg_surface()
-        .bordered()
-        .children(|ui| {
-            let mut selected_theme = CodeTheme::parse(&cfg.theme);
-            ui.container(Style::row().w_fill().items_center().gap(12))
-                .children(|ui| {
-                    ui.text(t!("settings-code-image-theme"));
-                    ui.spacer();
-                    ui.select(&mut selected_theme, &THEME_OPTIONS);
-                });
-            if cfg.theme != selected_theme.id() {
-                cfg.theme = selected_theme.id().to_owned();
-            }
         });
 
     render_section_header(ui, t!("settings-code-image-colors-section"));
@@ -3076,4 +3397,5 @@ fn render_code_image_tab(
                 cfg.colors = seepui_core::CodeImageColors::default();
             }
         });
+    preview_box
 }

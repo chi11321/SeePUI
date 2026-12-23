@@ -37,8 +37,6 @@ jobs:
             clang \
             libclang-dev \
             libssl-dev \
-            libgtk-3-dev \
-            libayatana-appindicator3-dev \
             libx11-dev \
             libxcb1-dev \
             libxcb-randr0-dev \
@@ -48,9 +46,9 @@ jobs:
             libwayland-dev \
             libpipewire-0.3-dev \
             libfontconfig1-dev \
+            libegl-dev \
             libgbm-dev \
-            libdbus-1-dev \
-            libxdo-dev
+            libdbus-1-dev
 
       - name: Cache cargo registry + target
         uses: actions/cache@v4
@@ -203,8 +201,6 @@ jobs:
             clang \
             libclang-dev \
             libssl-dev \
-            libgtk-3-dev \
-            libayatana-appindicator3-dev \
             libx11-dev \
             libxcb1-dev \
             libxcb-randr0-dev \
@@ -214,9 +210,9 @@ jobs:
             libwayland-dev \
             libpipewire-0.3-dev \
             libfontconfig1-dev \
+            libegl-dev \
             libgbm-dev \
-            libdbus-1-dev \
-            libxdo-dev
+            libdbus-1-dev
 
       - name: Cache cargo registry + target
         uses: actions/cache@v4

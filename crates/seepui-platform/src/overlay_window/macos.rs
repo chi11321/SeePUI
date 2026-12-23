@@ -67,6 +67,8 @@ pub fn set_app_icon_png(png_bytes: &[u8]) {
     apply_app_icon_bytes(mtm, png_bytes);
 }
 
+pub fn install_app_window_big_icons() {}
+
 pub fn set_dock_visible(visible: bool) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
@@ -143,6 +145,18 @@ pub fn hide_window_by_title(title: &str) -> bool {
         return false;
     };
     win.orderOut(None);
+    true
+}
+
+pub fn show_window_no_activate_by_title(title: &str) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let Some(win) = find_window_by_title(mtm, title) else {
+        return false;
+    };
+    // `orderFront` keeps the window's level and does not make it key.
+    win.orderFront(None);
     true
 }
 
@@ -366,6 +380,10 @@ pub fn primary_mouse_button_down() -> bool {
         CGEventSourceStateID::CombinedSessionState,
         CGMouseButton::Left,
     )
+}
+
+pub fn primary_mouse_button_state() -> Option<bool> {
+    Some(primary_mouse_button_down())
 }
 
 pub fn any_mouse_button_down() -> bool {

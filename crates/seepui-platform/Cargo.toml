@@ -13,12 +13,11 @@ os-hotkey = ["dep:global-hotkey"]
 [dependencies]
 seepui-core.workspace = true
 thiserror.workspace = true
-tray-icon.workspace = true
 
 arboard = { workspace = true, optional = true }
 
-[target.'cfg(not(target_os = "macos"))'.dependencies]
-global-hotkey = { workspace = true, optional = true }
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+tray-icon.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2.workspace = true
@@ -29,14 +28,18 @@ objc2-core-graphics.workspace = true
 objc2-foundation.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
+global-hotkey = { workspace = true, optional = true }
 windows = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Registry",
     "Win32_System_Threading",
+    "Win32_UI_Accessibility",
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
@@ -44,4 +47,5 @@ windows = { workspace = true, features = [
 ] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+ksni.workspace = true
 x11rb.workspace = true

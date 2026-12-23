@@ -365,58 +365,64 @@ pub fn composite_watermarks_only(canvas: &mut RgbaImage, annotations: &[Annotati
 
 /// Composites all `Text` and `Watermark` annotations onto `canvas` using native system fonts
 /// (called when exporting/copying/saving/pinning a screenshot).
+#[cfg(test)]
 pub fn composite_text_and_watermarks(canvas: &mut RgbaImage, annotations: &[Annotation]) {
-    let full = CoreRect::new(0.0, 0.0, canvas.width() as f32, canvas.height() as f32);
     for ann in annotations {
-        match &ann.shape {
-            AnnotationShape::Watermark {
-                bounds,
-                text,
-                font_size,
-                opacity,
-                angle_deg,
-                tiled,
-            } => {
-                composite_watermark(
-                    canvas, *bounds, text, *font_size, ann.color, *opacity, *angle_deg, *tiled,
-                );
+        composite_single_text_or_watermark(canvas, ann);
+    }
+}
+
+/// Composites a single `Text` or `Watermark` annotation onto `canvas` using native system fonts.
+pub fn composite_single_text_or_watermark(canvas: &mut RgbaImage, ann: &Annotation) {
+    let full = CoreRect::new(0.0, 0.0, canvas.width() as f32, canvas.height() as f32);
+    match &ann.shape {
+        AnnotationShape::Watermark {
+            bounds,
+            text,
+            font_size,
+            opacity,
+            angle_deg,
+            tiled,
+        } => {
+            composite_watermark(
+                canvas, *bounds, text, *font_size, ann.color, *opacity, *angle_deg, *tiled,
+            );
+        }
+        AnnotationShape::Text {
+            origin,
+            content,
+            font_size,
+            background,
+        } => {
+            if content.is_empty() {
+                return;
             }
-            AnnotationShape::Text {
-                origin,
-                content,
-                font_size,
-                background,
-            } => {
-                if content.is_empty() {
-                    continue;
-                }
-                if let Some(bg) = background {
-                    let b = ann.bounding_rect();
-                    let x0 = b.x.floor().max(0.0) as u32;
-                    let y0 = b.y.floor().max(0.0) as u32;
-                    let x1 = (b.right().ceil().max(0.0) as u32).min(canvas.width());
-                    let y1 = (b.bottom().ceil().max(0.0) as u32).min(canvas.height());
-                    for py in y0..y1 {
-                        for px in x0..x1 {
-                            canvas.blend_pixel(px, py, *bg);
-                        }
+            if let Some(bg) = background {
+                let b = ann.bounding_rect();
+                let x0 = b.x.floor().max(0.0) as u32;
+                let y0 = b.y.floor().max(0.0) as u32;
+                let x1 = (b.right().ceil().max(0.0) as u32).min(canvas.width());
+                let y1 = (b.bottom().ceil().max(0.0) as u32).min(canvas.height());
+                for py in y0..y1 {
+                    for px in x0..x1 {
+                        canvas.blend_pixel(px, py, *bg);
                     }
                 }
-                if let Some(mask) = rasterize_text_mask(content, *font_size, false) {
-                    // Offset by -4px to match `TextRasterApp`'s 4px outer padding.
-                    stamp_mask_clipped(
-                        canvas,
-                        &mask,
-                        (origin.x - 4.0).round() as i32,
-                        (origin.y - 4.0).round() as i32,
-                        full,
-                        ann.color,
-                        1.0,
-                    );
-                }
             }
-            _ => {}
+            if let Some(mask) = rasterize_text_mask(content, *font_size, false) {
+                // Offset by -4px to match `TextRasterApp`'s 4px outer padding.
+                stamp_mask_clipped(
+                    canvas,
+                    &mask,
+                    (origin.x - 4.0).round() as i32,
+                    (origin.y - 4.0).round() as i32,
+                    full,
+                    ann.color,
+                    1.0,
+                );
+            }
         }
+        _ => {}
     }
 }
 

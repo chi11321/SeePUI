@@ -8,7 +8,7 @@ use cpui::{Color, CursorIcon, Key, KeyCode, Place, Rect, Sizing, Style, Ui, t};
 use seepui_core::{Point, Rect as CoreRect, RgbaColor};
 use seepui_editor::{
     Annotation, AnnotationId, AnnotationShape, MosaicMode, ToolKind, apply_mosaic_brush_segment,
-    arrow_head_length_for_stroke,
+    arrow_head_length_for_stroke, restore_eraser_segment,
 };
 use seepui_ocr::OcrSelection;
 
@@ -26,8 +26,9 @@ use self::paint::{
     image_display_rect, map_rect, text_draft_caret_rect, to_cpui_color,
 };
 pub use self::toolbar::{
-    TOOLBAR_SECONDARY_HEIGHT, TOOLTIP_PAD_TOP, TOOLTIP_PAD_X, render_toolbar,
-    snap_toolbar_to_selection, toolbar_window_metrics,
+    EMBEDDED_TOOLBAR_IN_OVERLAY, EmbeddedToolbarContext, TOOLBAR_SECONDARY_HEIGHT, TOOLTIP_PAD_TOP,
+    TOOLTIP_PAD_X, render_embedded_toolbar, render_toolbar, snap_toolbar_to_selection,
+    toolbar_window_metrics,
 };
 
 /// Base tag for per-monitor custom canvas painting (`CAPTURE_CANVAS_TAG_BASE + mon_idx`).
@@ -170,7 +171,8 @@ pub(crate) fn handle_capture_shortcuts(app: &mut SeePuiApp, ui: &mut Ui<'_>) -> 
             .as_ref()
             .is_some_and(|s| s.color_picker_open);
         let in_toolbar_text_input = color_picker_open
-            || (ui.window() == capture_toolbar_window() && active_tool == ToolKind::Watermark);
+            || ((ui.window() == capture_toolbar_window() || EMBEDDED_TOOLBAR_IN_OVERLAY)
+                && active_tool == ToolKind::Watermark);
 
         if !has_text_draft && !in_toolbar_text_input {
             if is_scrolling {
@@ -242,6 +244,8 @@ pub(crate) fn handle_capture_shortcuts(app: &mut SeePuiApp, ui: &mut Ui<'_>) -> 
                     shortcut_select_tool = Some(ToolKind::Text);
                 } else if shortcut_triggered(ui, &th.watermark) {
                     shortcut_select_tool = Some(ToolKind::Watermark);
+                } else if shortcut_triggered(ui, &th.eraser) {
+                    shortcut_select_tool = Some(ToolKind::Eraser);
                 }
             }
         }
@@ -419,9 +423,49 @@ fn after_selection_change(session: &mut CaptureSession) {
     if session.ocr_result_rect != session.selection_rect {
         session.ocr_result = None;
         session.ocr_result_rect = None;
+        session.ocr_error = None;
+        session.silent_ocr_notice = None;
         session.ocr_selection.clear();
     }
     session.bump_revision();
+}
+
+/// Shows the floating toolbar again once the selection move / resize that hid it has ended,
+/// placed beside the new selection unless the user had dragged it elsewhere. Runs every frame so
+/// the toolbar also returns when the drag ends some other way than a release on the canvas.
+fn restore_toolbar_after_drag(session: &mut CaptureSession) {
+    if !session.toolbar_hidden_for_drag
+        || matches!(
+            session.interaction,
+            CanvasInteraction::MovingSelection { .. } | CanvasInteraction::ResizingSelection { .. }
+        )
+    {
+        return;
+    }
+    session.toolbar_hidden_for_drag = false;
+    if EMBEDDED_TOOLBAR_IN_OVERLAY && !session.is_scroll_active() {
+        return;
+    }
+    snap_toolbar_to_selection(session);
+    seepui_platform::show_window_no_activate_by_title(CAPTURE_TOOLBAR_TITLE);
+    // Re-apply target position after mapping so X11 window managers that ignore ConfigureWindow on
+    // unmapped windows still place the toolbar cleanly below the updated selection.
+    #[cfg(target_os = "linux")]
+    if !session.toolbar_user_moved
+        && session.toolbar_promoted
+        && let Some((main_x, main_y)) = session.toolbar_main_origin_tl
+    {
+        let (win_w, win_h) = session.toolbar_last_size;
+        let win_x = (main_x - TOOLTIP_PAD_X).round();
+        let win_y = (main_y - session.toolbar_extra_top - TOOLTIP_PAD_TOP).round();
+        seepui_platform::set_window_frame_top_left(
+            CAPTURE_TOOLBAR_TITLE,
+            f64::from(win_x),
+            f64::from(win_y),
+            f64::from(win_w),
+            f64::from(win_h),
+        );
+    }
 }
 
 /// Ensures at least one tiled watermark annotation exists across `selection_rect` (or the full canvas).
@@ -694,9 +738,22 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
             }
         });
 
+    // While a canvas drag runs on the locked editing monitor, read the primary button from the OS.
+    // The floating toolbar is its own native window: a release over it never reaches this overlay,
+    // which would leave the drag latched to the pointer. `None` = the OS state can't be read here.
+    let canvas_drag_active = app.state.active_capture.as_ref().is_some_and(|s| {
+        s.stage == CaptureStage::Editing
+            && s.active_monitor_id == monitor_id
+            && !matches!(s.interaction, CanvasInteraction::Idle)
+    });
+    let global_primary_down = canvas_drag_active
+        .then(seepui_platform::primary_mouse_button_state)
+        .flatten();
     let pointer_pressed = ui.input().pressed;
-    let pointer_down = ui.input().down;
-    let pointer_released = ui.input().released;
+    let (pointer_down, pointer_released) = match global_primary_down {
+        Some(down) => (down, ui.input().released || !down),
+        None => (ui.input().down, ui.input().released),
+    };
     let pointer_secondary = ui.input().secondary;
     let shift_held = ui.input().shift;
 
@@ -763,12 +820,11 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
             ui.request_repaint_after(Duration::from_millis(24));
         }
         CaptureStage::Editing if is_active_monitor => {
-            if app
-                .state
-                .active_capture
-                .as_ref()
-                .is_some_and(|s| matches!(s.interaction, CanvasInteraction::Idle))
-            {
+            if global_primary_down.is_some() {
+                // Keep polling the OS button and cursor while a drag runs, since this window may
+                // get no input events while the pointer is over another window.
+                ui.request_repaint_after(Duration::from_millis(8));
+            } else if !canvas_drag_active {
                 ui.request_repaint_after(Duration::from_millis(24));
             }
         }
@@ -816,6 +872,19 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
                 (
                     (canvas_rect.x + lx).clamp(canvas_rect.x, canvas_rect.x + canvas_rect.w),
                     (canvas_rect.y + ly).clamp(canvas_rect.y, canvas_rect.y + canvas_rect.h),
+                )
+            })
+            .or(ui.input().pointer)
+    } else if global_primary_down.is_some() {
+        // Mid-drag, follow the OS cursor even over the toolbar window or past the monitor edge,
+        // clamped to the canvas, so the drag tracks and finishes where the button is released.
+        seepui_platform::current_mouse_location_top_left()
+            .map(|(gx, gy)| {
+                (
+                    (canvas_rect.x + gx as f32 - mon_bounds.x)
+                        .clamp(canvas_rect.x, canvas_rect.x + canvas_rect.w),
+                    (canvas_rect.y + gy as f32 - mon_bounds.y)
+                        .clamp(canvas_rect.y, canvas_rect.y + canvas_rect.h),
                 )
             })
             .or(ui.input().pointer)
@@ -916,10 +985,31 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
         .zip(pointer)
         .is_some_and(|(r, (px, py))| rect_contains(r, px, py));
 
+    // When the toolbar is embedded inside the capture overlay (Linux non-scroll editing), block
+    // canvas pointer interactions while dragging the toolbar or hovering/clicking inside its rect
+    // when no canvas drag is already active.
+    let pointer_blocked_by_embedded_toolbar = EMBEDDED_TOOLBAR_IN_OVERLAY
+        && app.state.active_capture.as_ref().is_some_and(|s| {
+            s.stage == CaptureStage::Editing
+                && s.active_monitor_id == monitor_id
+                && !s.is_scroll_active()
+                && !s.toolbar_hidden_for_drag
+                && matches!(s.interaction, CanvasInteraction::Idle)
+                && (s.toolbar_drag.is_some()
+                    || s.toolbar_embedded_rect
+                        .zip(pointer)
+                        .is_some_and(|((tx, ty, tw, th), (px, py))| {
+                            rect_contains(Rect::new(tx - 2.0, ty - 2.0, tw + 4.0, th + 4.0), px, py)
+                        }))
+        });
+
     // 3. Canvas pointer interaction (smart selection, drag rect, resize/move handles, secondary editing, drawing tools).
     if !entered_editing && img_rect.w > 1.0 && img_rect.h > 1.0 {
         let can_interact = is_active_monitor || pointer_secondary;
-        if can_interact && !(pointer_in_ocr_panel && pointer_pressed) {
+        if can_interact
+            && !(pointer_in_ocr_panel && pointer_pressed)
+            && !pointer_blocked_by_embedded_toolbar
+        {
             let prev_stage = app.state.active_capture.as_ref().map(|s| s.stage);
             let result = handle_canvas_pointer(
                 app,
@@ -993,6 +1083,13 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
         }
     }
 
+    if stage == CaptureStage::Editing
+        && is_active_monitor
+        && let Some(session) = app.state.active_capture.as_mut()
+    {
+        restore_toolbar_after_drag(session);
+    }
+
     if entered_editing {
         if app.state.config.toolbar.is_disabled() {
             // No toolbar tools enabled: copy the selection straight to the clipboard.
@@ -1010,6 +1107,29 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
     // 4b. Floating recognized-text preview & 1-click copy panel while OCR mode is active.
     if let Some(panel_rect) = active_ocr_panel_rect {
         render_ocr_panel(app, ui, panel_rect);
+    }
+
+    // 4c. On Linux (non-scroll editing), render the capture toolbar directly as an overlay inside
+    // this fullscreen capture window so it always anchors cleanly beneath the active selection on
+    // both Wayland and X11 without top-level window placement/Z-order glitches.
+    if EMBEDDED_TOOLBAR_IN_OVERLAY
+        && app.state.active_capture.as_ref().is_some_and(|s| {
+            s.stage == CaptureStage::Editing
+                && s.active_monitor_id == monitor_id
+                && !s.is_closing()
+                && !s.is_scroll_active()
+        })
+    {
+        render_embedded_toolbar(
+            app,
+            ui,
+            EmbeddedToolbarContext {
+                canvas_rect,
+                img_rect,
+                img_w,
+                img_h,
+            },
+        );
     }
 
     // 5. Pixel magnifier loupe + live #RRGGBB HEX color readout during Selecting stage on the active monitor.
@@ -1124,6 +1244,23 @@ fn render_selection_overlays(
         && !session.is_scroll_active()
         && !session.ocr_mode;
 
+    let eraser_ring = if !is_closing
+        && session.stage == CaptureStage::Editing
+        && session.active_monitor_id == monitor_id
+        && session.document.active_tool == ToolKind::Eraser
+        && !session.is_scroll_active()
+        && !session.ocr_mode
+    {
+        session.eraser_cursor_img.map(|pt_img| {
+            let ex = (img_rect.x + pt_img.x * scale_x - cx0).clamp(0.0, cw);
+            let ey = (img_rect.y + pt_img.y * scale_y - cy0).clamp(0.0, ch);
+            let radius = (session.document.style.stroke_width * 0.5).max(3.0);
+            (ex, ey, radius)
+        })
+    } else {
+        None
+    };
+
     // Single edge-to-edge `Place::Fill` canvas overlay: zero `FLOAT_GAP` clamping, zero overlap seams!
     ui.overlay(Place::Fill)
         .style(Style::column().w(cw).h(ch))
@@ -1184,6 +1321,12 @@ fn render_selection_overlays(
                         p.rounded(Rect::new(hx + 1.5, hy + 1.5, inner, inner), 1.0, white);
                     }
                 }
+
+                // Live circular brush cursor preview for the Eraser tool.
+                if let Some((ex, ey, r)) = eraser_ring {
+                    p.circle((ex, ey), r + 1.0, 1.5, Color::hex(0x0f172a).alpha(0.75));
+                    p.circle((ex, ey), r, 1.5, Color::hex(0xffffff).alpha(0.95));
+                }
             });
         });
 
@@ -1235,6 +1378,27 @@ fn render_selection_overlays(
         badge_text,
         border_color,
     );
+
+    // Brief on-overlay notice when double-clicking while silent OCR is recognizing or found no text.
+    if session.stage == CaptureStage::Editing
+        && session.active_monitor_id == monitor_id
+        && !session.ocr_mode
+        && let Some((msg, at)) = session.silent_ocr_notice.as_ref()
+        && at.elapsed() <= Duration::from_millis(2200)
+    {
+        ui.request_repaint_after(Duration::from_millis(120));
+        let est_w = (msg.chars().count() as f32 * 11.0 + 28.0).clamp(110.0, 320.0);
+        let notice_x = (x0 + (sw - est_w) * 0.5)
+            .clamp(cx0 + 8.0, (cx1 - est_w - 8.0).max(cx0 + 8.0));
+        let notice_y = (y0 + 10.0).clamp(cy0 + 8.0, (cy1 - 36.0).max(cy0 + 8.0));
+        selection_badge(
+            ui,
+            notice_x.round(),
+            notice_y.round(),
+            msg.clone(),
+            Color::hex(0xf59e0b),
+        );
+    }
 }
 
 /// Draws the dark selection-size badge (e.g. "1280 × 720 · Safari") with its top-left at `(x, y)`.
@@ -1880,6 +2044,7 @@ fn handle_canvas_pointer(
     pointer_secondary: bool,
     shift_held: bool,
 ) -> CanvasAction {
+    let silent_ocr_enabled = app.state.config.ocr.silent_ocr && seepui_ocr::OCR_AVAILABLE;
     let Some(session) = app.state.active_capture.as_mut() else {
         return CanvasAction::None;
     };
@@ -2066,6 +2231,25 @@ fn handle_canvas_pointer(
                 None => p,
             };
 
+            // Track live eraser cursor preview position inside the selection.
+            if active_tool == ToolKind::Eraser && !session.ocr_mode {
+                session.eraser_cursor_img = pointer.and_then(|ptr| {
+                    let pt_img = to_img(ptr);
+                    if inside_selection(pt_img)
+                        || matches!(
+                            &session.interaction,
+                            CanvasInteraction::Drawing(d) if d.tool == ToolKind::Eraser
+                        )
+                    {
+                        Some(clamp_to_selection(pt_img))
+                    } else {
+                        None
+                    }
+                });
+            } else {
+                session.eraser_cursor_img = None;
+            }
+
             // Update hover cursor when idle.
             if matches!(session.interaction, CanvasInteraction::Idle)
                 && let Some((px, py)) = pointer {
@@ -2075,6 +2259,8 @@ fn handle_canvas_pointer(
                         ui.set_cursor(CursorIcon::Text);
                     } else if active_tool != ToolKind::Select && !hover_inside {
                         ui.set_cursor(CursorIcon::Default);
+                    } else if active_tool == ToolKind::Eraser {
+                        ui.set_cursor(CursorIcon::Crosshair);
                     } else if let Some(handle) = selected_annotation_handle_at(
                         session, img_rect, scale_x, scale_y, px, py,
                     )
@@ -2168,6 +2354,39 @@ fn handle_canvas_pointer(
 
                 let pressed_inside = inside_selection(pt_img);
 
+                // Eraser bypasses annotation selection/dragging and restores swept pixels from the base image.
+                if active_tool == ToolKind::Eraser {
+                    if !pressed_inside {
+                        return CanvasAction::None;
+                    }
+                    session.selected_annotation = None;
+                    let style = session.document.style;
+                    let eraser_w_img =
+                        (style.stroke_width * session.display_scale_factor()).max(6.0);
+                    session.prepare_live_eraser_canvas();
+                    if let Some(baked) = session.mosaic_baked_image.as_mut() {
+                        restore_eraser_segment(
+                            baked,
+                            session.document.base_image(),
+                            pt_img,
+                            pt_img,
+                            eraser_w_img,
+                        );
+                    }
+                    session.interaction = CanvasInteraction::Drawing(DrawingDraft {
+                        tool: ToolKind::Eraser,
+                        start: pt_img,
+                        current: pt_img,
+                        points: vec![pt_img],
+                        color: style.color,
+                        stroke_width: eraser_w_img,
+                        mosaic_block_size: style.mosaic_block_size,
+                        brush_mosaic: false,
+                    });
+                    session.bump_revision();
+                    return CanvasAction::None;
+                }
+
                 // A. Check control handles of the currently selected annotation first (works in any tool!).
                 if let Some(sel_id) = session.selected_annotation.filter(|_| pressed_inside)
                     && let Some(ann) = session.document.annotation(sel_id).cloned()
@@ -2259,11 +2478,35 @@ fn handle_canvas_pointer(
                                             session.ocr_mode = true;
                                             session.ocr_loading = false;
                                             session.ocr_panel_visible = false;
+                                            session.silent_ocr_notice = None;
                                             session.selected_annotation = None;
                                             session.ocr_selection.select_line(ocr, line_idx);
                                             session.bump_revision();
                                             return CanvasAction::None;
                                         }
+                                if silent_ocr_enabled {
+                                    if session.ocr_silent_pending
+                                        && session.ocr_pending_rect == session.selection_rect
+                                    {
+                                        session.silent_ocr_notice = Some((
+                                            t!("ocr-silent-recognizing").to_string(),
+                                            Instant::now(),
+                                        ));
+                                        return CanvasAction::None;
+                                    }
+                                    if session.ocr_result_rect == session.selection_rect
+                                        && session
+                                            .ocr_result
+                                            .as_ref()
+                                            .is_none_or(|r| r.lines.is_empty())
+                                    {
+                                        session.silent_ocr_notice = Some((
+                                            t!("ocr-silent-no-text").to_string(),
+                                            Instant::now(),
+                                        ));
+                                        return CanvasAction::None;
+                                    }
+                                }
                                 return CanvasAction::CopyAndClose;
                             }
                             session.interaction = CanvasInteraction::MovingSelection {
@@ -2325,6 +2568,7 @@ fn handle_canvas_pointer(
             let mut commit_draft: Option<DrawingDraft> = None;
             let mut commit_ann_edit: Option<(AnnotationId, Annotation)> = None;
             let mut live_mosaic_seg: Option<(Point, Point, f32, u32)> = None;
+            let mut live_eraser_seg: Option<(Point, Point, f32)> = None;
             let mut selection_changed = false;
             let mut selection_moved_live = false;
             // Selection rect when the move / resize started, for its single undo entry.
@@ -2490,7 +2734,10 @@ fn handle_canvas_pointer(
                             clamp_to_selection(pt_img),
                             shift_held,
                         ));
-                        if matches!(draft.tool, ToolKind::Brush | ToolKind::Highlighter) {
+                        if matches!(
+                            draft.tool,
+                            ToolKind::Brush | ToolKind::Highlighter | ToolKind::Eraser
+                        ) {
                             if draft
                                 .points
                                 .last()
@@ -2506,6 +2753,8 @@ fn handle_canvas_pointer(
                                         draft.stroke_width,
                                         draft.mosaic_block_size,
                                     ));
+                                } else if draft.tool == ToolKind::Eraser {
+                                    live_eraser_seg = Some((prev_pt, snapped, draft.stroke_width));
                                 }
                                 dirty_canvas = true;
                             }
@@ -2537,6 +2786,11 @@ fn handle_canvas_pointer(
                     MosaicMode::Pixelate,
                 );
             }
+            if let Some((a, b, eraser_w)) = live_eraser_seg
+                && let Some(baked) = session.mosaic_baked_image.as_mut()
+            {
+                restore_eraser_segment(baked, session.document.base_image(), a, b, eraser_w);
+            }
             if finish_interaction {
                 session.interaction = CanvasInteraction::Idle;
             }
@@ -2547,7 +2801,20 @@ fn handle_canvas_pointer(
                 {
                     session.bump_revision();
                 }
-                snap_toolbar_to_selection(session);
+                // Hide the toolbar for the rest of the drag rather than moving it along: placed
+                // beside the dragged edge it sits in the pointer's path. It comes back on release
+                // (`restore_toolbar_after_drag`). Hiding on the first movement keeps a plain
+                // click on the selection from flashing it.
+                if !session.toolbar_hidden_for_drag && !session.is_scroll_active() {
+                    if EMBEDDED_TOOLBAR_IN_OVERLAY {
+                        session.toolbar_hidden_for_drag = true;
+                        session.toolbar_embedded_rect = None;
+                    } else if session.toolbar_promoted
+                        && seepui_platform::hide_window_by_title(CAPTURE_TOOLBAR_TITLE)
+                    {
+                        session.toolbar_hidden_for_drag = true;
+                    }
+                }
             }
             if selection_changed {
                 if let (Some(before), Some(after)) = (selection_drag_origin, session.selection_rect)
@@ -2560,7 +2827,8 @@ fn handle_canvas_pointer(
                 commit_drawing_draft(session, draft);
             } else if let Some((id, before)) = commit_ann_edit {
                 if let Some(after) = session.document.annotation(id).cloned() {
-                    let is_baked = after.is_mosaic_effect();
+                    let is_baked =
+                        after.is_mosaic_effect() || session.document.has_eraser_annotations();
                     let changed = session.document.commit_annotation_update(before, after);
                     if is_baked && changed {
                         session.refresh_mosaic_layer();
@@ -2583,7 +2851,7 @@ fn handle_canvas_pointer(
 fn commit_drawing_draft(session: &mut CaptureSession, draft: DrawingDraft) {
     let is_baked = matches!(
         draft.tool,
-        ToolKind::Mosaic | ToolKind::Highlighter | ToolKind::Watermark
+        ToolKind::Mosaic | ToolKind::Highlighter | ToolKind::Watermark | ToolKind::Eraser
     ) || (draft.tool == ToolKind::Brush && draft.brush_mosaic);
 
     let shape = match draft.tool {
@@ -2694,11 +2962,30 @@ fn commit_drawing_draft(session: &mut CaptureSession, draft: DrawingDraft) {
                 tiled: false,
             }
         }
+        ToolKind::Eraser => {
+            if draft.points.is_empty() {
+                session.refresh_mosaic_layer();
+                return;
+            }
+            AnnotationShape::Eraser {
+                points: draft.points,
+            }
+        }
         ToolKind::Select | ToolKind::Text => return,
     };
 
-    let id = session.document.add_annotation(shape);
-    session.selected_annotation = Some(id);
+    let id = if draft.tool == ToolKind::Eraser {
+        session
+            .document
+            .add_annotation_with_stroke_width(shape, draft.stroke_width)
+    } else {
+        session.document.add_annotation(shape)
+    };
+    if draft.tool == ToolKind::Eraser {
+        session.selected_annotation = None;
+    } else {
+        session.selected_annotation = Some(id);
+    }
     if is_baked {
         session.refresh_mosaic_layer();
     } else {

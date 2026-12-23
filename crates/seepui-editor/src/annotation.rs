@@ -35,6 +35,8 @@ pub enum AnnotationShape {
     },
     /// Freehand color brush path.
     Brush { points: Vec<Point> },
+    /// Freehand pixel-restore eraser path that restores swept pixels back to the base screenshot.
+    Eraser { points: Vec<Point> },
     /// Wide translucent fluorescent highlighter stroke (rendered single-pass with no overlap darkening).
     Highlighter { points: Vec<Point> },
     /// Freehand mosaic brush path (pixelates/blurs along `points` with width `stroke_width`).
@@ -84,6 +86,7 @@ impl Annotation {
             AnnotationShape::Rectangle { .. } => ToolKind::Rectangle,
             AnnotationShape::Arrow { .. } => ToolKind::Arrow,
             AnnotationShape::Brush { .. } | AnnotationShape::MosaicBrush { .. } => ToolKind::Brush,
+            AnnotationShape::Eraser { .. } => ToolKind::Eraser,
             AnnotationShape::Highlighter { .. } => ToolKind::Highlighter,
             AnnotationShape::Mosaic { .. } => ToolKind::Mosaic,
             AnnotationShape::Text { .. } => ToolKind::Text,
@@ -101,6 +104,7 @@ impl Annotation {
                 | AnnotationShape::MosaicBrush { .. }
                 | AnnotationShape::Highlighter { .. }
                 | AnnotationShape::Watermark { .. }
+                | AnnotationShape::Eraser { .. }
         )
     }
 
@@ -115,6 +119,7 @@ impl Annotation {
             | AnnotationShape::Mosaic { bounds, .. } => bounds.expand(self.stroke_width),
             AnnotationShape::Watermark { bounds, .. } => *bounds,
             AnnotationShape::Brush { points }
+            | AnnotationShape::Eraser { points }
             | AnnotationShape::Highlighter { points }
             | AnnotationShape::MosaicBrush { points, .. } => {
                 if points.is_empty() {
@@ -232,6 +237,7 @@ impl Annotation {
                 bounds.y += dy;
             }
             AnnotationShape::Brush { points }
+            | AnnotationShape::Eraser { points }
             | AnnotationShape::Highlighter { points }
             | AnnotationShape::MosaicBrush { points, .. } => {
                 for p in points {
@@ -344,6 +350,7 @@ impl Annotation {
                     bounds.expand(tolerance).contains(pt)
                 }
             }
+            AnnotationShape::Eraser { .. } => false,
         }
     }
 

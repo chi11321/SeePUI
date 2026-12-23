@@ -102,12 +102,20 @@ impl EditorDocument {
     }
 
     pub fn add_annotation(&mut self, shape: AnnotationShape) -> AnnotationId {
+        self.add_annotation_with_stroke_width(shape, self.style.stroke_width)
+    }
+
+    pub fn add_annotation_with_stroke_width(
+        &mut self,
+        shape: AnnotationShape,
+        stroke_width: f32,
+    ) -> AnnotationId {
         let id = AnnotationId(self.next_id);
         self.next_id += 1;
         let annotation = Annotation {
             id,
             color: self.style.color,
-            stroke_width: self.style.stroke_width,
+            stroke_width,
             shape,
         };
         self.annotations.push(annotation.clone());
@@ -145,6 +153,18 @@ impl EditorDocument {
             .is_some()
     }
 
+    /// Returns the index of the latest pixel-restore [`AnnotationShape::Eraser`] annotation, if any.
+    pub fn last_eraser_index(&self) -> Option<usize> {
+        self.annotations
+            .iter()
+            .rposition(|a| matches!(a.shape, AnnotationShape::Eraser { .. }))
+    }
+
+    /// Returns `true` when the document contains at least one pixel-restore eraser stroke.
+    pub fn has_eraser_annotations(&self) -> bool {
+        self.last_eraser_index().is_some()
+    }
+
     /// Reverts the latest edit. Undoing a selection change writes the old rect into `selection`.
     pub fn undo(&mut self, selection: &mut Option<Rect>) -> bool {
         self.history.undo(&mut self.annotations, selection)
@@ -174,7 +194,7 @@ impl EditorDocument {
         self.history.can_redo()
     }
 
-    /// Returns `true` when any annotation requires a baked underlay canvas (Mosaic, Highlighter, or Watermark).
+    /// Returns `true` when any annotation requires a baked underlay canvas (Mosaic, Highlighter, Watermark, or Eraser).
     pub fn has_underlay_annotations(&self) -> bool {
         self.annotations.iter().any(|ann| {
             matches!(
@@ -183,8 +203,63 @@ impl EditorDocument {
                     | AnnotationShape::MosaicBrush { .. }
                     | AnnotationShape::Highlighter { .. }
                     | AnnotationShape::Watermark { .. }
+                    | AnnotationShape::Eraser { .. }
             )
         })
+    }
+
+    /// Bakes the first `count` annotations in strict chronological Z-order onto a clone of the
+    /// SDR base image, invoking `custom` for `Text` and `Watermark` annotations so native fonts
+    /// are composited in the exact right layer relative to any subsequent `Eraser` strokes.
+    pub fn flatten_prefix_with(
+        &self,
+        count: usize,
+        mut custom: impl FnMut(&mut RgbaImage, &Annotation),
+    ) -> RgbaImage {
+        let mut canvas = self.base_image.clone_sdr();
+        let limit = count.min(self.annotations.len());
+        for ann in &self.annotations[..limit] {
+            Self::apply_single_annotation(&mut canvas, &self.base_image, ann, &mut custom);
+        }
+        canvas
+    }
+
+    /// Bakes all annotations onto a clone of the base image in strict chronological Z-order,
+    /// invoking `custom` for `Text` and `Watermark` annotations.
+    pub fn flatten_with(
+        &self,
+        mut custom: impl FnMut(&mut RgbaImage, &Annotation),
+    ) -> RgbaImage {
+        let mut canvas = self.base_image.clone();
+        for ann in &self.annotations {
+            Self::apply_single_annotation(&mut canvas, &self.base_image, ann, &mut custom);
+        }
+        canvas
+    }
+
+    /// Consumes the document and bakes all annotations in strict chronological Z-order (avoiding
+    /// a base-image clone when no `Eraser` annotations are present), invoking `custom` for `Text`
+    /// and `Watermark` annotations.
+    pub fn into_flattened_with(
+        mut self,
+        mut custom: impl FnMut(&mut RgbaImage, &Annotation),
+    ) -> RgbaImage {
+        if !self.annotations.is_empty() {
+            let base_ref = if self.has_eraser_annotations() {
+                Some(self.base_image.clone_sdr())
+            } else {
+                None
+            };
+            for ann in &self.annotations {
+                Self::apply_single_annotation_opt_base(
+                    &mut self.base_image,
+                    base_ref.as_ref(),
+                    ann,
+                    &mut custom,
+                );
+            }
+        }
+        self.base_image
     }
 
     /// Bakes Mosaic, MosaicBrush, and single-pass translucent Highlighter effects onto a clone of
@@ -224,76 +299,186 @@ impl EditorDocument {
     /// base image in-place (zero base-image clone), returning `(canvas, annotations)`.
     pub fn into_flattened(mut self) -> (RgbaImage, Vec<Annotation>) {
         if !self.annotations.is_empty() {
-            Self::apply_annotations_to(&mut self.base_image, &self.annotations);
+            let base_ref = if self.has_eraser_annotations() {
+                Some(self.base_image.clone_sdr())
+            } else {
+                None
+            };
+            for ann in &self.annotations {
+                Self::apply_single_annotation_opt_base(
+                    &mut self.base_image,
+                    base_ref.as_ref(),
+                    ann,
+                    &mut |_, _| {},
+                );
+            }
         }
         (self.base_image, self.annotations)
     }
 
     pub fn flatten(&self) -> RgbaImage {
         let mut canvas = self.base_image.clone();
-        Self::apply_annotations_to(&mut canvas, &self.annotations);
+        for ann in &self.annotations {
+            Self::apply_single_annotation(&mut canvas, &self.base_image, ann, &mut |_, _| {});
+        }
         canvas
     }
 
-    fn apply_annotations_to(canvas: &mut RgbaImage, annotations: &[Annotation]) {
-        for ann in annotations {
-            match &ann.shape {
-                AnnotationShape::Mosaic {
-                    bounds,
-                    block_size,
-                    mode,
-                } => apply_mosaic(canvas, *bounds, *block_size, *mode),
-                AnnotationShape::MosaicBrush {
-                    points,
-                    block_size,
-                    mode,
-                } => {
-                    apply_mosaic_brush(canvas, points, ann.stroke_width, *block_size, *mode);
+    fn apply_single_annotation(
+        canvas: &mut RgbaImage,
+        base: &RgbaImage,
+        ann: &Annotation,
+        custom: &mut impl FnMut(&mut RgbaImage, &Annotation),
+    ) {
+        Self::apply_single_annotation_opt_base(canvas, Some(base), ann, custom);
+    }
+
+    fn apply_single_annotation_opt_base(
+        canvas: &mut RgbaImage,
+        base: Option<&RgbaImage>,
+        ann: &Annotation,
+        custom: &mut impl FnMut(&mut RgbaImage, &Annotation),
+    ) {
+        match &ann.shape {
+            AnnotationShape::Mosaic {
+                bounds,
+                block_size,
+                mode,
+            } => apply_mosaic(canvas, *bounds, *block_size, *mode),
+            AnnotationShape::MosaicBrush {
+                points,
+                block_size,
+                mode,
+            } => {
+                apply_mosaic_brush(canvas, points, ann.stroke_width, *block_size, *mode);
+            }
+            AnnotationShape::Highlighter { points } => {
+                draw_highlighter_polyline(canvas, points, ann.stroke_width, ann.color);
+            }
+            AnnotationShape::Line { start, end } => {
+                draw_thick_line(canvas, *start, *end, ann.stroke_width, ann.color);
+            }
+            AnnotationShape::Arrow {
+                start,
+                end,
+                head_length,
+            } => {
+                let (left, notch, right) =
+                    Annotation::arrow_head_polygon(*start, *end, *head_length);
+                if start.distance_to(*end) > *head_length * 0.65 {
+                    draw_thick_line(canvas, *start, notch, ann.stroke_width, ann.color);
                 }
-                AnnotationShape::Highlighter { points } => {
-                    draw_highlighter_polyline(canvas, points, ann.stroke_width, ann.color);
-                }
-                AnnotationShape::Line { start, end } => {
-                    draw_thick_line(canvas, *start, *end, ann.stroke_width, ann.color);
-                }
-                AnnotationShape::Arrow {
-                    start,
-                    end,
-                    head_length,
-                } => {
-                    let (left, notch, right) =
-                        Annotation::arrow_head_polygon(*start, *end, *head_length);
-                    if start.distance_to(*end) > *head_length * 0.65 {
-                        draw_thick_line(canvas, *start, notch, ann.stroke_width, ann.color);
+                draw_filled_triangle(canvas, *end, left, notch, ann.color);
+                draw_filled_triangle(canvas, *end, notch, right, ann.color);
+            }
+            AnnotationShape::Rectangle { bounds, filled, .. } => {
+                draw_rect(canvas, *bounds, ann.stroke_width, ann.color, *filled);
+            }
+            AnnotationShape::Ellipse { bounds, filled } => {
+                draw_ellipse(canvas, *bounds, ann.stroke_width, ann.color, *filled);
+            }
+            AnnotationShape::Brush { points } => {
+                if points.len() == 1 {
+                    draw_disc(canvas, points[0], ann.stroke_width * 0.5, ann.color);
+                } else {
+                    for seg in points.windows(2) {
+                        draw_thick_line(canvas, seg[0], seg[1], ann.stroke_width, ann.color);
                     }
-                    draw_filled_triangle(canvas, *end, left, notch, ann.color);
-                    draw_filled_triangle(canvas, *end, notch, right, ann.color);
-                }
-                AnnotationShape::Rectangle { bounds, filled, .. } => {
-                    draw_rect(canvas, *bounds, ann.stroke_width, ann.color, *filled);
-                }
-                AnnotationShape::Ellipse { bounds, filled } => {
-                    draw_ellipse(canvas, *bounds, ann.stroke_width, ann.color, *filled);
-                }
-                AnnotationShape::Brush { points } => {
-                    if points.len() == 1 {
-                        draw_disc(canvas, points[0], ann.stroke_width * 0.5, ann.color);
-                    } else {
-                        for seg in points.windows(2) {
-                            draw_thick_line(
-                                canvas,
-                                seg[0],
-                                seg[1],
-                                ann.stroke_width,
-                                ann.color,
-                            );
-                        }
-                    }
-                }
-                AnnotationShape::Text { .. } | AnnotationShape::Watermark { .. } => {
-                    // Text & Watermark glyphs are composited via native font offscreen rasterization in `seepui-app`.
                 }
             }
+            AnnotationShape::Eraser { points } => {
+                if let Some(base) = base {
+                    restore_eraser_polyline(canvas, base, points, ann.stroke_width);
+                }
+            }
+            AnnotationShape::Text { .. } | AnnotationShape::Watermark { .. } => {
+                custom(canvas, ann);
+            }
+        }
+    }
+}
+
+/// Restores original pixels from `base` onto `canvas` along the capsule segment `a..=b` with
+/// diameter `width` (smooth 1px anti-aliased edge), used both for live eraser dragging and export.
+pub fn restore_eraser_segment(
+    canvas: &mut RgbaImage,
+    base: &RgbaImage,
+    a: Point,
+    b: Point,
+    width: f32,
+) {
+    let w = canvas.width().min(base.width());
+    let h = canvas.height().min(base.height());
+    if w == 0 || h == 0 {
+        return;
+    }
+    let radius = (width * 0.5).max(1.5);
+    let aa_pad = radius + 1.0;
+
+    let x0 = (a.x.min(b.x) - aa_pad).floor().max(0.0) as u32;
+    let y0 = (a.y.min(b.y) - aa_pad).floor().max(0.0) as u32;
+    let x1 = ((a.x.max(b.x) + aa_pad).ceil().max(0.0) as u32).min(w);
+    let y1 = ((a.y.max(b.y) + aa_pad).ceil().max(0.0) as u32).min(h);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+
+    let abx = b.x - a.x;
+    let aby = b.y - a.y;
+    let len2 = abx * abx + aby * aby;
+    let stride = canvas.width() as usize * 4;
+    let base_stride = base.width() as usize * 4;
+    let dst = canvas.as_bytes_mut();
+    let src = base.as_bytes();
+
+    for py in y0..y1 {
+        let fy = py as f32 + 0.5;
+        let dst_row = py as usize * stride;
+        let src_row = py as usize * base_stride;
+        for px in x0..x1 {
+            let fx = px as f32 + 0.5;
+            let dist = if len2 <= 1e-6 {
+                (fx - a.x).hypot(fy - a.y)
+            } else {
+                let t = (((fx - a.x) * abx + (fy - a.y) * aby) / len2).clamp(0.0, 1.0);
+                let qx = a.x + abx * t;
+                let qy = a.y + aby * t;
+                (fx - qx).hypot(fy - qy)
+            };
+            let cov = (radius + 0.5 - dist).clamp(0.0, 1.0);
+            if cov <= 0.0 {
+                continue;
+            }
+            let di = dst_row + px as usize * 4;
+            let si = src_row + px as usize * 4;
+            if cov >= 1.0 {
+                dst[di..di + 4].copy_from_slice(&src[si..si + 4]);
+            } else {
+                let inv = 1.0 - cov;
+                for c in 0..4 {
+                    dst[di + c] = (f32::from(dst[di + c]) * inv + f32::from(src[si + c]) * cov)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+}
+
+fn restore_eraser_polyline(
+    canvas: &mut RgbaImage,
+    base: &RgbaImage,
+    points: &[Point],
+    width: f32,
+) {
+    if points.is_empty() {
+        return;
+    }
+    if points.len() == 1 {
+        restore_eraser_segment(canvas, base, points[0], points[0], width);
+    } else {
+        for seg in points.windows(2) {
+            restore_eraser_segment(canvas, base, seg[0], seg[1], width);
         }
     }
 }
@@ -742,5 +927,72 @@ mod tests {
         assert!(!doc.can_redo());
         assert!(doc.undo(&mut selection));
         assert_eq!(selection, Some(moved));
+    }
+
+    #[test]
+    fn eraser_restores_only_swept_pixels_and_preserves_z_order_with_undo() {
+        // Build a base image with distinct pixel colors so mosaic averaging changes them visibly.
+        let mut base = RgbaImage::filled(120, 80, RgbaColor::WHITE);
+        for y in 0..80 {
+            for x in 0..120 {
+                let c = if (x + y) % 2 == 0 {
+                    RgbaColor::rgb(240, 20, 20)
+                } else {
+                    RgbaColor::rgb(20, 20, 240)
+                };
+                base.set_pixel(x, y, c);
+            }
+        }
+        let orig_erased_px = base.get_pixel(30, 40).unwrap();
+        let orig_kept_px = base.get_pixel(90, 40).unwrap();
+
+        let mut doc = EditorDocument::new(base);
+        // 1. Add a Mosaic region covering (10..110, 10..70).
+        doc.set_active_tool(ToolKind::Mosaic);
+        doc.add_annotation(AnnotationShape::Mosaic {
+            bounds: Rect::new(10.0, 10.0, 100.0, 60.0),
+            block_size: 16,
+            mode: MosaicMode::Pixelate,
+        });
+        let before_erase = doc.flatten();
+        assert_ne!(before_erase.get_pixel(30, 40).unwrap(), orig_erased_px);
+        assert_ne!(before_erase.get_pixel(90, 40).unwrap(), orig_kept_px);
+
+        // 2. Sweep the Eraser only over the left portion around (30, 40).
+        doc.set_active_tool(ToolKind::Eraser);
+        doc.update_active_style(|s| s.stroke_width = 20.0);
+        doc.add_annotation(AnnotationShape::Eraser {
+            points: vec![Point::new(25.0, 40.0), Point::new(35.0, 40.0)],
+        });
+
+        // 3. Draw a green line AFTER the eraser over (30, 40) to verify Z-order.
+        doc.set_active_tool(ToolKind::Line);
+        doc.update_active_style(|s| {
+            s.color = RgbaColor::GREEN;
+            s.stroke_width = 4.0;
+        });
+        doc.add_annotation(AnnotationShape::Line {
+            start: Point::new(20.0, 40.0),
+            end: Point::new(40.0, 40.0),
+        });
+
+        let after_all = doc.flatten();
+        // Pixel on the green line (30, 40) is green (drawn after eraser).
+        assert_eq!(after_all.get_pixel(30, 40).unwrap(), RgbaColor::GREEN);
+        // Pixel inside eraser radius but off the green line (30, 46) is restored to original base!
+        assert_eq!(
+            after_all.get_pixel(30, 46).unwrap(),
+            doc.base_image().get_pixel(30, 46).unwrap()
+        );
+        // Pixel far from eraser (90, 40) stays mosaicked!
+        assert_ne!(after_all.get_pixel(90, 40).unwrap(), orig_kept_px);
+
+        // Undo green line -> (30, 40) is now restored to original base pixel.
+        assert!(doc.undo(&mut None));
+        assert_eq!(doc.flatten().get_pixel(30, 40).unwrap(), orig_erased_px);
+
+        // Undo eraser -> (30, 40) is mosaicked again.
+        assert!(doc.undo(&mut None));
+        assert_ne!(doc.flatten().get_pixel(30, 40).unwrap(), orig_erased_px);
     }
 }

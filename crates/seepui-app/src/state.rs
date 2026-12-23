@@ -7,7 +7,9 @@ use std::time::Instant;
 
 use cpui::{Bitmap, Window};
 use seepui_capture::{ScrollStitcher, SmartSelector};
-use seepui_core::{AppConfig, HdrImage, HistoryStore, Point, Rect, RgbaColor, RgbaImage};
+use seepui_core::{
+    AppConfig, CodeImageConfig, HdrImage, HistoryStore, Point, Rect, RgbaColor, RgbaImage,
+};
 use seepui_editor::{Annotation, AnnotationId, EditorDocument, ToolKind};
 use seepui_ocr::{OcrBackendKind, OcrDownloadProgress, OcrDownloadTarget, OcrResult, OcrSelection};
 
@@ -55,6 +57,241 @@ pub fn about_window() -> Window {
 /// Language picker dialog shown when clipboard code language auto-detection fails.
 pub fn code_image_language_window() -> Window {
     Window::named("code-image-language")
+}
+
+/// Built-in CPUI file/folder picker shown when the OS has no native file dialog backend
+/// (e.g. minimal Linux desktops without `xdg-desktop-portal`, `zenity`, or `kdialog`).
+pub fn file_picker_window() -> Window {
+    Window::named("file-picker")
+}
+
+/// Destination of the built-in fallback file/folder picker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilePickerTarget {
+    SaveCapture { default_ext: &'static str },
+    SettingsSaveDir,
+    SettingsOcrModelDir,
+}
+
+impl FilePickerTarget {
+    pub fn is_save_file(self) -> bool {
+        matches!(self, Self::SaveCapture { .. })
+    }
+}
+
+/// One entry listed inside the built-in file/folder picker.
+#[derive(Debug, Clone)]
+pub struct FilePickerEntry {
+    pub name: String,
+    pub path: PathBuf,
+    pub is_dir: bool,
+}
+
+/// State for the built-in CPUI file/folder picker window.
+pub struct FilePickerState {
+    pub target: FilePickerTarget,
+    pub title: String,
+    pub current_dir: PathBuf,
+    pub path_input: String,
+    pub file_name: String,
+    pub entries: Arc<[FilePickerEntry]>,
+    pub places: Arc<[(String, PathBuf)]>,
+    pub show_hidden: bool,
+    pub new_folder_open: bool,
+    pub new_folder_name: String,
+    pub error: Option<String>,
+}
+
+impl FilePickerState {
+    pub fn new(
+        target: FilePickerTarget,
+        title: String,
+        start_dir: Option<PathBuf>,
+        default_file_name: String,
+    ) -> Self {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir());
+        let current_dir = start_dir
+            .filter(|p| p.is_dir())
+            .or_else(|| {
+                target
+                    .is_save_file()
+                    .then(AppConfig::default_user_pictures_dir)
+                    .flatten()
+                    .filter(|p| p.is_dir())
+            })
+            .or_else(|| home.clone())
+            .or_else(|| std::env::current_dir().ok().filter(|p| p.is_dir()))
+            .unwrap_or_else(|| PathBuf::from("/"));
+
+        let mut places: Vec<(String, PathBuf)> = Vec::new();
+        let mut push_place = |label: &str, p: PathBuf| {
+            if p.is_dir() && !places.iter().any(|(_, existing)| existing == &p) {
+                places.push((label.to_owned(), p));
+            }
+        };
+        if let Some(ref h) = home {
+            push_place("Home", h.clone());
+            for sub in ["Desktop", "Pictures", "Downloads", "Documents"] {
+                push_place(sub, h.join(sub));
+            }
+        }
+        #[cfg(unix)]
+        push_place("/", PathBuf::from("/"));
+
+        let path_input = current_dir.display().to_string();
+        let mut state = Self {
+            target,
+            title,
+            current_dir,
+            path_input,
+            file_name: default_file_name,
+            entries: Arc::from([]),
+            places: Arc::from(places),
+            show_hidden: false,
+            new_folder_open: false,
+            new_folder_name: String::new(),
+            error: None,
+        };
+        state.refresh_entries();
+        state
+    }
+
+    pub fn navigate(&mut self, dir: PathBuf) {
+        if !dir.is_dir() {
+            self.error = Some(format!("Not a directory: {}", dir.display()));
+            return;
+        }
+        self.current_dir = dir;
+        self.path_input = self.current_dir.display().to_string();
+        self.error = None;
+        self.new_folder_open = false;
+        self.new_folder_name.clear();
+        self.refresh_entries();
+    }
+
+    pub fn navigate_from_input(&mut self) {
+        let trimmed = self.path_input.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let expanded = if let Some(rest) = trimmed.strip_prefix("~/")
+            && let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+        {
+            home.join(rest)
+        } else if trimmed == "~"
+            && let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+        {
+            home
+        } else {
+            PathBuf::from(trimmed)
+        };
+        self.navigate(expanded);
+    }
+
+    pub fn create_subfolder(&mut self) {
+        let name = self.new_folder_name.trim().to_owned();
+        if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+            self.error = Some("Invalid folder name".to_owned());
+            return;
+        }
+        let next = self.current_dir.join(&name);
+        match std::fs::create_dir_all(&next) {
+            Ok(()) => self.navigate(next),
+            Err(err) => self.error = Some(err.to_string()),
+        }
+    }
+
+    pub fn refresh_entries(&mut self) {
+        let read = match std::fs::read_dir(&self.current_dir) {
+            Ok(rd) => rd,
+            Err(err) => {
+                self.entries = Arc::from([]);
+                self.error = Some(err.to_string());
+                return;
+            }
+        };
+        let mut dirs = Vec::new();
+        let mut files = Vec::new();
+        let include_files = self.target.is_save_file();
+        for entry in read.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !self.show_hidden && name.starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            let is_dir = entry
+                .file_type()
+                .map(|ft| ft.is_dir() || (ft.is_symlink() && path.is_dir()))
+                .unwrap_or_else(|_| path.is_dir());
+            if is_dir {
+                dirs.push(FilePickerEntry {
+                    name,
+                    path,
+                    is_dir: true,
+                });
+            } else if include_files {
+                files.push(FilePickerEntry {
+                    name,
+                    path,
+                    is_dir: false,
+                });
+            }
+        }
+        dirs.sort_by_key(|a| a.name.to_ascii_lowercase());
+        files.sort_by_key(|a| a.name.to_ascii_lowercase());
+        dirs.extend(files);
+        self.entries = Arc::from(dirs);
+    }
+
+    pub fn resolved_selection(&self) -> Result<PathBuf, String> {
+        match self.target {
+            FilePickerTarget::SaveCapture { default_ext } => {
+                let raw_name = self.file_name.trim();
+                if raw_name.is_empty() {
+                    return Err("Please enter a file name".to_owned());
+                }
+                let candidate = PathBuf::from(raw_name);
+                let mut target = if candidate.is_absolute() {
+                    candidate
+                } else {
+                    self.current_dir.join(candidate)
+                };
+                if target.extension().is_none() && !default_ext.is_empty() {
+                    target.set_extension(default_ext);
+                }
+                if target.is_dir() {
+                    return Err("Selected path is a directory".to_owned());
+                }
+                if let Some(parent) = target.parent()
+                    && !parent.as_os_str().is_empty()
+                    && !parent.is_dir()
+                {
+                    return Err(format!("Folder does not exist: {}", parent.display()));
+                }
+                Ok(target)
+            }
+            FilePickerTarget::SettingsSaveDir | FilePickerTarget::SettingsOcrModelDir => {
+                let trimmed = self.path_input.trim();
+                if !trimmed.is_empty() {
+                    let typed = PathBuf::from(trimmed);
+                    if typed.is_dir() {
+                        return Ok(typed);
+                    }
+                }
+                if self.current_dir.is_dir() {
+                    Ok(self.current_dir.clone())
+                } else {
+                    Err(format!(
+                        "Folder does not exist: {}",
+                        self.current_dir.display()
+                    ))
+                }
+            }
+        }
+    }
 }
 
 /// Pending clipboard snippet awaiting a manual language choice in the picker window.
@@ -147,6 +384,7 @@ pub enum HotkeyField {
     ToolMosaic,
     ToolText,
     ToolWatermark,
+    ToolEraser,
     ToolOcr,
     ToolScroll,
     ToolPin,
@@ -344,7 +582,7 @@ pub enum CanvasInteraction {
         start_img: Point,
         before: Annotation,
     },
-    /// Drawing a vector/mosaic annotation preview.
+    /// Drawing a vector/mosaic/eraser annotation preview.
     Drawing(DrawingDraft),
     /// Dragging text selection directly over recognized OCR boxes.
     OcrDrag { start_img: Point, dragged: bool },
@@ -703,6 +941,12 @@ pub struct CaptureSession {
     /// Set once the user drags the toolbar by hand; it then stops following the selection for
     /// the rest of this capture.
     pub toolbar_user_moved: bool,
+    /// Set while the toolbar window is hidden because the selection is being moved or resized,
+    /// so it neither sits under the pointer nor swallows the release; shown again on release.
+    pub toolbar_hidden_for_drag: bool,
+    /// Last rendered bounds `(x, y, w, h)` in canvas-local logical coordinates when the toolbar is
+    /// embedded directly inside the fullscreen capture overlay (Linux non-scroll editing).
+    pub toolbar_embedded_rect: Option<(f32, f32, f32, f32)>,
     pub color_picker_open: bool,
     pub color_picker_hex: String,
     pub color_picker_hsv: (f32, f32, f32),
@@ -749,6 +993,10 @@ pub struct CaptureSession {
     pub ocr_error: Option<String>,
     /// Brief feedback after copying recognized OCR text (`label`, timestamp).
     pub ocr_copied_notice: Option<(String, Instant)>,
+    /// Brief on-overlay notice when silent OCR is still recognizing or found no text on double-click.
+    pub silent_ocr_notice: Option<(String, Instant)>,
+    /// Current eraser cursor position in image pixels when hovering/dragging with `ToolKind::Eraser`.
+    pub eraser_cursor_img: Option<Point>,
     /// Monotonically incremented ONLY when canvas pixels/annotations/text/OCR change (never while resizing selection).
     pub canvas_revision: u64,
     /// Timestamp of the first rendered frame after the overlay window became visible (drives smooth scrim fade-in).
@@ -787,6 +1035,8 @@ impl CaptureSession {
             toolbar_main_origin_tl: None,
             toolbar_extra_top: 0.0,
             toolbar_user_moved: false,
+            toolbar_hidden_for_drag: false,
+            toolbar_embedded_rect: None,
             color_picker_open: false,
             color_picker_hex: "#EF4444".to_owned(),
             color_picker_hsv: (0.0, 0.72, 0.94),
@@ -815,6 +1065,8 @@ impl CaptureSession {
             ocr_panel_visible: true,
             ocr_error: None,
             ocr_copied_notice: None,
+            silent_ocr_notice: None,
+            eraser_cursor_img: None,
             canvas_revision: 1,
             first_painted_at: None,
             closing: None,
@@ -906,11 +1158,16 @@ impl CaptureSession {
             self.toolbar_main_origin_tl = None;
             self.toolbar_secondary_above = false;
             self.toolbar_user_moved = false;
+            self.toolbar_hidden_for_drag = false;
+            self.toolbar_embedded_rect = None;
             self.ime_window_level_active = false;
             self.ocr_result = None;
             self.ocr_result_rect = None;
             self.ocr_pending_rect = None;
             self.ocr_silent_pending = false;
+            self.ocr_error = None;
+            self.silent_ocr_notice = None;
+            self.eraser_cursor_img = None;
             self.bump_revision();
         }
         // Release unselected displays immediately so multi-monitor 4K/Retina buffers do not sit in RAM.
@@ -952,9 +1209,50 @@ impl CaptureSession {
         self.canvas_revision = self.canvas_revision.wrapping_add(1);
     }
 
-    /// Re-bakes Mosaic, Highlighter, and Watermark underlay layers onto the base image and invalidates the canvas.
+    /// Re-bakes Mosaic, Highlighter, Watermark, and pixel-restore Eraser layers onto the base image
+    /// and invalidates the canvas.
     pub fn refresh_mosaic_layer(&mut self) {
-        if self.document.has_underlay_annotations() {
+        if let Some(last_eraser) = self.document.last_eraser_index() {
+            let split = last_eraser + 1;
+            let mut baked = self
+                .document
+                .flatten_prefix_with(split, crate::text_raster::composite_single_text_or_watermark);
+            // Also bake any underlay annotations (Mosaic/Highlighter/Watermark) added after the last eraser.
+            let tail = &self.document.annotations()[split..];
+            for ann in tail {
+                match &ann.shape {
+                    seepui_editor::AnnotationShape::Mosaic {
+                        bounds,
+                        block_size,
+                        mode,
+                    } => seepui_editor::apply_mosaic(&mut baked, *bounds, *block_size, *mode),
+                    seepui_editor::AnnotationShape::MosaicBrush {
+                        points,
+                        block_size,
+                        mode,
+                    } => seepui_editor::apply_mosaic_brush(
+                        &mut baked,
+                        points,
+                        ann.stroke_width,
+                        *block_size,
+                        *mode,
+                    ),
+                    seepui_editor::AnnotationShape::Highlighter { .. } => {
+                        // Re-bake via full prefix when a highlighter appears after an eraser.
+                        baked = self.document.flatten_prefix_with(
+                            self.document.annotations().len(),
+                            crate::text_raster::composite_single_text_or_watermark,
+                        );
+                        break;
+                    }
+                    seepui_editor::AnnotationShape::Watermark { .. } => {
+                        crate::text_raster::composite_single_text_or_watermark(&mut baked, ann);
+                    }
+                    _ => {}
+                }
+            }
+            self.mosaic_baked_image = Some(baked);
+        } else if self.document.has_underlay_annotations() {
             let mut baked = self.document.flatten_mosaics_only();
             crate::text_raster::composite_watermarks_only(&mut baked, self.document.annotations());
             self.mosaic_baked_image = Some(baked);
@@ -962,6 +1260,16 @@ impl CaptureSession {
             self.mosaic_baked_image = None;
         }
         self.bump_revision();
+    }
+
+    /// Prepares `mosaic_baked_image` with every committed annotation baked in strict Z-order so a
+    /// live Eraser drag can restore pixels from any underlying annotation in <0.1ms per segment.
+    pub fn prepare_live_eraser_canvas(&mut self) {
+        let len = self.document.annotations().len();
+        let baked = self
+            .document
+            .flatten_prefix_with(len, crate::text_raster::composite_single_text_or_watermark);
+        self.mosaic_baked_image = Some(baked);
     }
 
     /// Replaces the active canvas with a finished scrolling-capture stitched image for annotation/copy/pin.
@@ -984,6 +1292,8 @@ impl CaptureSession {
         self.ocr_silent_pending = false;
         self.ocr_error = None;
         self.ocr_copied_notice = None;
+        self.silent_ocr_notice = None;
+        self.eraser_cursor_img = None;
         self.ocr_mode = false;
         self.text_draft = None;
         self.interaction = CanvasInteraction::Idle;
@@ -991,6 +1301,8 @@ impl CaptureSession {
         self.toolbar_had_secondary = false;
         self.toolbar_main_origin_tl = None;
         self.toolbar_user_moved = false;
+        self.toolbar_hidden_for_drag = false;
+        self.toolbar_embedded_rect = None;
         self.ime_window_level_active = false;
         self.bump_revision();
     }
@@ -1127,6 +1439,40 @@ impl PinWindowState {
     }
 }
 
+/// The sample code image the Settings tab shows, rendered on the code image worker from the
+/// current settings.
+#[derive(Default)]
+pub struct CodeImagePreview {
+    /// The latest rendered preview, with its size in pixels.
+    pub image: Option<(Bitmap, u32, u32)>,
+    /// Why the latest render failed, if it did.
+    pub error: Option<String>,
+    /// The settings and the preview box size, in whole logical pixels, the latest requested
+    /// render used.
+    pub requested: Option<(CodeImageConfig, [u32; 2])>,
+    /// Number of the latest requested render; results of older ones are dropped.
+    pub generation: u64,
+    /// When the settings first differed from `requested`. The preview re-renders once they
+    /// have stopped changing for a moment, so dragging a color picker does not queue a render
+    /// per frame.
+    pub changed_at: Option<Instant>,
+    /// Whether the render numbered `generation` has not come back yet.
+    pub in_flight: bool,
+}
+
+impl CodeImagePreview {
+    /// Drops the image and forgets what it was rendered from. The generation moves on, so a
+    /// render still in flight is dropped when it comes back instead of refilling `image`.
+    pub fn clear(&mut self) {
+        self.image = None;
+        self.error = None;
+        self.requested = None;
+        self.changed_at = None;
+        self.in_flight = false;
+        self.generation += 1;
+    }
+}
+
 /// Global state shared across all CPUI windows.
 pub struct AppState {
     pub config: AppConfig,
@@ -1135,10 +1481,13 @@ pub struct AppState {
     pub active_capture: Option<CaptureSession>,
     pub pins: BTreeMap<u64, PinWindowState>,
     pub pending_code_image: Option<PendingCodeImage>,
+    /// Active built-in fallback file/folder picker (when the OS has no native file dialog backend).
+    pub file_picker: Option<FilePickerState>,
     pub next_pin_id: u64,
     pub history_dir: PathBuf,
     pub history: HistoryStore,
     pub history_thumbs: HashMap<u64, Bitmap>,
+    pub code_image_preview: CodeImagePreview,
     pub ocr_download: Option<OcrDownloadState>,
     pub update_status: UpdateStatus,
     pub status_message: String,
@@ -1156,10 +1505,12 @@ impl AppState {
             active_capture: None,
             pins: BTreeMap::new(),
             pending_code_image: None,
+            file_picker: None,
             next_pin_id: 1,
             history_dir,
             history,
             history_thumbs: HashMap::new(),
+            code_image_preview: CodeImagePreview::default(),
             ocr_download: None,
             update_status: UpdateStatus::Idle,
             status_message: String::new(),

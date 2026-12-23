@@ -21,18 +21,18 @@ use seepui_codeimage::{CodeImageOptions, Language as CodeLanguage};
 use seepui_editor::ToolKind;
 use seepui_ocr::{OcrBackendPreference, OcrDownloadTarget, OcrOptions, OcrRouter};
 use seepui_platform::{
-    ClipboardService, DesktopTrayService, GlobalHotkeyService, HotkeyAction, TrayCommand,
-    TrayLabels,
+    ClipboardService, DesktopTrayService, GlobalHotkeyService, HotkeyAction, NativeDialogOutcome,
+    TrayCommand, TrayLabels,
 };
 
 use crate::icons::LucideIconCache;
 use crate::state::{
     AppState, AxProbeHandle, AxProbeRequest, AxProbeResult, CaptureSession, CaptureStage,
-    LiveScrollSession, MonitorOverlay, OcrDownloadState, OcrDownloadWorkerMessage,
-    OcrWorkerMessage, PendingCodeImage, PinWindowState, ScrollWorkerMessage, SettingsTab,
-    SpilledDocumentBackup, about_window, capture_overlay_title, capture_overlay_window,
-    capture_toolbar_window, code_image_language_window, pin_window, pin_window_title,
-    scroll_frame_window, scroll_preview_window,
+    FilePickerState, FilePickerTarget, LiveScrollSession, MonitorOverlay, OcrDownloadState,
+    OcrDownloadWorkerMessage, OcrWorkerMessage, PendingCodeImage, PinWindowState,
+    ScrollWorkerMessage, SettingsTab, SpilledDocumentBackup, about_window, capture_overlay_title,
+    capture_overlay_window, capture_toolbar_window, code_image_language_window, file_picker_window,
+    pin_window, pin_window_title, scroll_frame_window, scroll_preview_window,
 };
 use crate::windows;
 
@@ -67,7 +67,30 @@ enum CodeImageJob {
         source: String,
         opts: CodeImageOptions,
     },
+    /// Render the sample snippet for the Settings preview (no PNG, no clipboard).
+    Preview {
+        generation: u64,
+        opts: CodeImageOptions,
+    },
 }
+
+/// The snippet the Settings preview renders: a doc comment in Chinese shows the CJK fallback and
+/// the comment slant, and the rest touches every common token color.
+const CODE_IMAGE_PREVIEW_SOURCE: &str = "use std::time::Duration;
+
+/// 截图完成后，编码为 PNG 并写入剪贴板
+pub fn copy_capture(image: &RgbaImage, delay: u64) -> Result<()> {
+    let png = encode_png(image)?;
+    std::thread::sleep(Duration::from_millis(delay));
+    clipboard::write_png(&png)?;
+    Ok(())
+}
+";
+
+/// How long the code image settings must stay unchanged before the preview re-renders.
+const CODE_IMAGE_PREVIEW_SETTLE: Duration = Duration::from_millis(150);
+/// Smallest gap between the preview's card and the edges of its box, in logical pixels.
+const CODE_IMAGE_PREVIEW_MARGIN: f32 = 16.0;
 
 /// Result delivered from the background `seepui-codeimage` worker thread back to the UI thread.
 enum CodeImageWorkerResult {
@@ -76,11 +99,17 @@ enum CodeImageWorkerResult {
     },
     Rendered {
         language: CodeLanguage,
-        width: u32,
-        height: u32,
+        /// The pixels behind `png`, kept until the copy: Windows writes them as `CF_DIBV5`
+        /// beside the PNG, which needs no open window.
+        image: RgbaImage,
         png: Vec<u8>,
     },
     Failed(String),
+    /// The Settings preview numbered `generation`.
+    Preview {
+        generation: u64,
+        image: Result<RgbaImage, String>,
+    },
 }
 
 /// What the toolbar customization tab's drag preview paints in its custom area: the icon bitmap
@@ -145,8 +174,17 @@ pub struct SeePuiApp {
     pending_save_history_png: Option<Vec<u8>>,
     /// History action type for the pending Save dialog (`Save` vs `Scroll`).
     pending_save_action: HistoryAction,
-    /// Result of the native Save dialog running on a worker thread (Windows), drained by `update()`.
-    save_dialog_rx: Option<Receiver<Option<PathBuf>>>,
+    /// Result of the native Save dialog running on a worker thread (Windows / Linux), drained by `update()`.
+    save_dialog_rx: Option<Receiver<NativeDialogOutcome>>,
+    /// Tracks whether `file_picker_window()` has been observed open so closing it via OS chrome
+    /// cleanly cancels any pending Save capture.
+    file_picker_window_seen: bool,
+    /// On Linux (Wayland `set_visible(false)` is a no-op in winit), close capture windows before
+    /// launching the native Save dialog so the fullscreen surface never covers it, and reopen on cancel.
+    #[cfg(target_os = "linux")]
+    pending_linux_save_dialog: Option<(String, &'static str, &'static [&'static str])>,
+    #[cfg(target_os = "linux")]
+    pending_restore_capture_after_save: bool,
     /// Single background worker request queue for asynchronous History thumbnail decoding.
     history_thumb_req_tx: Option<Sender<(u64, u64, PathBuf)>>,
     /// Background worker result queue for asynchronous History thumbnail decoding.
@@ -164,7 +202,8 @@ pub struct SeePuiApp {
     /// rendering, and PNG encoding (keeps the worker's `FontSystem` warm without blocking the UI).
     code_image_req_tx: Option<Sender<CodeImageJob>>,
     code_image_res_rx: Option<Receiver<CodeImageWorkerResult>>,
-    /// PNG bytes loaded on a background thread for History Copy, flushed on the next UI pass.
+    /// PNG bytes the next UI pass copies: History Copy loads, and code images the direct copy in
+    /// `update` could not place.
     pending_clipboard_png: Option<Vec<u8>>,
     /// Deferred post-window-close memory trim timestamp so `release_unused_memory()` runs AFTER
     /// CPUI destroys closed windows' framebuffers / `IOSurface`s and AppKit drains autorelease pools.
@@ -222,6 +261,11 @@ impl SeePuiApp {
             pending_save_history_png: None,
             pending_save_action: HistoryAction::Save,
             save_dialog_rx: None,
+            file_picker_window_seen: false,
+            #[cfg(target_os = "linux")]
+            pending_linux_save_dialog: None,
+            #[cfg(target_os = "linux")]
+            pending_restore_capture_after_save: false,
             history_thumb_req_tx: None,
             history_thumb_res_rx: None,
             history_thumb_gen: Arc::new(AtomicU64::new(0)),
@@ -343,16 +387,12 @@ impl SeePuiApp {
     /// may be cancelled and the session restored), preserving HDR highlights on unannotated pixels.
     fn flatten_session_cropped(session: &CaptureSession) -> RgbaImage {
         let has_anns = !session.document.annotations().is_empty();
-        let mut flattened = session.document.flatten();
-        if has_anns {
-            crate::text_raster::composite_text_and_watermarks(
-                &mut flattened,
-                session.document.annotations(),
-            );
-            if let Some(mut hdr) = flattened.take_hdr() {
-                hdr.apply_sdr_diff(session.document.base_image().as_bytes(), flattened.as_bytes());
-                flattened.set_hdr(Some(hdr));
-            }
+        let mut flattened = session
+            .document
+            .flatten_with(crate::text_raster::composite_single_text_or_watermark);
+        if has_anns && let Some(mut hdr) = flattened.take_hdr() {
+            hdr.apply_sdr_diff(session.document.base_image().as_bytes(), flattened.as_bytes());
+            flattened.set_hdr(Some(hdr));
         }
         match session.selection_rect {
             Some(r) => flattened
@@ -372,13 +412,12 @@ impl SeePuiApp {
         } else {
             None
         };
-        let (mut flattened, annotations) = session.document.into_flattened();
-        if has_anns {
-            crate::text_raster::composite_text_and_watermarks(&mut flattened, &annotations);
-            if let (Some(orig), Some(mut hdr)) = (orig_sdr, flattened.take_hdr()) {
-                hdr.apply_sdr_diff(&orig, flattened.as_bytes());
-                flattened.set_hdr(Some(hdr));
-            }
+        let mut flattened = session
+            .document
+            .into_flattened_with(crate::text_raster::composite_single_text_or_watermark);
+        if has_anns && let (Some(orig), Some(mut hdr)) = (orig_sdr, flattened.take_hdr()) {
+            hdr.apply_sdr_diff(&orig, flattened.as_bytes());
+            flattened.set_hdr(Some(hdr));
         }
         match sel {
             Some(r) => flattened
@@ -435,6 +474,23 @@ impl SeePuiApp {
             seepui_platform::release_unused_memory();
             self.schedule_memory_trim();
         }
+    }
+
+    /// Drops the Code Image tab's preview once it is out of sight (another tab, or Settings
+    /// closed); it renders again when the tab comes back.
+    pub fn release_code_image_preview(&mut self) {
+        let preview = &mut self.state.code_image_preview;
+        if preview.image.is_none() && preview.requested.is_none() {
+            return;
+        }
+        preview.clear();
+        self.schedule_memory_trim();
+    }
+
+    /// Frees what only the Settings window shows, when it closes or hides.
+    pub fn release_settings_caches(&mut self) {
+        self.clear_history_thumbs();
+        self.release_code_image_preview();
     }
 
     /// Lazily starts the single persistent background worker thread for History thumbnail decoding.
@@ -722,6 +778,11 @@ impl SeePuiApp {
         self.pending_save_bytes = None;
         self.pending_save_dims = (0, 0);
         self.pending_save_history_png = None;
+        #[cfg(target_os = "linux")]
+        {
+            self.pending_linux_save_dialog = None;
+            self.pending_restore_capture_after_save = false;
+        }
     }
 
     /// Marks the capture session as finished, synchronously hides & closes all overlays + toolbar +
@@ -923,11 +984,24 @@ impl SeePuiApp {
         self.hide_all_capture_windows_immediately();
         seepui_platform::release_unused_memory();
         let (filter_name, filter_exts) = format.dialog_filter();
-        // CPUI hands its dialog result to a frame of the hidden toolbar, which Windows never
-        // repaints, so on Windows the dialog runs on a worker and `update()` finishes the save.
+        // CPUI hands its dialog result to a frame of the hidden toolbar/overlay, which Windows and
+        // Linux X11/Wayland do not repaint while hidden. Run the native Save dialog on a worker
+        // thread with an empty parent handle and finish the save from `update()`.
         #[cfg(target_os = "windows")]
         self.spawn_save_dialog(default_screenshot_filename(format), filter_name, filter_exts);
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "linux")]
+        {
+            // On Wayland, `winit`'s `Window::set_visible(false)` is a no-op, so keeping the
+            // fullscreen overlay open would cover the Save dialog. Close the capture windows now
+            // (preserving `active_capture` state in memory) and spawn the Save dialog right after
+            // `update()` closes any remaining capture windows; cancelling reopens the overlay.
+            ui.close_window();
+            self.pending_linux_save_dialog =
+                Some((default_screenshot_filename(format), filter_name, filter_exts));
+            self.pending_restore_capture_after_save = false;
+            self.wake_now();
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
         ui.show_file_dialog(
             SAVE_DIALOG_ID,
             cpui::FileDialog::save_file()
@@ -938,7 +1012,7 @@ impl SeePuiApp {
 
     /// Runs the native Save dialog on a named worker thread; the chosen path (or `None` on cancel)
     /// comes back through `save_dialog_rx` and `update()` hands it to [`Self::complete_pending_save`].
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     fn spawn_save_dialog(
         &mut self,
         default_name: String,
@@ -1074,11 +1148,120 @@ impl SeePuiApp {
                 ui.close_window();
                 true
             }
+            Some(FileDialogOutcome::Unavailable) => {
+                self.open_fallback_save_picker_via_ui(ui);
+                true
+            }
             Some(_) => {
                 self.complete_pending_save(None);
                 false
             }
             None => self.pending_save_bytes.is_some(),
+        }
+    }
+
+    fn file_picker_window_options(title: &str) -> Options {
+        let opts = Options::new(title.to_owned())
+            .icon(crate::icons::render_app_icon_bitmap(64))
+            .size(640, 440)
+            .min_size(500, 360)
+            .resizable(true)
+            .decorations(false)
+            .centered()
+            .focused(true);
+        #[cfg(target_os = "macos")]
+        {
+            opts.integrated_title_bar(true)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            opts
+        }
+    }
+
+    /// Opens the built-in CPUI folder picker when the OS native folder dialog is unavailable.
+    pub fn open_fallback_folder_picker(
+        &mut self,
+        ui: &mut Ui<'_>,
+        target: FilePickerTarget,
+        title: String,
+        start_dir: Option<PathBuf>,
+    ) {
+        let picker = FilePickerState::new(target, title.clone(), start_dir, String::new());
+        self.state.file_picker = Some(picker);
+        self.file_picker_window_seen = false;
+        ui.open_window(file_picker_window(), Self::file_picker_window_options(&title));
+    }
+
+    fn prepare_fallback_save_picker(&mut self) -> Options {
+        let format = self.pending_save_format;
+        let title = t!("action-save").to_string();
+        let default_name = default_screenshot_filename(format);
+        let picker = FilePickerState::new(
+            FilePickerTarget::SaveCapture {
+                default_ext: format.extension(),
+            },
+            title.clone(),
+            None,
+            default_name,
+        );
+        self.state.file_picker = Some(picker);
+        self.file_picker_window_seen = false;
+        Self::file_picker_window_options(&title)
+    }
+
+    fn open_fallback_save_picker_via_ui(&mut self, ui: &mut Ui<'_>) {
+        let opts = self.prepare_fallback_save_picker();
+        ui.open_window(file_picker_window(), opts);
+    }
+
+    fn open_fallback_save_picker_from_control(&mut self, app: &mut AppControl<'_>) {
+        let opts = self.prepare_fallback_save_picker();
+        self.set_dock_visible(true);
+        app.open_window(file_picker_window(), opts);
+    }
+
+    /// Confirms the built-in fallback file/folder picker selection.
+    pub fn confirm_file_picker(&mut self, ui: &mut Ui<'_>) {
+        let resolved = match self.state.file_picker.as_ref() {
+            Some(picker) => match picker.resolved_selection() {
+                Ok(path) => (picker.target, path),
+                Err(err) => {
+                    if let Some(p) = self.state.file_picker.as_mut() {
+                        p.error = Some(err);
+                    }
+                    return;
+                }
+            },
+            None => {
+                ui.close_window();
+                return;
+            }
+        };
+        self.state.file_picker = None;
+        self.file_picker_window_seen = false;
+        ui.close_window();
+
+        match resolved {
+            (FilePickerTarget::SaveCapture { .. }, path) => {
+                self.complete_pending_save(Some(path));
+            }
+            (FilePickerTarget::SettingsSaveDir, dir) => {
+                self.state.settings_form.save_dir_input = dir.display().to_string();
+            }
+            (FilePickerTarget::SettingsOcrModelDir, dir) => {
+                self.state.settings_form.ocr_model_dir_input = dir.display().to_string();
+            }
+        }
+    }
+
+    /// Cancels the built-in fallback file/folder picker (restoring capture overlay on Save cancel).
+    pub fn cancel_file_picker(&mut self, ui: &mut Ui<'_>) {
+        let target = self.state.file_picker.take().map(|p| p.target);
+        self.file_picker_window_seen = false;
+        ui.close_window();
+        if matches!(target, Some(FilePickerTarget::SaveCapture { .. })) {
+            self.complete_pending_save(None);
         }
     }
 
@@ -1134,14 +1317,30 @@ impl SeePuiApp {
                 }
                 session.toolbar_promoted = false;
             }
-            seepui_platform::promote_capture_toolbar_window(CAPTURE_TOOLBAR_TITLE);
-            let owner_title = self
-                .state
-                .active_capture
-                .as_ref()
-                .filter(|s| !s.is_scroll_active())
-                .map(|s| capture_overlay_title(s.active_monitor_id));
-            seepui_platform::sync_capture_toolbar_owner(CAPTURE_TOOLBAR_TITLE, owner_title.as_deref());
+            let separate_toolbar = !windows::capture_overlay::EMBEDDED_TOOLBAR_IN_OVERLAY
+                || self
+                    .state
+                    .active_capture
+                    .as_ref()
+                    .is_some_and(CaptureSession::is_scroll_active);
+            if separate_toolbar {
+                seepui_platform::promote_capture_toolbar_window(CAPTURE_TOOLBAR_TITLE);
+                let owner_title = self
+                    .state
+                    .active_capture
+                    .as_ref()
+                    .filter(|s| !s.is_scroll_active())
+                    .map(|s| capture_overlay_title(s.active_monitor_id));
+                seepui_platform::sync_capture_toolbar_owner(
+                    CAPTURE_TOOLBAR_TITLE,
+                    owner_title.as_deref(),
+                );
+            }
+            #[cfg(target_os = "linux")]
+            {
+                self.pending_linux_save_dialog = None;
+                self.pending_restore_capture_after_save = true;
+            }
             self.wake_now();
             return false;
         };
@@ -2105,6 +2304,15 @@ impl SeePuiApp {
                         CodeImageJob::Render { source, opts } => {
                             render_code_image_job(&source, &opts)
                         }
+                        CodeImageJob::Preview { generation, opts } => {
+                            CodeImageWorkerResult::Preview {
+                                generation,
+                                image: seepui_codeimage::render_code_image(
+                                    CODE_IMAGE_PREVIEW_SOURCE,
+                                    &opts,
+                                ),
+                            }
+                        }
                     };
                     let should_trim = matches!(result, CodeImageWorkerResult::Rendered { .. });
                     let _ = res_tx.send(result);
@@ -2130,10 +2338,69 @@ impl SeePuiApp {
             max_width: None,
             scale: 2.0,
             theme: seepui_codeimage::CodeTheme::parse(&cfg.theme),
+            background: seepui_codeimage::BackgroundStyle::parse(&cfg.background),
             font_family: Some(cfg.font_family.clone()).filter(|s| !s.trim().is_empty()),
             overrides: code_image_palette_overrides(&cfg.colors),
             ..Default::default()
         }
+    }
+
+    /// Keeps the Settings preview in step with the code image settings. The first preview
+    /// renders at once; after that a change waits until the settings have been still for
+    /// [`CODE_IMAGE_PREVIEW_SETTLE`], then the sample renders on the code image worker.
+    ///
+    /// The sample renders at exactly `box_size`, the preview box's logical size as last laid
+    /// out, so its background fills the box; a new size renders again like a new setting.
+    ///
+    /// Returns when the Settings window should draw again to check, while a render is pending
+    /// or in flight, or the box has not been laid out yet.
+    pub fn refresh_code_image_preview(&mut self, box_size: (f32, f32)) -> Option<Duration> {
+        const POLL: Duration = Duration::from_millis(100);
+        // Whole pixels, rounded up: the box clips the fraction, where a gap would show.
+        let size = [box_size.0.max(0.0).ceil() as u32, box_size.1.max(0.0).ceil() as u32];
+        if size[0] < 2 || size[1] < 2 {
+            return Some(Duration::from_millis(16));
+        }
+        let current = &self.state.config.code_image;
+        let preview = &mut self.state.code_image_preview;
+        if preview
+            .requested
+            .as_ref()
+            .is_some_and(|(config, at)| config == current && *at == size)
+        {
+            preview.changed_at = None;
+            return preview.in_flight.then_some(POLL);
+        }
+        let now = Instant::now();
+        let changed_at = *preview.changed_at.get_or_insert(now);
+        if preview.requested.is_some() {
+            let still_for = now.saturating_duration_since(changed_at);
+            if still_for < CODE_IMAGE_PREVIEW_SETTLE {
+                return Some(CODE_IMAGE_PREVIEW_SETTLE - still_for);
+            }
+        }
+        preview.requested = Some((current.clone(), size));
+        preview.changed_at = None;
+        preview.generation += 1;
+        let generation = preview.generation;
+        let opts = CodeImageOptions {
+            fit: Some(seepui_codeimage::FitCanvas {
+                width: size[0] as f32,
+                height: size[1] as f32,
+                margin: CODE_IMAGE_PREVIEW_MARGIN,
+            }),
+            ..self.code_image_options(CodeLanguage::Rust)
+        };
+        self.ensure_code_image_worker();
+        let sent = self
+            .code_image_req_tx
+            .as_ref()
+            .is_some_and(|tx| tx.send(CodeImageJob::Preview { generation, opts }).is_ok());
+        self.state.code_image_preview.in_flight = sent;
+        if !sent {
+            self.state.code_image_preview.error = Some("code image worker unavailable".into());
+        }
+        Some(POLL)
     }
 
     /// Opens or focuses the manual language picker dialog for `source`.
@@ -2157,6 +2424,12 @@ impl SeePuiApp {
             #[cfg(not(target_os = "macos"))]
             {
                 opts = opts.decorations(false);
+            }
+            // A frameless window gets the system shadow and Windows 11's rounded corners only
+            // when it is resizable; the size limits keep it a dialog, maximized included.
+            #[cfg(target_os = "windows")]
+            {
+                opts = opts.resizable(true).min_size(460, 380).max_size(760, 640);
             }
             app.open_window(code_image_language_window(), opts);
         }
@@ -2217,6 +2490,24 @@ impl SeePuiApp {
         {
             self.finish_capture_session(false);
         }
+        // Self-heal if all overlay windows were closed externally (e.g. by a WM shortcut like
+        // Alt+F4 / Super+Q on Linux) while not waiting on a Save dialog or running live scroll.
+        if self.state.active_capture.is_some()
+            && self.pending_save_bytes.is_none()
+            && self.save_dialog_rx.is_none()
+            && !self
+                .state
+                .active_capture
+                .as_ref()
+                .is_some_and(CaptureSession::is_scroll_active)
+            && !self.active_overlay_monitors.is_empty()
+            && !self
+                .active_overlay_monitors
+                .iter()
+                .any(|&id| app.windows().contains(&capture_overlay_window(id)))
+        {
+            self.finish_capture_session(false);
+        }
         if self.state.active_capture.is_some() || self.pending_capture_at.is_some() {
             return false;
         }
@@ -2237,7 +2528,7 @@ impl SeePuiApp {
 
         self.restore_main_after_capture = false;
         if app.windows().contains(&Window::MAIN) && app.is_window_visible(Window::MAIN) {
-            self.clear_history_thumbs();
+            self.release_settings_caches();
             app.close_window(Window::MAIN);
             self.pending_capture_at = Some(Instant::now() + Duration::from_millis(160));
             self.schedule_wake(Duration::from_millis(170));
@@ -2331,19 +2622,55 @@ impl SeePuiApp {
         self.state.status_message = t!("status-pinned", id = id).to_string();
     }
 
+    /// Builds window options for a fullscreen capture overlay.
+    ///
+    /// On Linux, `resizable(true)` is required because `winit` locks `min_size == max_size` when
+    /// `resizable(false)`, causing GNOME Mutter / COSMIC / KWin (both Wayland and X11) to reject
+    /// fullscreen requests and push the window beneath the top panel bar.
+    fn capture_overlay_options(
+        mon_id: u32,
+        bounds: CoreRect,
+        focused: bool,
+        single_monitor: bool,
+    ) -> Options {
+        #[cfg(target_os = "linux")]
+        {
+            let opts = Options::new(capture_overlay_title(mon_id))
+                .position(bounds.x, bounds.y)
+                .size(bounds.width, bounds.height)
+                .decorations(false)
+                .resizable(true)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .focused(focused);
+            if single_monitor {
+                opts.fullscreen(true)
+            } else {
+                opts
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = single_monitor;
+            Options::new(capture_overlay_title(mon_id))
+                .position(bounds.x, bounds.y)
+                .size(bounds.width, bounds.height)
+                .decorations(false)
+                .resizable(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .focused(focused)
+        }
+    }
+
     fn start_capture_from_control(&mut self, app: &mut AppControl<'_>) {
         if let Some(windows_to_open) = self.prepare_capture_session() {
             seepui_platform::activate_app_for_capture();
+            let single_monitor = windows_to_open.len() == 1;
             for (mon_id, bounds, is_initial) in windows_to_open {
                 app.open_window(
                     capture_overlay_window(mon_id),
-                    Options::new(capture_overlay_title(mon_id))
-                        .position(bounds.x, bounds.y)
-                        .size(bounds.width, bounds.height)
-                        .decorations(false)
-                        .resizable(false)
-                        .always_on_top(true)
-                        .focused(is_initial),
+                    Self::capture_overlay_options(mon_id, bounds, is_initial, single_monitor),
                 );
             }
         } else if std::mem::take(&mut self.restore_main_after_capture) {
@@ -2645,6 +2972,7 @@ impl SeePuiApp {
             session.ocr_loading = true;
             session.ocr_panel_visible = true;
             session.ocr_error = None;
+            session.silent_ocr_notice = None;
             session.ocr_selection.clear();
             session.selected_annotation = None;
             session.bump_revision();
@@ -2723,6 +3051,7 @@ impl SeePuiApp {
             session.ocr_error = None;
             session.ocr_selection.clear();
             session.ocr_copied_notice = None;
+            session.silent_ocr_notice = None;
             session.ocr_mode = true;
             session.ocr_loading = true;
             session.ocr_panel_visible = true;
@@ -2828,12 +3157,10 @@ fn render_code_image_job(source: &str, opts: &CodeImageOptions) -> CodeImageWork
         Ok(img) => img,
         Err(err) => return CodeImageWorkerResult::Failed(err),
     };
-    let (width, height) = (image.width(), image.height());
     match image.encode_png() {
         Ok(png) => CodeImageWorkerResult::Rendered {
             language: opts.language,
-            width,
-            height,
+            image,
             png,
         },
         Err(err) => CodeImageWorkerResult::Failed(err.to_string()),
@@ -2951,6 +3278,8 @@ impl App for SeePuiApp {
             windows::about::render(self, ui);
         } else if current == code_image_language_window() {
             windows::code_image_language::render(self, ui);
+        } else if current == file_picker_window() {
+            windows::file_picker::render(self, ui);
         } else if current == capture_toolbar_window() {
             windows::capture_overlay::render_toolbar(self, ui);
         } else if current == scroll_frame_window() {
@@ -3049,14 +3378,26 @@ impl App for SeePuiApp {
             }
         }
 
-        // Finish a Save whose native dialog ran on a worker thread (Windows). A finished save sets
-        // `pending_close_capture`, which closes every capture window further down this pass.
+        // Finish a Save whose native dialog ran on a worker thread (Windows / Linux). A finished
+        // save sets `pending_close_capture`, which closes every capture window further down this pass.
         let save_outcome = self.save_dialog_rx.as_ref().map(Receiver::try_recv);
         match save_outcome {
-            Some(Ok(chosen)) => {
+            Some(Ok(NativeDialogOutcome::Chosen(path))) => {
                 self.save_dialog_rx = None;
                 if self.pending_save_bytes.is_some() {
-                    self.complete_pending_save(chosen);
+                    self.complete_pending_save(Some(path));
+                }
+            }
+            Some(Ok(NativeDialogOutcome::Cancelled)) => {
+                self.save_dialog_rx = None;
+                if self.pending_save_bytes.is_some() {
+                    self.complete_pending_save(None);
+                }
+            }
+            Some(Ok(NativeDialogOutcome::Unavailable)) => {
+                self.save_dialog_rx = None;
+                if self.pending_save_bytes.is_some() {
+                    self.open_fallback_save_picker_from_control(app);
                 }
             }
             Some(Err(TryRecvError::Disconnected)) => {
@@ -3068,12 +3409,73 @@ impl App for SeePuiApp {
             Some(Err(TryRecvError::Empty)) | None => {}
         }
 
+        // If the user closed the built-in fallback picker window via OS chrome, treat it as Cancel.
+        if self.state.file_picker.is_some() {
+            if app.windows().contains(&file_picker_window()) {
+                self.file_picker_window_seen = true;
+            } else if self.file_picker_window_seen {
+                self.file_picker_window_seen = false;
+                let target = self.state.file_picker.take().map(|p| p.target);
+                if matches!(target, Some(FilePickerTarget::SaveCapture { .. })) {
+                    self.complete_pending_save(None);
+                }
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        if let Some((default_name, filter_name, filter_exts)) = self.pending_linux_save_dialog.take()
+        {
+            // Close every capture window before opening the native Save dialog so the fullscreen
+            // Wayland/X11 surface never sits in front of the file chooser.
+            for &mon_id in &self.active_overlay_monitors {
+                let win = capture_overlay_window(mon_id);
+                if app.windows().contains(&win) {
+                    app.close_window(win);
+                }
+            }
+            for win in [
+                capture_toolbar_window(),
+                scroll_frame_window(),
+                scroll_preview_window(),
+            ] {
+                if app.windows().contains(&win) {
+                    app.close_window(win);
+                }
+            }
+            self.spawn_save_dialog(default_name, filter_name, filter_exts);
+        }
+
+        #[cfg(target_os = "linux")]
+        if std::mem::take(&mut self.pending_restore_capture_after_save)
+            && let Some(session) = self.state.active_capture.as_mut()
+            && !session.is_scroll_active()
+        {
+            let active_id = session.active_monitor_id;
+            let bounds = session.monitor_bounds;
+            if let Some(mon) = session.monitor_mut(active_id) {
+                mon.overlay_promoted = false;
+            }
+            let win = capture_overlay_window(active_id);
+            if app.windows().contains(&win) {
+                app.show_window(win);
+                app.focus_window(win);
+            } else {
+                let single_monitor = session.monitors.len() <= 1;
+                app.open_window(
+                    win,
+                    Self::capture_overlay_options(active_id, bounds, true, single_monitor),
+                );
+            }
+        }
+
         // Keep macOS overlay/toolbar window levels below IME candidate layer (20) while typing text/watermark.
         self.sync_capture_ime_window_level();
 
         // Initialize OS status bar / system tray icon (plus native macOS Apple application menu bar).
         if !self.tray_init_attempted {
             self.tray_init_attempted = true;
+            // Give windows the exe's large icon for the taskbar and Alt+Tab (Windows only).
+            seepui_platform::install_app_window_big_icons();
             #[cfg(target_os = "macos")]
             if let Some(png) = crate::icons::render_app_icon_png(512) {
                 seepui_platform::set_app_icon_png(&png);
@@ -3089,6 +3491,12 @@ impl App for SeePuiApp {
                 }
                 Err(err) => {
                     self.state.status_message = err;
+                    // On Linux desktops without a StatusNotifierWatcher daemon, fall back to
+                    // opening Settings so the app never appears stuck silently in the background.
+                    #[cfg(all(unix, not(target_os = "macos")))]
+                    {
+                        self.open_main_on_startup = true;
+                    }
                 }
             }
         }
@@ -3183,12 +3591,32 @@ impl App for SeePuiApp {
                 }
                 CodeImageWorkerResult::Rendered {
                     language,
-                    width,
-                    height,
+                    image,
                     png,
                 } => {
-                    self.record_history_png(width, height, &png, HistoryAction::Copy, None);
-                    if self.clipboard.copy_png_bytes(&png).is_ok() {
+                    self.record_history_png(
+                        image.width(),
+                        image.height(),
+                        &png,
+                        HistoryAction::Copy,
+                        None,
+                    );
+                    // The tray and the hotkey often get here with no window open, so `ui`, which
+                    // copies a parked PNG, may not run for a long time: copy now instead.
+                    let copied = self
+                        .clipboard
+                        .copy_png_with_sdr_fallback(&png, Some(&image))
+                        .is_ok();
+                    // Linux has no direct PNG write. A shown window's CPUI copy keeps the
+                    // clipboard for the app's lifetime, so park for that; with none shown, arboard
+                    // copies now, and the image outlives the call only if a clipboard manager
+                    // takes it over.
+                    #[cfg(all(unix, not(target_os = "macos")))]
+                    let copied = copied
+                        || (!app.windows().iter().any(|&w| app.is_window_visible(w))
+                            && self.clipboard.copy_image(&image).is_ok());
+                    drop(image);
+                    if copied {
                         self.state.status_message = t!(
                             "status-code-image-created",
                             language = language.display_name()
@@ -3203,6 +3631,21 @@ impl App for SeePuiApp {
                 CodeImageWorkerResult::Failed(err) => {
                     self.state.status_message = t!("code-image-failed", error = err).to_string();
                     self.wake_now();
+                }
+                CodeImageWorkerResult::Preview { generation, image } => {
+                    let preview = &mut self.state.code_image_preview;
+                    if generation == preview.generation {
+                        preview.in_flight = false;
+                        match image {
+                            Ok(img) => {
+                                let (w, h) = (img.width(), img.height());
+                                preview.image = Bitmap::from_rgba(w, h, img.into_arc_bytes())
+                                    .map(|bmp| (bmp, w, h));
+                                preview.error = None;
+                            }
+                            Err(err) => preview.error = Some(err),
+                        }
+                    }
                 }
             }
         }
@@ -3332,22 +3775,58 @@ impl App for SeePuiApp {
                                     t!("status-ocr-failed", error = error).to_string();
                             }
                         }
-                    } else if was_silent && rect_matches
-                        && let OcrWorkerMessage::Done { result, .. } = msg {
-                            session.ocr_result = Some(result);
-                            session.ocr_result_rect = pending_rect;
+                    } else if was_silent && rect_matches {
+                        match msg {
+                            OcrWorkerMessage::Done { result, .. } => {
+                                let is_empty = result.lines.is_empty();
+                                session.ocr_result = Some(result);
+                                session.ocr_result_rect = pending_rect;
+                                session.ocr_error = None;
+                                if session.silent_ocr_notice.is_some() {
+                                    if is_empty {
+                                        session.silent_ocr_notice = Some((
+                                            t!("ocr-silent-no-text").to_string(),
+                                            Instant::now(),
+                                        ));
+                                    } else {
+                                        session.silent_ocr_notice = None;
+                                    }
+                                }
+                            }
+                            OcrWorkerMessage::Failed { error } => {
+                                session.ocr_result = None;
+                                session.ocr_result_rect = pending_rect;
+                                session.ocr_error = Some(error);
+                                if session.silent_ocr_notice.is_some() {
+                                    session.silent_ocr_notice = Some((
+                                        t!("ocr-silent-no-text").to_string(),
+                                        Instant::now(),
+                                    ));
+                                }
+                            }
                         }
+                    }
                 }
             }
             Some(Err(TryRecvError::Disconnected)) => {
                 self.pending_ocr_rx = None;
                 if let Some(session) = self.state.active_capture.as_mut() {
-                    session.ocr_pending_rect = None;
-                    session.ocr_silent_pending = false;
+                    let pending_rect = session.ocr_pending_rect.take();
+                    let was_silent = std::mem::replace(&mut session.ocr_silent_pending, false);
                     if session.ocr_mode && session.ocr_loading {
                         session.ocr_loading = false;
                         session.ocr_error = Some("OCR worker exited unexpectedly".to_owned());
                         session.bump_revision();
+                    } else if was_silent && pending_rect == session.selection_rect {
+                        session.ocr_result = None;
+                        session.ocr_result_rect = pending_rect;
+                        session.ocr_error = Some("OCR worker exited unexpectedly".to_owned());
+                        if session.silent_ocr_notice.is_some() {
+                            session.silent_ocr_notice = Some((
+                                t!("ocr-silent-no-text").to_string(),
+                                Instant::now(),
+                            ));
+                        }
                     }
                 }
             }
@@ -3489,6 +3968,7 @@ impl App for SeePuiApp {
             for mon_id in mon_ids {
                 let win = capture_overlay_window(mon_id);
                 if app.windows().contains(&win) {
+                    seepui_platform::hide_window_by_title(&capture_overlay_title(mon_id));
                     app.close_window(win);
                 }
             }
@@ -3554,12 +4034,17 @@ impl App for SeePuiApp {
                 for mon in &session.monitors {
                     let win = capture_overlay_window(mon.monitor_id);
                     if app.windows().contains(&win) {
+                        seepui_platform::hide_window_by_title(&capture_overlay_title(
+                            mon.monitor_id,
+                        ));
                         app.close_window(win);
                     }
                 }
 
                 // Open click-through outer border frame window around the capture region.
-                if !app.windows().contains(&scroll_frame_window()) {
+                if self.pending_save_bytes.is_none()
+                    && !app.windows().contains(&scroll_frame_window())
+                {
                     let r = ls.region_logical;
                     let outset = windows::scroll_capture::SCROLL_FRAME_OUTSET;
                     ls.frame_promoted = false;
@@ -3582,7 +4067,9 @@ impl App for SeePuiApp {
 
                 // Open or close the live growing preview side panel window.
                 if ls.show_preview {
-                    if !app.windows().contains(&scroll_preview_window()) {
+                    if self.pending_save_bytes.is_none()
+                        && !app.windows().contains(&scroll_preview_window())
+                    {
                         let (px, py, pw, ph) = windows::scroll_capture::compute_preview_window_rect(
                             ls.region_logical,
                             ls.monitor_bounds,
@@ -3626,25 +4113,31 @@ impl App for SeePuiApp {
                 let win = capture_overlay_window(mon_id);
                 if !app.windows().contains(&win) {
                     seepui_platform::activate_app_for_capture();
+                    let single_monitor = session.monitors.len() <= 1;
                     app.open_window(
                         win,
-                        Options::new(capture_overlay_title(mon_id))
-                            .position(bounds.x, bounds.y)
-                            .size(bounds.width, bounds.height)
-                            .decorations(false)
-                            .resizable(false)
-                            .always_on_top(true)
-                            .focused(true),
+                        Self::capture_overlay_options(mon_id, bounds, true, single_monitor),
                     );
                 }
             }
 
-        // Automatically open the dedicated borderless floating toolbar window once selection enters Editing stage.
-        let should_open_toolbar = self
-            .state
-            .active_capture
-            .as_ref()
-            .is_some_and(|s| s.stage == CaptureStage::Editing && !s.is_closing())
+        // Automatically open the dedicated borderless floating toolbar window once selection enters
+        // Editing stage (on Linux, only during live scroll capture because non-scroll editing embeds
+        // the toolbar directly inside the fullscreen capture overlay).
+        let use_separate_toolbar = !windows::capture_overlay::EMBEDDED_TOOLBAR_IN_OVERLAY
+            || self
+                .state
+                .active_capture
+                .as_ref()
+                .is_some_and(CaptureSession::is_scroll_active);
+        let should_open_toolbar = use_separate_toolbar
+            && self.pending_save_bytes.is_none()
+            && self.save_dialog_rx.is_none()
+            && self
+                .state
+                .active_capture
+                .as_ref()
+                .is_some_and(|s| s.stage == CaptureStage::Editing && !s.is_closing())
             && !self.state.config.toolbar.is_disabled()
             && !app.windows().contains(&capture_toolbar_window());
         if should_open_toolbar {
@@ -3719,6 +4212,11 @@ impl App for SeePuiApp {
             self.set_dock_visible(true);
             app.open_window(Window::MAIN, Self::main_window_options());
             opened_foreground_window = true;
+        }
+
+        // Redraw the tray glyph if the Windows taskbar switched between light and dark.
+        if let Some(tray) = self.tray_service.as_mut() {
+            tray.sync_taskbar_theme();
         }
 
         let mut pending_cmds: Vec<TrayCommand> = self
@@ -3816,7 +4314,7 @@ impl App for SeePuiApp {
             .any(|&id| capture_overlay_window(id) == window);
 
         if window == Window::MAIN {
-            self.clear_history_thumbs();
+            self.release_settings_caches();
             self.notify_foreground_window_closed();
         } else if window == about_window() {
             self.notify_foreground_window_closed();

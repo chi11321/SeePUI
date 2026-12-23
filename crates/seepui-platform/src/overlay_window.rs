@@ -55,6 +55,14 @@ pub fn set_app_icon_png(png_bytes: &[u8]) {
     imp::set_app_icon_png(png_bytes);
 }
 
+/// Windows: gives each of this thread's top-level windows the executable's icon as its large icon
+/// (`WM_SETICON` / `ICON_BIG`) as it is shown. CPUI sets only the small icon, which the taskbar
+/// and Alt+Tab would otherwise scale up. Installs a hook once; call on the UI thread. No-op on
+/// macOS and Linux.
+pub fn install_app_window_big_icons() {
+    imp::install_app_window_big_icons();
+}
+
 /// Shows or hides the application's Dock icon and foreground presence on macOS
 /// (`NSApplicationActivationPolicy::Regular` vs `Accessory`, keeping the menu bar tray icon
 /// and always-on-top Pin windows intact). No-op on Windows and Linux.
@@ -78,6 +86,12 @@ pub fn activate_app_for_capture() {
 /// frame, completely eliminating 1-frame close flashes on Enter/Esc/Confirm/Save/Close/Pin.
 pub fn hide_window_by_title(title: &str) -> bool {
     imp::hide_window_by_title(title)
+}
+
+/// Shows again a window hidden with [`hide_window_by_title`], above other windows and without
+/// activating it or taking keyboard focus.
+pub fn show_window_no_activate_by_title(title: &str) -> bool {
+    imp::show_window_no_activate_by_title(title)
 }
 
 /// Promotes the capture overlay window identified by `title` so it covers the exact full target
@@ -175,6 +189,13 @@ pub fn current_mouse_location_top_left() -> Option<(f64, f64)> {
 /// Returns whether the primary (left) mouse button is currently pressed anywhere on screen.
 pub fn primary_mouse_button_down() -> bool {
     imp::primary_mouse_button_down()
+}
+
+/// Like [`primary_mouse_button_down`], but `None` when this session cannot read the button
+/// state (for example on Linux without an X11 connection), so callers can fall back to their
+/// window's own input instead of reading that as a release.
+pub fn primary_mouse_button_state() -> Option<bool> {
+    imp::primary_mouse_button_state()
 }
 
 /// Returns whether any mouse button (left, right, or middle) is currently pressed anywhere on screen.

@@ -10,10 +10,17 @@
 //! - Smooth deferred screen-space dragging + native opacity (`Alt+Wheel`) + auto-scroll wheel injection
 
 use std::mem::size_of;
+use std::sync::OnceLock;
 
-use windows::Win32::Foundation::{COLORREF, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, SetLastError, WIN32_ERROR, WPARAM};
+use windows::Win32::Foundation::{COLORREF, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SetLastError, WIN32_ERROR, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_CLOAK, DWMWA_TRANSITIONS_FORCEDISABLED,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
-use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
@@ -21,15 +28,18 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
+    CHILDID_SELF, EVENT_OBJECT_SHOW, GA_ROOT, GetAncestor, GetSystemMetrics, HICON, ICON_BIG,
+    IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED, LoadImageW, OBJID_WINDOW, SM_CXICON, SM_CYICON,
+    SM_SWAPBUTTON, SendMessageW, WINEVENT_OUTOFCONTEXT, WM_GETICON, WM_SETICON,
     EnumWindows, GW_HWNDNEXT, GWL_EXSTYLE, GWLP_HWNDPARENT, GetCursorPos, GetTopWindow, GetWindow,
     GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST,
-    IsWindowVisible, LWA_ALPHA, SMTO_ABORTIFHUNG, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, WDA_EXCLUDEFROMCAPTURE, WHEEL_DELTA, WM_MOUSEWHEEL, WS_EX_LAYERED,
+    IsWindowVisible, LWA_ALPHA, SMTO_ABORTIFHUNG, SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW, SetCursorPos,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WHEEL_DELTA, WM_MOUSEWHEEL, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
-use windows::core::BOOL;
+use windows::core::{BOOL, PCWSTR};
 
 pub fn supports_native_window_drag() -> bool {
     true
@@ -54,6 +64,99 @@ pub fn release_unused_memory() {
 pub fn set_process_name(_name: &str) {}
 
 pub fn set_app_icon_png(_png_bytes: &[u8]) {}
+
+/// Large icon loaded once from the executable (0 = unavailable, e.g. resource missing).
+static EXE_BIG_ICON: OnceLock<isize> = OnceLock::new();
+
+fn exe_big_icon() -> Option<HICON> {
+    let raw = *EXE_BIG_ICON.get_or_init(|| unsafe {
+        let Ok(module) = GetModuleHandleW(None) else {
+            return 0;
+        };
+        // Resource 1 is the `.ico` that `seepui.rc` embeds in SeePUI.exe. `LR_SHARED` lets the
+        // system own the handle, so it is never destroyed while windows use it.
+        LoadImageW(
+            Some(HINSTANCE(module.0)),
+            PCWSTR(1 as *const u16),
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXICON),
+            GetSystemMetrics(SM_CYICON),
+            LR_DEFAULTCOLOR | LR_SHARED,
+        )
+        .map(|handle| handle.0 as isize)
+        .unwrap_or(0)
+    });
+    (raw != 0).then_some(HICON(raw as *mut core::ffi::c_void))
+}
+
+/// Sets the exe icon as `hwnd`'s large icon if it is a top-level window of this thread that has
+/// none yet. Only this thread's windows: a `SendMessage` to another thread could block the UI.
+fn apply_exe_big_icon(hwnd: HWND, icon: HICON) {
+    unsafe {
+        if hwnd.is_invalid()
+            || GetWindowThreadProcessId(hwnd, None) != GetCurrentThreadId()
+            || GetAncestor(hwnd, GA_ROOT) != hwnd
+        {
+            return;
+        }
+        let big = WPARAM(ICON_BIG as usize);
+        if SendMessageW(hwnd, WM_GETICON, Some(big), Some(LPARAM(0))).0 != 0 {
+            return;
+        }
+        SendMessageW(hwnd, WM_SETICON, Some(big), Some(LPARAM(icon.0 as isize)));
+    }
+}
+
+unsafe extern "system" fn on_window_shown(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _event_thread: u32,
+    _event_time: u32,
+) {
+    if id_object == OBJID_WINDOW.0
+        && id_child == CHILDID_SELF as i32
+        && let Some(icon) = exe_big_icon()
+    {
+        apply_exe_big_icon(hwnd, icon);
+    }
+}
+
+unsafe extern "system" fn apply_exe_big_icon_enum(hwnd: HWND, _lparam: LPARAM) -> BOOL {
+    if unsafe { IsWindowVisible(hwnd) }.as_bool()
+        && let Some(icon) = exe_big_icon()
+    {
+        apply_exe_big_icon(hwnd, icon);
+    }
+    BOOL(1)
+}
+
+pub fn install_app_window_big_icons() {
+    static INSTALLED: OnceLock<()> = OnceLock::new();
+    INSTALLED.get_or_init(|| {
+        if exe_big_icon().is_none() {
+            return;
+        }
+        unsafe {
+            // Out-of-context hook limited to this process: Windows queues each event to this
+            // thread and runs the callback while the thread pumps messages, so the windows CPUI
+            // opens later get the icon as soon as they appear.
+            let _ = SetWinEventHook(
+                EVENT_OBJECT_SHOW,
+                EVENT_OBJECT_SHOW,
+                None,
+                Some(on_window_shown),
+                GetCurrentProcessId(),
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            );
+            // Windows that were already visible before the hook existed.
+            let _ = EnumWindows(Some(apply_exe_big_icon_enum), LPARAM(0));
+        }
+    });
+}
 
 pub fn set_dock_visible(_visible: bool) {}
 
@@ -128,14 +231,62 @@ fn dpi_scale_for_physical_point(px: i32, py: i32) -> f64 {
     }
 }
 
-fn add_ex_style(hwnd: HWND, bits: u32) {
+fn add_ex_style(hwnd: HWND, bits: u32) -> bool {
     unsafe {
         let cur = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         let next = cur | (bits as isize);
         if next != cur {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+            return true;
         }
     }
+    false
+}
+
+/// Disables Windows 10/11 DWM open/close/hide/show transition animations on `hwnd`.
+///
+/// Without `DWMWA_TRANSITIONS_FORCEDISABLED`, hiding or closing a fullscreen capture overlay on
+/// Windows 11 plays DWM's default window dismiss animation (zoom-out + fade), making the entire
+/// monitor visibly flash when exiting capture.
+fn disable_dwm_transitions(hwnd: HWND) {
+    let disable = BOOL(1);
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            (&raw const disable).cast(),
+            size_of::<BOOL>() as u32,
+        )
+    };
+}
+
+/// Immediately cloaks or uncloaks `hwnd` from DWM composition without triggering any transition
+/// animation. Cloaking right before `SW_HIDE` guarantees a single-frame zero-flash dismissal on
+/// Windows 11, and uncloaking before re-showing restores visibility cleanly.
+fn set_dwm_cloaked(hwnd: HWND, cloaked: bool) {
+    let val = BOOL(i32::from(cloaked));
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAK,
+            (&raw const val).cast(),
+            size_of::<BOOL>() as u32,
+        )
+    };
+}
+
+/// Disables Windows 11 rounded corners and outer DWM border on fullscreen capture overlays so the
+/// frozen screenshot aligns edge-to-edge with the physical monitor without corner/edge artifacts.
+fn disable_dwm_rounded_corners(hwnd: HWND) {
+    let pref: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_DONOTROUND;
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const pref).cast(),
+            size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+        )
+    };
 }
 
 fn exclude_from_capture(hwnd: HWND) {
@@ -150,7 +301,31 @@ pub fn hide_window_by_title(title: &str) -> bool {
     let Some(hwnd) = find_hwnd_by_title(title) else {
         return false;
     };
+    disable_dwm_transitions(hwnd);
+    set_dwm_cloaked(hwnd, true);
     let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+    true
+}
+
+pub fn show_window_no_activate_by_title(title: &str) -> bool {
+    let Some(hwnd) = find_hwnd_by_title(title) else {
+        return false;
+    };
+    disable_dwm_transitions(hwnd);
+    set_dwm_cloaked(hwnd, false);
+    // `SWP_SHOWWINDOW | SWP_NOACTIVATE` shows it without stealing activation, and keeps the
+    // extended styles (`WS_EX_NOACTIVATE`, `WS_EX_TOOLWINDOW`) the promote helpers added.
+    let _ = unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+    };
     true
 }
 
@@ -171,12 +346,18 @@ pub fn promote_capture_overlay_window(
     let pw = (logical_w * scale).round().max(1.0) as i32;
     let ph = (logical_h * scale).round().max(1.0) as i32;
 
-    add_ex_style(hwnd, WS_EX_TOOLWINDOW.0);
-    let flags = if make_key {
+    disable_dwm_transitions(hwnd);
+    disable_dwm_rounded_corners(hwnd);
+    set_dwm_cloaked(hwnd, false);
+    let style_changed = add_ex_style(hwnd, WS_EX_TOOLWINDOW.0);
+    let mut flags = if make_key {
         SWP_SHOWWINDOW
     } else {
         SWP_SHOWWINDOW | SWP_NOACTIVATE
     };
+    if style_changed {
+        flags |= SWP_FRAMECHANGED;
+    }
     let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), px, py, pw, ph, flags) };
     if make_key {
         let _ = unsafe { SetForegroundWindow(hwnd) };
@@ -188,19 +369,15 @@ pub fn promote_capture_toolbar_window(title: &str) -> bool {
     let Some(hwnd) = find_hwnd_by_title(title) else {
         return false;
     };
-    add_ex_style(hwnd, WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0);
+    disable_dwm_transitions(hwnd);
+    set_dwm_cloaked(hwnd, false);
+    let style_changed = add_ex_style(hwnd, WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0);
     exclude_from_capture(hwnd);
-    let _ = unsafe {
-        SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOMOVE,
-        )
-    };
+    let mut flags = SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOMOVE;
+    if style_changed {
+        flags |= SWP_FRAMECHANGED;
+    }
+    let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) };
     true
 }
 
@@ -264,22 +441,18 @@ pub fn promote_scroll_frame_window(
     let pw = (logical_w * scale).round().max(1.0) as i32;
     let ph = (logical_h * scale).round().max(1.0) as i32;
 
-    add_ex_style(
+    disable_dwm_transitions(hwnd);
+    set_dwm_cloaked(hwnd, false);
+    let style_changed = add_ex_style(
         hwnd,
         WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0,
     );
     exclude_from_capture(hwnd);
-    let _ = unsafe {
-        SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            px,
-            py,
-            pw,
-            ph,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        )
-    };
+    let mut flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+    if style_changed {
+        flags |= SWP_FRAMECHANGED;
+    }
+    let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), px, py, pw, ph, flags) };
     true
 }
 
@@ -299,19 +472,15 @@ pub fn promote_scroll_auxiliary_window(
     let pw = (logical_w * scale).round().max(1.0) as i32;
     let ph = (logical_h * scale).round().max(1.0) as i32;
 
-    add_ex_style(hwnd, WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0);
+    disable_dwm_transitions(hwnd);
+    set_dwm_cloaked(hwnd, false);
+    let style_changed = add_ex_style(hwnd, WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0);
     exclude_from_capture(hwnd);
-    let _ = unsafe {
-        SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            px,
-            py,
-            pw,
-            ph,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        )
-    };
+    let mut flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+    if style_changed {
+        flags |= SWP_FRAMECHANGED;
+    }
+    let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), px, py, pw, ph, flags) };
     true
 }
 
@@ -331,18 +500,14 @@ pub fn promote_pin_window(
     let pw = (logical_w * scale).round().max(1.0) as i32;
     let ph = (logical_h * scale).round().max(1.0) as i32;
 
-    add_ex_style(hwnd, WS_EX_TOOLWINDOW.0);
-    let _ = unsafe {
-        SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            px,
-            py,
-            pw,
-            ph,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        )
-    };
+    disable_dwm_transitions(hwnd);
+    set_dwm_cloaked(hwnd, false);
+    let style_changed = add_ex_style(hwnd, WS_EX_TOOLWINDOW.0);
+    let mut flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+    if style_changed {
+        flags |= SWP_FRAMECHANGED;
+    }
+    let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), px, py, pw, ph, flags) };
     true
 }
 
@@ -369,7 +534,15 @@ pub fn current_mouse_location_top_left() -> Option<(f64, f64)> {
 }
 
 pub fn primary_mouse_button_down() -> bool {
-    unsafe { (GetAsyncKeyState(i32::from(VK_LBUTTON.0)) as u16 & 0x8000) != 0 }
+    // `GetAsyncKeyState` reads physical buttons, so with swapped buttons (left-handed setting)
+    // the primary button is the physical right one.
+    let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+    let vk = if swapped { VK_RBUTTON } else { VK_LBUTTON };
+    unsafe { (GetAsyncKeyState(i32::from(vk.0)) as u16 & 0x8000) != 0 }
+}
+
+pub fn primary_mouse_button_state() -> Option<bool> {
+    Some(primary_mouse_button_down())
 }
 
 pub fn any_mouse_button_down() -> bool {

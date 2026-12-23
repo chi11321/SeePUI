@@ -76,8 +76,8 @@ seepui-ocr = { path = "crates/seepui-ocr" }
 seepui-platform = { path = "crates/seepui-platform" }
 
 # UI & vector icons
-cpui = { version = "0.3.0", features = ["i18n"] }
-cpui-render = "0.3.0"
+cpui = { version = "0.4.3", features = ["i18n"] }
+cpui-render = "0.4.3"
 resvg = { version = "0.51", default-features = false }
 
 # Core utilities

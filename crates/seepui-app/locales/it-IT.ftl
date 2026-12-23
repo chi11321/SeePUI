@@ -260,3 +260,10 @@ settings-code-image-reset = Reimposta impostazioni immagine di codice
 tool-eraser = Gomma
 ocr-silent-recognizing = Riconoscimento testo in corso…
 ocr-silent-no-text = Nessun testo rilevato
+
+
+# Comportamento dell'area di notifica
+settings-tray-section = Area di notifica
+settings-tray-left-click = Clic sinistro sull'icona
+settings-tray-right-click = Clic destro sull'icona
+settings-tray-action-menu = Apri menu

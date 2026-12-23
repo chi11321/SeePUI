@@ -75,6 +75,68 @@ impl ScreenshotFormat {
     }
 }
 
+/// Action executed when clicking the system tray / menu bar icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrayClickAction {
+    #[default]
+    OpenMenu,
+    Capture,
+    PinFromClipboard,
+    CodeImageFromClipboard,
+    OpenHistory,
+    OpenSettings,
+    OpenAbout,
+    Quit,
+}
+
+impl TrayClickAction {
+    pub const ALL: [Self; 8] = [
+        Self::OpenMenu,
+        Self::Capture,
+        Self::PinFromClipboard,
+        Self::CodeImageFromClipboard,
+        Self::OpenHistory,
+        Self::OpenSettings,
+        Self::OpenAbout,
+        Self::Quit,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenMenu => "open_menu",
+            Self::Capture => "capture",
+            Self::PinFromClipboard => "pin_from_clipboard",
+            Self::CodeImageFromClipboard => "code_image_from_clipboard",
+            Self::OpenHistory => "open_history",
+            Self::OpenSettings => "open_settings",
+            Self::OpenAbout => "open_about",
+            Self::Quit => "quit",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "capture" => Self::Capture,
+            "pin_from_clipboard" => Self::PinFromClipboard,
+            "code_image_from_clipboard" => Self::CodeImageFromClipboard,
+            "open_history" => Self::OpenHistory,
+            "open_settings" => Self::OpenSettings,
+            "open_about" => Self::OpenAbout,
+            "quit" => Self::Quit,
+            _ => Self::OpenMenu,
+        }
+    }
+}
+
+/// Customizable left- and right-click behaviors for the system tray / menu bar icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TrayConfig {
+    pub left_click: TrayClickAction,
+    pub right_click: TrayClickAction,
+}
+
 /// Top-level persistent configuration for SeePUI (persisted as human-readable TOML).
 ///
 /// Note: scalar fields are intentionally declared before nested table fields (`hotkeys`, `ocr`)
@@ -103,6 +165,7 @@ pub struct AppConfig {
     pub ocr: OcrConfig,
     pub toolbar: ToolbarConfig,
     pub code_image: CodeImageConfig,
+    pub tray: TrayConfig,
 }
 
 impl Default for AppConfig {
@@ -111,7 +174,7 @@ impl Default for AppConfig {
             language: "system".into(),
             stay_in_background: true,
             launch_at_login: false,
-            show_settings_on_launch: false,
+            show_settings_on_launch: true,
             image_format: ScreenshotFormat::Png,
             jpeg_quality: 92,
             capture_hdr: true,
@@ -121,6 +184,7 @@ impl Default for AppConfig {
             ocr: OcrConfig::default(),
             toolbar: ToolbarConfig::default(),
             code_image: CodeImageConfig::default(),
+            tray: TrayConfig::default(),
         }
     }
 }
@@ -727,8 +791,8 @@ mod tests {
     }
 
     #[test]
-    fn show_settings_on_launch_defaults_off_and_old_files_still_load() {
-        assert!(!AppConfig::default().show_settings_on_launch);
+    fn show_settings_on_launch_defaults_on_and_old_files_still_load() {
+        assert!(AppConfig::default().show_settings_on_launch);
 
         // A config written before the field existed keeps its values and gets the default.
         let old: AppConfig = toml::from_str(
@@ -737,7 +801,30 @@ mod tests {
         .unwrap();
         assert_eq!(old.language, "zh-CN");
         assert!(old.launch_at_login);
-        assert!(!old.show_settings_on_launch);
+        assert!(old.show_settings_on_launch);
+    }
+
+    #[test]
+    fn tray_config_round_trips_and_old_configs_default_to_open_menu() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.tray.left_click, TrayClickAction::OpenMenu);
+        assert_eq!(cfg.tray.right_click, TrayClickAction::OpenMenu);
+
+        // Old config files without `[tray]` get the defaults.
+        let old: AppConfig = toml::from_str("language = \"en-US\"\n").unwrap();
+        assert_eq!(old.tray, TrayConfig::default());
+
+        for action in TrayClickAction::ALL {
+            assert_eq!(TrayClickAction::parse(action.as_str()), action);
+        }
+        assert_eq!(TrayClickAction::parse("unknown"), TrayClickAction::OpenMenu);
+
+        let mut cfg = AppConfig::default();
+        cfg.tray.left_click = TrayClickAction::Capture;
+        cfg.tray.right_click = TrayClickAction::OpenSettings;
+        let encoded = toml::to_string_pretty(&cfg).unwrap();
+        let decoded: AppConfig = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded, cfg);
     }
 
     #[test]

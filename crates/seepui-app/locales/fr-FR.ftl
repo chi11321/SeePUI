@@ -260,3 +260,10 @@ settings-code-image-reset = Réinitialiser les paramètres d'image de code
 tool-eraser = Gomme
 ocr-silent-recognizing = Reconnaissance du texte…
 ocr-silent-no-text = Aucun texte détecté
+
+
+# Comportement de la barre d'état
+settings-tray-section = Comportement de la barre d'état
+settings-tray-left-click = Clic gauche sur l'icône
+settings-tray-right-click = Clic droit sur l'icône
+settings-tray-action-menu = Ouvrir le menu

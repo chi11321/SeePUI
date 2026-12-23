@@ -260,3 +260,10 @@ settings-code-image-reset = 코드 이미지 설정 초기화
 tool-eraser = 지우개
 ocr-silent-recognizing = 텍스트 인식 중…
 ocr-silent-no-text = 인식된 텍스트가 없습니다
+
+
+# 트레이 동작
+settings-tray-section = 트레이 동작
+settings-tray-left-click = 트레이 왼쪽 클릭
+settings-tray-right-click = 트레이 오른쪽 클릭
+settings-tray-action-menu = 메뉴 열기

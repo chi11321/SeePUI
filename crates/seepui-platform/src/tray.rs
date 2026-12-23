@@ -14,6 +14,7 @@ use std::sync::Arc;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use std::sync::{Mutex, OnceLock};
 
+use seepui_core::{TrayClickAction, TrayConfig};
 #[cfg(target_os = "macos")]
 use tray_icon::menu::Submenu;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -21,7 +22,9 @@ use tray_icon::menu::accelerator::{Accelerator, Code, Modifiers};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use tray_icon::{
+    Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+};
 
 const STATUS_ICON_SIZE: u32 = 32;
 
@@ -99,10 +102,24 @@ const ID_APP_CODE_IMAGE: &str = "seepui.app.code_image";
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 const ID_APP_QUIT: &str = "seepui.app.quit";
 
+fn command_for_click_action(action: TrayClickAction) -> Option<TrayCommand> {
+    match action {
+        TrayClickAction::OpenMenu => None,
+        TrayClickAction::Capture => Some(TrayCommand::Capture),
+        TrayClickAction::PinFromClipboard => Some(TrayCommand::PinFromClipboard),
+        TrayClickAction::CodeImageFromClipboard => Some(TrayCommand::CodeImageFromClipboard),
+        TrayClickAction::OpenHistory => Some(TrayCommand::OpenHistory),
+        TrayClickAction::OpenSettings => Some(TrayCommand::OpenSettings),
+        TrayClickAction::OpenAbout => Some(TrayCommand::OpenAbout),
+        TrayClickAction::Quit => Some(TrayCommand::Quit),
+    }
+}
+
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 struct MenuDispatchState {
     tx: Sender<TrayCommand>,
     on_command: Arc<dyn Fn() + Send + Sync>,
+    click_config: TrayConfig,
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -163,6 +180,7 @@ impl DesktopTrayService {
     /// Must be called on the UI main thread (e.g. during `cpui::App::update`).
     pub fn start<F>(
         labels: &TrayLabels,
+        click_config: TrayConfig,
         on_command: F,
     ) -> Result<(Self, Receiver<TrayCommand>), String>
     where
@@ -175,6 +193,7 @@ impl DesktopTrayService {
             *guard = Some(MenuDispatchState {
                 tx,
                 on_command: Arc::clone(&on_command),
+                click_config,
             });
         }
         // Watch before reading the theme below, so a switch in between is not missed.
@@ -190,6 +209,30 @@ impl DesktopTrayService {
                 {
                     let _ = state.tx.send(cmd);
                     (state.on_command)();
+                }
+            }));
+            TrayIconEvent::set_event_handler(Some(|event: TrayIconEvent| {
+                let TrayIconEvent::Click {
+                    button,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } = event
+                else {
+                    return;
+                };
+                if let Some(slot) = MENU_DISPATCH.get()
+                    && let Ok(guard) = slot.lock()
+                    && let Some(state) = guard.as_ref()
+                {
+                    let action = match button {
+                        MouseButton::Left => state.click_config.left_click,
+                        MouseButton::Right => state.click_config.right_click,
+                        _ => return,
+                    };
+                    if let Some(cmd) = command_for_click_action(action) {
+                        let _ = state.tx.send(cmd);
+                        (state.on_command)();
+                    }
                 }
             }));
         });
@@ -233,6 +276,8 @@ impl DesktopTrayService {
         #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
         let mut builder = TrayIconBuilder::new()
             .with_menu(Box::new(tray_menu))
+            .with_menu_on_left_click(click_config.left_click == TrayClickAction::OpenMenu)
+            .with_menu_on_right_click(click_config.right_click == TrayClickAction::OpenMenu)
             .with_tooltip(&labels.tooltip)
             .with_icon(icon);
         #[cfg(target_os = "macos")]
@@ -350,7 +395,7 @@ impl DesktopTrayService {
     }
 
     /// Updates menu item texts live when the user switches the UI language in Settings.
-    pub fn update_labels(&self, labels: &TrayLabels) {
+    pub fn update_labels(&mut self, labels: &TrayLabels) {
         self.tray_capture.set_text(&labels.capture);
         self.tray_pin.set_text(&labels.pin_clipboard);
         self.tray_code_image.set_text(&labels.code_image);
@@ -369,6 +414,20 @@ impl DesktopTrayService {
             self.app_code_image.set_text(&labels.code_image);
             self.app_quit.set_text(&labels.quit);
         }
+    }
+
+    /// Updates left- and right-click tray behaviors live when changed in Settings.
+    pub fn update_click_config(&mut self, click_config: TrayConfig) {
+        if let Some(slot) = MENU_DISPATCH.get()
+            && let Ok(mut guard) = slot.lock()
+            && let Some(state) = guard.as_mut()
+        {
+            state.click_config = click_config;
+        }
+        self.tray_icon
+            .set_show_menu_on_left_click(click_config.left_click == TrayClickAction::OpenMenu);
+        self.tray_icon
+            .set_show_menu_on_right_click(click_config.right_click == TrayClickAction::OpenMenu);
     }
 
     /// Redraws the tray glyph after the Windows taskbar switched between light and dark. Cheap
@@ -392,6 +451,7 @@ impl DesktopTrayService {
 struct LinuxKsniTray {
     labels: TrayLabels,
     icon_argb: Vec<u8>,
+    left_click: TrayClickAction,
     tx: Sender<TrayCommand>,
     on_command: Arc<dyn Fn() + Send + Sync>,
 }
@@ -403,30 +463,39 @@ impl LinuxKsniTray {
         (self.on_command)();
     }
 
-    fn standard_item(label: &str, cmd: TrayCommand) -> ksni::MenuItem<Self> {
+    fn standard_item<T: ksni::Tray>(
+        label: &str,
+        cmd: TrayCommand,
+        emit_fn: fn(&mut T, TrayCommand),
+    ) -> ksni::MenuItem<T> {
         ksni::menu::StandardItem {
             label: escape_dbus_menu_label(label),
-            activate: Box::new(move |tray: &mut Self| tray.emit(cmd)),
+            activate: Box::new(move |tray: &mut T| emit_fn(tray, cmd)),
             ..Default::default()
         }
         .into()
     }
-}
 
-#[cfg(all(unix, not(target_os = "macos")))]
-impl ksni::Tray for LinuxKsniTray {
-    const MENU_ON_ACTIVATE: bool = true;
-
-    fn id(&self) -> String {
-        "dev.seepui.app".into()
-    }
-
-    fn category(&self) -> ksni::Category {
-        ksni::Category::ApplicationStatus
-    }
-
-    fn title(&self) -> String {
-        self.labels.app_name.clone()
+    fn build_menu<T: ksni::Tray>(&self, emit_fn: fn(&mut T, TrayCommand)) -> Vec<ksni::MenuItem<T>> {
+        vec![
+            Self::standard_item(&self.labels.capture, TrayCommand::Capture, emit_fn),
+            Self::standard_item(
+                &self.labels.pin_clipboard,
+                TrayCommand::PinFromClipboard,
+                emit_fn,
+            ),
+            Self::standard_item(
+                &self.labels.code_image,
+                TrayCommand::CodeImageFromClipboard,
+                emit_fn,
+            ),
+            Self::standard_item(&self.labels.history, TrayCommand::OpenHistory, emit_fn),
+            ksni::MenuItem::Separator,
+            Self::standard_item(&self.labels.settings, TrayCommand::OpenSettings, emit_fn),
+            Self::standard_item(&self.labels.about, TrayCommand::OpenAbout, emit_fn),
+            ksni::MenuItem::Separator,
+            Self::standard_item(&self.labels.quit, TrayCommand::Quit, emit_fn),
+        ]
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
@@ -443,29 +512,151 @@ impl ksni::Tray for LinuxKsniTray {
             ..Default::default()
         }
     }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+struct LinuxKsniMenuTray(LinuxKsniTray);
+
+#[cfg(all(unix, not(target_os = "macos")))]
+impl ksni::Tray for LinuxKsniMenuTray {
+    const MENU_ON_ACTIVATE: bool = true;
+
+    fn id(&self) -> String {
+        "dev.seepui.app".into()
+    }
+
+    fn category(&self) -> ksni::Category {
+        ksni::Category::ApplicationStatus
+    }
+
+    fn title(&self) -> String {
+        self.0.labels.app_name.clone()
+    }
+
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        self.0.icon_pixmap()
+    }
+
+    fn tool_tip(&self) -> ksni::ToolTip {
+        self.0.tool_tip()
+    }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        vec![
-            Self::standard_item(&self.labels.capture, TrayCommand::Capture),
-            Self::standard_item(&self.labels.pin_clipboard, TrayCommand::PinFromClipboard),
-            Self::standard_item(
-                &self.labels.code_image,
-                TrayCommand::CodeImageFromClipboard,
-            ),
-            Self::standard_item(&self.labels.history, TrayCommand::OpenHistory),
-            ksni::MenuItem::Separator,
-            Self::standard_item(&self.labels.settings, TrayCommand::OpenSettings),
-            Self::standard_item(&self.labels.about, TrayCommand::OpenAbout),
-            ksni::MenuItem::Separator,
-            Self::standard_item(&self.labels.quit, TrayCommand::Quit),
-        ]
+        self.0.build_menu(|tray, cmd| tray.0.emit(cmd))
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+struct LinuxKsniActivateTray(LinuxKsniTray);
+
+#[cfg(all(unix, not(target_os = "macos")))]
+impl ksni::Tray for LinuxKsniActivateTray {
+    const MENU_ON_ACTIVATE: bool = false;
+
+    fn id(&self) -> String {
+        "dev.seepui.app".into()
+    }
+
+    fn category(&self) -> ksni::Category {
+        ksni::Category::ApplicationStatus
+    }
+
+    fn title(&self) -> String {
+        self.0.labels.app_name.clone()
+    }
+
+    fn activate(&mut self, _x: i32, _y: i32) {
+        if let Some(cmd) = command_for_click_action(self.0.left_click) {
+            self.0.emit(cmd);
+        }
+    }
+
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        self.0.icon_pixmap()
+    }
+
+    fn tool_tip(&self) -> ksni::ToolTip {
+        self.0.tool_tip()
+    }
+
+    fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+        self.0.build_menu(|tray, cmd| tray.0.emit(cmd))
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+enum LinuxTrayHandle {
+    MenuOnActivate(ksni::blocking::Handle<LinuxKsniMenuTray>),
+    CustomActivate(ksni::blocking::Handle<LinuxKsniActivateTray>),
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+impl LinuxTrayHandle {
+    fn spawn(
+        labels: &TrayLabels,
+        icon_argb: &[u8],
+        left_click: TrayClickAction,
+        tx: &Sender<TrayCommand>,
+        on_command: &Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Self, String> {
+        use ksni::blocking::TrayMethods;
+
+        let make_inner = || LinuxKsniTray {
+            labels: labels.clone(),
+            icon_argb: icon_argb.to_vec(),
+            left_click,
+            tx: tx.clone(),
+            on_command: Arc::clone(on_command),
+        };
+
+        // Prefer a spec-compliant well-known D-Bus name, falling back to anonymous registration
+        // in sandboxed environments (e.g. Flatpak) where owning a bus name is restricted.
+        if left_click == TrayClickAction::OpenMenu {
+            let handle = match LinuxKsniMenuTray(make_inner()).spawn() {
+                Ok(h) => h,
+                Err(first_err) => LinuxKsniMenuTray(make_inner())
+                    .disable_dbus_name(true)
+                    .spawn()
+                    .map_err(|_| {
+                        format!("failed to create Linux StatusNotifierItem tray: {first_err}")
+                    })?,
+            };
+            Ok(Self::MenuOnActivate(handle))
+        } else {
+            let handle = match LinuxKsniActivateTray(make_inner()).spawn() {
+                Ok(h) => h,
+                Err(first_err) => LinuxKsniActivateTray(make_inner())
+                    .disable_dbus_name(true)
+                    .spawn()
+                    .map_err(|_| {
+                        format!("failed to create Linux StatusNotifierItem tray: {first_err}")
+                    })?,
+            };
+            Ok(Self::CustomActivate(handle))
+        }
+    }
+
+    fn shutdown(&self) {
+        match self {
+            Self::MenuOnActivate(h) => {
+                let _ = h.shutdown();
+            }
+            Self::CustomActivate(h) => {
+                let _ = h.shutdown();
+            }
+        }
     }
 }
 
 /// Holds the live OS tray icon alive for the lifetime of the app.
 #[cfg(all(unix, not(target_os = "macos")))]
 pub struct DesktopTrayService {
-    handle: ksni::blocking::Handle<LinuxKsniTray>,
+    handle: LinuxTrayHandle,
+    labels: TrayLabels,
+    icon_argb: Vec<u8>,
+    tx: Sender<TrayCommand>,
+    on_command: Arc<dyn Fn() + Send + Sync>,
+    click_config: TrayConfig,
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -474,43 +665,88 @@ impl DesktopTrayService {
     /// `libayatana-appindicator3`, or `libxdo`.
     pub fn start<F>(
         labels: &TrayLabels,
+        click_config: TrayConfig,
         on_command: F,
     ) -> Result<(Self, Receiver<TrayCommand>), String>
     where
         F: Fn() + Send + Sync + 'static,
     {
-        use ksni::blocking::TrayMethods;
-
         let (tx, rx) = channel();
         let on_command: Arc<dyn Fn() + Send + Sync> = Arc::new(on_command);
         let icon_argb = rgba_to_argb_network_order(render_status_glyph_rgba(status_glyph_rgb()));
 
-        let make_tray = || LinuxKsniTray {
-            labels: labels.clone(),
-            icon_argb: icon_argb.clone(),
-            tx: tx.clone(),
-            on_command: Arc::clone(&on_command),
-        };
+        let handle = LinuxTrayHandle::spawn(
+            labels,
+            &icon_argb,
+            click_config.left_click,
+            &tx,
+            &on_command,
+        )?;
 
-        // Prefer a spec-compliant well-known D-Bus name, falling back to anonymous registration
-        // in sandboxed environments (e.g. Flatpak) where owning a bus name is restricted.
-        let handle = match make_tray().spawn() {
-            Ok(h) => h,
-            Err(first_err) => make_tray()
-                .disable_dbus_name(true)
-                .spawn()
-                .map_err(|_| format!("failed to create Linux StatusNotifierItem tray: {first_err}"))?,
-        };
-
-        Ok((Self { handle }, rx))
+        Ok((
+            Self {
+                handle,
+                labels: labels.clone(),
+                icon_argb,
+                tx,
+                on_command,
+                click_config,
+            },
+            rx,
+        ))
     }
 
     /// Updates menu item texts live when the user switches the UI language in Settings.
-    pub fn update_labels(&self, labels: &TrayLabels) {
+    pub fn update_labels(&mut self, labels: &TrayLabels) {
+        self.labels = labels.clone();
         let updated = labels.clone();
-        let _ = self.handle.update(move |tray| {
-            tray.labels = updated;
-        });
+        match &self.handle {
+            LinuxTrayHandle::MenuOnActivate(h) => {
+                let _ = h.update(move |tray| {
+                    tray.0.labels = updated;
+                });
+            }
+            LinuxTrayHandle::CustomActivate(h) => {
+                let _ = h.update(move |tray| {
+                    tray.0.labels = updated;
+                });
+            }
+        }
+    }
+
+    /// Updates tray click behavior live when changed in Settings.
+    ///
+    /// On Linux StatusNotifierItem, right-click is owned by the desktop panel (always opens the
+    /// DBusMenu), while left-click (`Activate`) switches between opening the menu and dispatching
+    /// the configured action.
+    pub fn update_click_config(&mut self, click_config: TrayConfig) {
+        if click_config == self.click_config {
+            return;
+        }
+        let prev_menu = self.click_config.left_click == TrayClickAction::OpenMenu;
+        let next_menu = click_config.left_click == TrayClickAction::OpenMenu;
+        self.click_config = click_config;
+
+        if prev_menu == next_menu {
+            if let LinuxTrayHandle::CustomActivate(h) = &self.handle {
+                let left_click = click_config.left_click;
+                let _ = h.update(move |tray| {
+                    tray.0.left_click = left_click;
+                });
+            }
+            return;
+        }
+
+        self.handle.shutdown();
+        if let Ok(new_handle) = LinuxTrayHandle::spawn(
+            &self.labels,
+            &self.icon_argb,
+            click_config.left_click,
+            &self.tx,
+            &self.on_command,
+        ) {
+            self.handle = new_handle;
+        }
     }
 
     /// No-op on Linux (Windows taskbar theme sync only).
@@ -520,7 +756,7 @@ impl DesktopTrayService {
 #[cfg(all(unix, not(target_os = "macos")))]
 impl Drop for DesktopTrayService {
     fn drop(&mut self) {
-        let _ = self.handle.shutdown();
+        self.handle.shutdown();
     }
 }
 
@@ -730,6 +966,39 @@ mod tests {
         assert_eq!(
             rgba_to_argb_network_order(vec![10, 20, 30, 255, 1, 2, 3, 128]),
             vec![255, 10, 20, 30, 128, 1, 2, 3]
+        );
+    }
+
+    #[test]
+    fn click_actions_map_to_expected_tray_commands() {
+        assert_eq!(command_for_click_action(TrayClickAction::OpenMenu), None);
+        assert_eq!(
+            command_for_click_action(TrayClickAction::Capture),
+            Some(TrayCommand::Capture)
+        );
+        assert_eq!(
+            command_for_click_action(TrayClickAction::PinFromClipboard),
+            Some(TrayCommand::PinFromClipboard)
+        );
+        assert_eq!(
+            command_for_click_action(TrayClickAction::CodeImageFromClipboard),
+            Some(TrayCommand::CodeImageFromClipboard)
+        );
+        assert_eq!(
+            command_for_click_action(TrayClickAction::OpenHistory),
+            Some(TrayCommand::OpenHistory)
+        );
+        assert_eq!(
+            command_for_click_action(TrayClickAction::OpenSettings),
+            Some(TrayCommand::OpenSettings)
+        );
+        assert_eq!(
+            command_for_click_action(TrayClickAction::OpenAbout),
+            Some(TrayCommand::OpenAbout)
+        );
+        assert_eq!(
+            command_for_click_action(TrayClickAction::Quit),
+            Some(TrayCommand::Quit)
         );
     }
 }

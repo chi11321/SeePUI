@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use cpui::{Bitmap, Color, FileDialog, FileDialogOutcome, Rect, Style, Ui, t};
-use seepui_core::{AppConfig, ScreenshotFormat};
+use seepui_core::{AppConfig, ScreenshotFormat, TrayClickAction};
 use seepui_ocr::{OcrBackendPreference, OcrDownloadTarget};
 
 use crate::app::{SeePuiApp, format_epoch_ms};
@@ -542,6 +542,59 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                                 t!("settings-show-on-launch-desc"),
                                                 muted,
                                             );
+                                        });
+
+                                        render_section_header(ui, t!("settings-tray-section"));
+
+                                        ui.container(
+                                            Style::column().w_fill().p(14).rounded(12).gap(12),
+                                        )
+                                        .bg_surface()
+                                        .bordered()
+                                        .children(|ui| {
+                                            let tray_action_options: Vec<(String, String)> =
+                                                TrayClickAction::ALL
+                                                    .iter()
+                                                    .map(|&action| {
+                                                        (
+                                                            action.as_str().to_owned(),
+                                                            tray_click_action_label(action),
+                                                        )
+                                                    })
+                                                    .collect();
+
+                                            let mut left_str =
+                                                app.state.config.tray.left_click.as_str().to_owned();
+                                            ui.container(
+                                                Style::row().w_fill().items_center().gap(12),
+                                            )
+                                            .children(|ui| {
+                                                ui.text(t!("settings-tray-left-click"));
+                                                ui.spacer();
+                                                ui.select(&mut left_str, &tray_action_options);
+                                            });
+                                            app.state.config.tray.left_click =
+                                                TrayClickAction::parse(&left_str);
+
+                                            ui.separator();
+
+                                            let mut right_str = app
+                                                .state
+                                                .config
+                                                .tray
+                                                .right_click
+                                                .as_str()
+                                                .to_owned();
+                                            ui.container(
+                                                Style::row().w_fill().items_center().gap(12),
+                                            )
+                                            .children(|ui| {
+                                                ui.text(t!("settings-tray-right-click"));
+                                                ui.spacer();
+                                                ui.select(&mut right_str, &tray_action_options);
+                                            });
+                                            app.state.config.tray.right_click =
+                                                TrayClickAction::parse(&right_str);
                                         });
 
                                         render_section_header(ui, t!("settings-update-section"));
@@ -1407,6 +1460,7 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
         let _ = seepui_platform::set_autostart_enabled(app.state.config.launch_at_login);
         apply_language(ui, &app.state.config.language);
         app.refresh_tray_labels();
+        app.refresh_tray_click_config();
         persist_config(app);
         app.state.status_message = t!("status-settings-reset").to_string();
         app.wake_now();
@@ -1429,12 +1483,28 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
         {
             app.ocr_router().clear_cached_models();
         }
+        if app.state.config.tray != prev_config.tray {
+            app.refresh_tray_click_config();
+        }
         if app.state.config != prev_config {
             persist_config(app);
             app.wake_now();
         } else if app.state.settings_form.recording_hotkey != prev_recording {
             app.wake_now();
         }
+    }
+}
+
+fn tray_click_action_label(action: TrayClickAction) -> String {
+    match action {
+        TrayClickAction::OpenMenu => t!("settings-tray-action-menu").to_string(),
+        TrayClickAction::Capture => t!("menu-capture").to_string(),
+        TrayClickAction::PinFromClipboard => t!("menu-pin-clipboard").to_string(),
+        TrayClickAction::CodeImageFromClipboard => t!("menu-code-image").to_string(),
+        TrayClickAction::OpenHistory => t!("menu-history").to_string(),
+        TrayClickAction::OpenSettings => t!("menu-settings").to_string(),
+        TrayClickAction::OpenAbout => t!("menu-about").to_string(),
+        TrayClickAction::Quit => t!("menu-quit").to_string(),
     }
 }
 

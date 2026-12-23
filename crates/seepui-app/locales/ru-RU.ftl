@@ -260,3 +260,10 @@ settings-code-image-reset = Сбросить настройки изображе
 tool-eraser = Ластик
 ocr-silent-recognizing = Распознавание текста…
 ocr-silent-no-text = Текст не обнаружен
+
+
+# Поведение значка в трее
+settings-tray-section = Поведение в трее
+settings-tray-left-click = Левый клик по значку
+settings-tray-right-click = Правый клик по значку
+settings-tray-action-menu = Открыть меню

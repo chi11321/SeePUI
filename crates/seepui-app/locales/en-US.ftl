@@ -260,3 +260,10 @@ settings-code-image-reset = Reset Code Image settings
 tool-eraser = Eraser
 ocr-silent-recognizing = Recognizing text…
 ocr-silent-no-text = No text detected
+
+
+# Tray behavior
+settings-tray-section = Tray Behavior
+settings-tray-left-click = Left-click tray
+settings-tray-right-click = Right-click tray
+settings-tray-action-menu = Open Menu

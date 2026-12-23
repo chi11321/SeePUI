@@ -260,3 +260,10 @@ settings-code-image-reset = Redefinir configurações de imagem de código
 tool-eraser = Borracha
 ocr-silent-recognizing = Reconhecendo texto…
 ocr-silent-no-text = Nenhum texto detectado
+
+
+# Comportamento da bandeja
+settings-tray-section = Comportamento da bandeja
+settings-tray-left-click = Clique esquerdo na bandeja
+settings-tray-right-click = Clique direito na bandeja
+settings-tray-action-menu = Abrir menu

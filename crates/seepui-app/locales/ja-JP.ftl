@@ -260,3 +260,10 @@ settings-code-image-reset = コード画像設定をリセット
 tool-eraser = 消しゴム
 ocr-silent-recognizing = テキストを認識中…
 ocr-silent-no-text = テキストが検出されませんでした
+
+
+# トレイ動作
+settings-tray-section = トレイ動作
+settings-tray-left-click = トレイを左クリック
+settings-tray-right-click = トレイを右クリック
+settings-tray-action-menu = メニューを開く

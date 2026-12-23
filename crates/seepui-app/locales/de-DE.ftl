@@ -260,3 +260,10 @@ settings-code-image-reset = Code-Bild-Einstellungen zurücksetzen
 tool-eraser = Radierer
 ocr-silent-recognizing = Text wird erkannt…
 ocr-silent-no-text = Kein Text erkannt
+
+
+# Tray-Verhalten
+settings-tray-section = Tray-Verhalten
+settings-tray-left-click = Linksklick auf Tray
+settings-tray-right-click = Rechtsklick auf Tray
+settings-tray-action-menu = Menü öffnen

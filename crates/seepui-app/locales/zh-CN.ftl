@@ -260,3 +260,10 @@ settings-code-image-reset = 重置代码图片设置
 tool-eraser = 橡皮擦
 ocr-silent-recognizing = 正在识别文字…
 ocr-silent-no-text = 未识别到文字
+
+
+# 托盘行为
+settings-tray-section = 托盘行为
+settings-tray-left-click = 左键点击托盘
+settings-tray-right-click = 右键点击托盘
+settings-tray-action-menu = 打开菜单

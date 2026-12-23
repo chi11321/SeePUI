@@ -260,3 +260,10 @@ settings-code-image-reset = 重設程式碼圖片設定
 tool-eraser = 橡皮擦
 ocr-silent-recognizing = 正在辨識文字…
 ocr-silent-no-text = 未辨識到文字
+
+
+# 系統列行為
+settings-tray-section = 系統列行為
+settings-tray-left-click = 左鍵點擊系統列
+settings-tray-right-click = 右鍵點擊系統列
+settings-tray-action-menu = 開啟選單

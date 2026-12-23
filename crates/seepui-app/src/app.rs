@@ -351,9 +351,16 @@ impl SeePuiApp {
     }
 
     /// Refreshes localized status bar / tray menu and macOS application menu bar labels.
-    pub fn refresh_tray_labels(&self) {
-        if let Some(tray) = self.tray_service.as_ref() {
+    pub fn refresh_tray_labels(&mut self) {
+        if let Some(tray) = self.tray_service.as_mut() {
             tray.update_labels(&Self::build_tray_labels());
+        }
+    }
+
+    /// Updates left- and right-click tray icon behaviors live when changed in Settings.
+    pub fn refresh_tray_click_config(&mut self) {
+        if let Some(tray) = self.tray_service.as_mut() {
+            tray.update_click_config(self.state.config.tray);
         }
     }
 
@@ -3482,7 +3489,7 @@ impl App for SeePuiApp {
             }
             let labels = Self::build_tray_labels();
             let waker = app.waker();
-            match DesktopTrayService::start(&labels, move || {
+            match DesktopTrayService::start(&labels, self.state.config.tray, move || {
                 waker.wake();
             }) {
                 Ok((service, rx)) => {

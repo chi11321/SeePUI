@@ -387,16 +387,12 @@ impl SeePuiApp {
     /// may be cancelled and the session restored), preserving HDR highlights on unannotated pixels.
     fn flatten_session_cropped(session: &CaptureSession) -> RgbaImage {
         let has_anns = !session.document.annotations().is_empty();
-        let mut flattened = session.document.flatten();
-        if has_anns {
-            crate::text_raster::composite_text_and_watermarks(
-                &mut flattened,
-                session.document.annotations(),
-            );
-            if let Some(mut hdr) = flattened.take_hdr() {
-                hdr.apply_sdr_diff(session.document.base_image().as_bytes(), flattened.as_bytes());
-                flattened.set_hdr(Some(hdr));
-            }
+        let mut flattened = session
+            .document
+            .flatten_with(crate::text_raster::composite_single_text_or_watermark);
+        if has_anns && let Some(mut hdr) = flattened.take_hdr() {
+            hdr.apply_sdr_diff(session.document.base_image().as_bytes(), flattened.as_bytes());
+            flattened.set_hdr(Some(hdr));
         }
         match session.selection_rect {
             Some(r) => flattened
@@ -416,13 +412,12 @@ impl SeePuiApp {
         } else {
             None
         };
-        let (mut flattened, annotations) = session.document.into_flattened();
-        if has_anns {
-            crate::text_raster::composite_text_and_watermarks(&mut flattened, &annotations);
-            if let (Some(orig), Some(mut hdr)) = (orig_sdr, flattened.take_hdr()) {
-                hdr.apply_sdr_diff(&orig, flattened.as_bytes());
-                flattened.set_hdr(Some(hdr));
-            }
+        let mut flattened = session
+            .document
+            .into_flattened_with(crate::text_raster::composite_single_text_or_watermark);
+        if has_anns && let (Some(orig), Some(mut hdr)) = (orig_sdr, flattened.take_hdr()) {
+            hdr.apply_sdr_diff(&orig, flattened.as_bytes());
+            flattened.set_hdr(Some(hdr));
         }
         match sel {
             Some(r) => flattened
@@ -2977,6 +2972,7 @@ impl SeePuiApp {
             session.ocr_loading = true;
             session.ocr_panel_visible = true;
             session.ocr_error = None;
+            session.silent_ocr_notice = None;
             session.ocr_selection.clear();
             session.selected_annotation = None;
             session.bump_revision();
@@ -3055,6 +3051,7 @@ impl SeePuiApp {
             session.ocr_error = None;
             session.ocr_selection.clear();
             session.ocr_copied_notice = None;
+            session.silent_ocr_notice = None;
             session.ocr_mode = true;
             session.ocr_loading = true;
             session.ocr_panel_visible = true;
@@ -3778,22 +3775,58 @@ impl App for SeePuiApp {
                                     t!("status-ocr-failed", error = error).to_string();
                             }
                         }
-                    } else if was_silent && rect_matches
-                        && let OcrWorkerMessage::Done { result, .. } = msg {
-                            session.ocr_result = Some(result);
-                            session.ocr_result_rect = pending_rect;
+                    } else if was_silent && rect_matches {
+                        match msg {
+                            OcrWorkerMessage::Done { result, .. } => {
+                                let is_empty = result.lines.is_empty();
+                                session.ocr_result = Some(result);
+                                session.ocr_result_rect = pending_rect;
+                                session.ocr_error = None;
+                                if session.silent_ocr_notice.is_some() {
+                                    if is_empty {
+                                        session.silent_ocr_notice = Some((
+                                            t!("ocr-silent-no-text").to_string(),
+                                            Instant::now(),
+                                        ));
+                                    } else {
+                                        session.silent_ocr_notice = None;
+                                    }
+                                }
+                            }
+                            OcrWorkerMessage::Failed { error } => {
+                                session.ocr_result = None;
+                                session.ocr_result_rect = pending_rect;
+                                session.ocr_error = Some(error);
+                                if session.silent_ocr_notice.is_some() {
+                                    session.silent_ocr_notice = Some((
+                                        t!("ocr-silent-no-text").to_string(),
+                                        Instant::now(),
+                                    ));
+                                }
+                            }
                         }
+                    }
                 }
             }
             Some(Err(TryRecvError::Disconnected)) => {
                 self.pending_ocr_rx = None;
                 if let Some(session) = self.state.active_capture.as_mut() {
-                    session.ocr_pending_rect = None;
-                    session.ocr_silent_pending = false;
+                    let pending_rect = session.ocr_pending_rect.take();
+                    let was_silent = std::mem::replace(&mut session.ocr_silent_pending, false);
                     if session.ocr_mode && session.ocr_loading {
                         session.ocr_loading = false;
                         session.ocr_error = Some("OCR worker exited unexpectedly".to_owned());
                         session.bump_revision();
+                    } else if was_silent && pending_rect == session.selection_rect {
+                        session.ocr_result = None;
+                        session.ocr_result_rect = pending_rect;
+                        session.ocr_error = Some("OCR worker exited unexpectedly".to_owned());
+                        if session.silent_ocr_notice.is_some() {
+                            session.silent_ocr_notice = Some((
+                                t!("ocr-silent-no-text").to_string(),
+                                Instant::now(),
+                            ));
+                        }
                     }
                 }
             }

@@ -384,6 +384,7 @@ pub enum HotkeyField {
     ToolMosaic,
     ToolText,
     ToolWatermark,
+    ToolEraser,
     ToolOcr,
     ToolScroll,
     ToolPin,
@@ -581,7 +582,7 @@ pub enum CanvasInteraction {
         start_img: Point,
         before: Annotation,
     },
-    /// Drawing a vector/mosaic annotation preview.
+    /// Drawing a vector/mosaic/eraser annotation preview.
     Drawing(DrawingDraft),
     /// Dragging text selection directly over recognized OCR boxes.
     OcrDrag { start_img: Point, dragged: bool },
@@ -992,6 +993,10 @@ pub struct CaptureSession {
     pub ocr_error: Option<String>,
     /// Brief feedback after copying recognized OCR text (`label`, timestamp).
     pub ocr_copied_notice: Option<(String, Instant)>,
+    /// Brief on-overlay notice when silent OCR is still recognizing or found no text on double-click.
+    pub silent_ocr_notice: Option<(String, Instant)>,
+    /// Current eraser cursor position in image pixels when hovering/dragging with `ToolKind::Eraser`.
+    pub eraser_cursor_img: Option<Point>,
     /// Monotonically incremented ONLY when canvas pixels/annotations/text/OCR change (never while resizing selection).
     pub canvas_revision: u64,
     /// Timestamp of the first rendered frame after the overlay window became visible (drives smooth scrim fade-in).
@@ -1060,6 +1065,8 @@ impl CaptureSession {
             ocr_panel_visible: true,
             ocr_error: None,
             ocr_copied_notice: None,
+            silent_ocr_notice: None,
+            eraser_cursor_img: None,
             canvas_revision: 1,
             first_painted_at: None,
             closing: None,
@@ -1158,6 +1165,9 @@ impl CaptureSession {
             self.ocr_result_rect = None;
             self.ocr_pending_rect = None;
             self.ocr_silent_pending = false;
+            self.ocr_error = None;
+            self.silent_ocr_notice = None;
+            self.eraser_cursor_img = None;
             self.bump_revision();
         }
         // Release unselected displays immediately so multi-monitor 4K/Retina buffers do not sit in RAM.
@@ -1199,9 +1209,50 @@ impl CaptureSession {
         self.canvas_revision = self.canvas_revision.wrapping_add(1);
     }
 
-    /// Re-bakes Mosaic, Highlighter, and Watermark underlay layers onto the base image and invalidates the canvas.
+    /// Re-bakes Mosaic, Highlighter, Watermark, and pixel-restore Eraser layers onto the base image
+    /// and invalidates the canvas.
     pub fn refresh_mosaic_layer(&mut self) {
-        if self.document.has_underlay_annotations() {
+        if let Some(last_eraser) = self.document.last_eraser_index() {
+            let split = last_eraser + 1;
+            let mut baked = self
+                .document
+                .flatten_prefix_with(split, crate::text_raster::composite_single_text_or_watermark);
+            // Also bake any underlay annotations (Mosaic/Highlighter/Watermark) added after the last eraser.
+            let tail = &self.document.annotations()[split..];
+            for ann in tail {
+                match &ann.shape {
+                    seepui_editor::AnnotationShape::Mosaic {
+                        bounds,
+                        block_size,
+                        mode,
+                    } => seepui_editor::apply_mosaic(&mut baked, *bounds, *block_size, *mode),
+                    seepui_editor::AnnotationShape::MosaicBrush {
+                        points,
+                        block_size,
+                        mode,
+                    } => seepui_editor::apply_mosaic_brush(
+                        &mut baked,
+                        points,
+                        ann.stroke_width,
+                        *block_size,
+                        *mode,
+                    ),
+                    seepui_editor::AnnotationShape::Highlighter { .. } => {
+                        // Re-bake via full prefix when a highlighter appears after an eraser.
+                        baked = self.document.flatten_prefix_with(
+                            self.document.annotations().len(),
+                            crate::text_raster::composite_single_text_or_watermark,
+                        );
+                        break;
+                    }
+                    seepui_editor::AnnotationShape::Watermark { .. } => {
+                        crate::text_raster::composite_single_text_or_watermark(&mut baked, ann);
+                    }
+                    _ => {}
+                }
+            }
+            self.mosaic_baked_image = Some(baked);
+        } else if self.document.has_underlay_annotations() {
             let mut baked = self.document.flatten_mosaics_only();
             crate::text_raster::composite_watermarks_only(&mut baked, self.document.annotations());
             self.mosaic_baked_image = Some(baked);
@@ -1209,6 +1260,16 @@ impl CaptureSession {
             self.mosaic_baked_image = None;
         }
         self.bump_revision();
+    }
+
+    /// Prepares `mosaic_baked_image` with every committed annotation baked in strict Z-order so a
+    /// live Eraser drag can restore pixels from any underlying annotation in <0.1ms per segment.
+    pub fn prepare_live_eraser_canvas(&mut self) {
+        let len = self.document.annotations().len();
+        let baked = self
+            .document
+            .flatten_prefix_with(len, crate::text_raster::composite_single_text_or_watermark);
+        self.mosaic_baked_image = Some(baked);
     }
 
     /// Replaces the active canvas with a finished scrolling-capture stitched image for annotation/copy/pin.
@@ -1231,6 +1292,8 @@ impl CaptureSession {
         self.ocr_silent_pending = false;
         self.ocr_error = None;
         self.ocr_copied_notice = None;
+        self.silent_ocr_notice = None;
+        self.eraser_cursor_img = None;
         self.ocr_mode = false;
         self.text_draft = None;
         self.interaction = CanvasInteraction::Idle;

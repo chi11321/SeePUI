@@ -255,3 +255,8 @@ settings-code-image-color-property = Eigenschaft
 settings-code-image-color-operator = Operator
 settings-code-image-color-attribute = Attribut / Anmerkung
 settings-code-image-reset = Code-Bild-Einstellungen zurücksetzen
+
+# Radierer & Stille OCR-Hinweise
+tool-eraser = Radierer
+ocr-silent-recognizing = Text wird erkannt…
+ocr-silent-no-text = Kein Text erkannt

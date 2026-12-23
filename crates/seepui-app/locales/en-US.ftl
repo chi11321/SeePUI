@@ -255,3 +255,8 @@ settings-code-image-color-property = Property
 settings-code-image-color-operator = Operator
 settings-code-image-color-attribute = Attribute
 settings-code-image-reset = Reset Code Image settings
+
+# Eraser & Silent OCR notices
+tool-eraser = Eraser
+ocr-silent-recognizing = Recognizing text…
+ocr-silent-no-text = No text detected

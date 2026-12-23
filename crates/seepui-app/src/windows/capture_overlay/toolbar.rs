@@ -102,6 +102,7 @@ const WATERMARK_PALETTE: [RgbaColor; 5] = [
 
 const STROKE_PRESETS: [f32; 4] = [2.0, 4.0, 8.0, 12.0];
 const HIGHLIGHTER_PRESETS: [f32; 4] = [14.0, 24.0, 34.0, 46.0];
+const ERASER_PRESETS: [f32; 4] = [12.0, 24.0, 40.0, 60.0];
 const BRUSH_MOSAIC_PRESETS: [f32; 4] = [10.0, 18.0, 28.0, 38.0];
 const MOSAIC_PRESETS: [u32; 4] = [6, 12, 18, 26];
 const FONT_PRESETS: [f32; 4] = [14.0, 20.0, 28.0, 36.0];
@@ -215,6 +216,7 @@ fn lucide_for_tool(tool: ToolKind) -> LucideIcon {
         ToolKind::Mosaic => LucideIcon::Grid3x3,
         ToolKind::Text => LucideIcon::Type,
         ToolKind::Watermark => LucideIcon::Stamp,
+        ToolKind::Eraser => LucideIcon::Eraser,
         ToolKind::Select => LucideIcon::Crop,
     }
 }
@@ -230,6 +232,7 @@ fn tool_label(tool: ToolKind) -> String {
         ToolKind::Mosaic => t!("tool-mosaic").to_string(),
         ToolKind::Text => t!("tool-text").to_string(),
         ToolKind::Watermark => t!("tool-watermark").to_string(),
+        ToolKind::Eraser => t!("tool-eraser").to_string(),
         ToolKind::Select => tool.label().to_owned(),
     }
 }
@@ -311,6 +314,7 @@ fn toolbar_item_tool(item: ToolbarItem) -> Option<ToolKind> {
         ToolbarItem::Mosaic => Some(ToolKind::Mosaic),
         ToolbarItem::Text => Some(ToolKind::Text),
         ToolbarItem::Watermark => Some(ToolKind::Watermark),
+        ToolbarItem::Eraser => Some(ToolKind::Eraser),
         _ => None,
     }
 }
@@ -483,6 +487,30 @@ fn render_secondary_style_bar(
                 ui.text(format!("{}px", width.round() as u32));
                 if (width - style_bar_style.stroke_width).abs() >= 0.1 {
                     out.stroke = Some(width);
+                }
+            }
+            ToolKind::Eraser => {
+                let mut size = style_bar_style.stroke_width.clamp(6.0, 80.0);
+                for (idx, preset) in ERASER_PRESETS.iter().enumerate() {
+                    let is_selected = (size - *preset).abs() < 1.0;
+                    let r = 3.0 + idx as f32 * 1.8;
+                    let resp = ui.canvas(22, 22).paint(|p| {
+                        if is_selected {
+                            p.circle((11.0, 11.0), 10.0, 1.5, accent);
+                        }
+                        p.circle((11.0, 11.0), r, 1.5, fg);
+                    });
+                    if resp.hovered() {
+                        ui.set_cursor(CursorIcon::Pointer);
+                    }
+                    if resp.clicked() {
+                        size = *preset;
+                    }
+                }
+                ui.slider(&mut size, 6.0..=80.0).w(68);
+                ui.text(format!("{}px", size.round() as u32));
+                if (size - style_bar_style.stroke_width).abs() >= 0.1 {
+                    out.stroke = Some(size);
                 }
             }
             ToolKind::Watermark => {
@@ -1537,7 +1565,8 @@ fn render_toolbar_impl(
             | ToolbarItem::Highlighter
             | ToolbarItem::Mosaic
             | ToolbarItem::Text
-            | ToolbarItem::Watermark => {
+            | ToolbarItem::Watermark
+            | ToolbarItem::Eraser => {
                 let Some(tool) = toolbar_item_tool(*item) else {
                     continue;
                 };
@@ -1555,6 +1584,7 @@ fn render_toolbar_impl(
                     ToolKind::Mosaic => tool_hk.mosaic.as_str(),
                     ToolKind::Text => tool_hk.text.as_str(),
                     ToolKind::Watermark => tool_hk.watermark.as_str(),
+                    ToolKind::Eraser => tool_hk.eraser.as_str(),
                     ToolKind::Select => "",
                 };
                 ToolbarButtonSpec {
@@ -2012,6 +2042,7 @@ fn render_toolbar_impl(
                         ToolbarItem::Watermark => {
                             actions.selected_tool = Some(ToolKind::Watermark)
                         }
+                        ToolbarItem::Eraser => actions.selected_tool = Some(ToolKind::Eraser),
                         ToolbarItem::Undo => actions.undo = true,
                         ToolbarItem::Redo => actions.redo = true,
                         ToolbarItem::Scroll => actions.scroll_toggle = true,
@@ -2328,7 +2359,7 @@ fn render_toolbar_impl(
                     a.color = c;
                     is_baked = a.is_mosaic_effect();
                 }) {
-                    if is_baked {
+                    if is_baked || session.document.has_eraser_annotations() {
                         session.refresh_mosaic_layer();
                     } else {
                         session.bump_revision();
@@ -2353,7 +2384,7 @@ fn render_toolbar_impl(
                         _ => {}
                     }
                 }) {
-                    if is_baked_ann {
+                    if is_baked_ann || session.document.has_eraser_annotations() {
                         session.refresh_mosaic_layer();
                     } else {
                         session.bump_revision();
@@ -2395,7 +2426,11 @@ fn render_toolbar_impl(
                         *font_size = img_font_size;
                     }
                 }) {
-                    session.bump_revision();
+                    if session.document.has_eraser_annotations() {
+                        session.refresh_mosaic_layer();
+                    } else {
+                        session.bump_revision();
+                    }
                 }
         }
         if watermark_dirty {

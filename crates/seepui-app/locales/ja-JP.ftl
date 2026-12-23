@@ -255,3 +255,8 @@ settings-code-image-color-property = プロパティ
 settings-code-image-color-operator = 演算子
 settings-code-image-color-attribute = 属性 / アノテーション
 settings-code-image-reset = コード画像設定をリセット
+
+# 消しゴムとサイレントOCR通知
+tool-eraser = 消しゴム
+ocr-silent-recognizing = テキストを認識中…
+ocr-silent-no-text = テキストが検出されませんでした

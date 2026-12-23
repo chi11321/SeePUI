@@ -255,3 +255,8 @@ settings-code-image-color-property = 屬性
 settings-code-image-color-operator = 運算子
 settings-code-image-color-attribute = 特性 / 標註
 settings-code-image-reset = 重設程式碼圖片設定
+
+# 橡皮擦與靜默OCR通知
+tool-eraser = 橡皮擦
+ocr-silent-recognizing = 正在辨識文字…
+ocr-silent-no-text = 未辨識到文字

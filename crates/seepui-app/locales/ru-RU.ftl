@@ -255,3 +255,8 @@ settings-code-image-color-property = Свойство
 settings-code-image-color-operator = Оператор
 settings-code-image-color-attribute = Атрибут / аннотация
 settings-code-image-reset = Сбросить настройки изображения кода
+
+# Ластик и уведомления тихого OCR
+tool-eraser = Ластик
+ocr-silent-recognizing = Распознавание текста…
+ocr-silent-no-text = Текст не обнаружен

@@ -255,3 +255,8 @@ settings-code-image-color-property = Propriedade
 settings-code-image-color-operator = Operador
 settings-code-image-color-attribute = Atributo / anotação
 settings-code-image-reset = Redefinir configurações de imagem de código
+
+# Borracha e avisos de OCR silencioso
+tool-eraser = Borracha
+ocr-silent-recognizing = Reconhecendo texto…
+ocr-silent-no-text = Nenhum texto detectado

@@ -198,12 +198,33 @@ pub fn paint_custom(app: &mut SeePuiApp, tag: u32, frame: &mut Frame<'_>, rect: 
         _ => None,
     };
 
+    let baked_through_count = if matches!(
+        &session.interaction,
+        CanvasInteraction::Drawing(draft) if draft.tool == ToolKind::Eraser
+    ) {
+        session.document.annotations().len()
+    } else if let Some(last_eraser) = session.document.last_eraser_index() {
+        let tail_has_highlighter = session.document.annotations()[last_eraser + 1..]
+            .iter()
+            .any(|a| matches!(a.shape, AnnotationShape::Highlighter { .. }));
+        if tail_has_highlighter {
+            session.document.annotations().len()
+        } else {
+            last_eraser + 1
+        }
+    } else {
+        0
+    };
+
     // 2. Committed vector & text annotations rendered live with anti-aliased strokes.
-    for ann in session.document.annotations() {
+    for (idx, ann) in session.document.annotations().iter().enumerate() {
         if editing_text_id == Some(ann.id) {
             continue;
         }
         let is_dragging_this = dragging_ann_id == Some(ann.id);
+        if idx < baked_through_count && !is_dragging_this {
+            continue;
+        }
         paint_annotation(
             frame,
             ann,
@@ -444,6 +465,9 @@ fn paint_annotation(
                     frame.stroke(&strokes, stroke_w, tint, clip);
                 }
             }
+        }
+        AnnotationShape::Eraser { .. } => {
+            // Committed pixel-restore eraser strokes are baked into `mosaic_baked_image`.
         }
         AnnotationShape::Watermark { bounds, tiled, .. } => {
             // Committed watermarks are baked into `mosaic_baked_image`.
@@ -794,7 +818,7 @@ fn paint_drawing_draft(
                 clip,
             );
         }
-        ToolKind::Select | ToolKind::Text => {}
+        ToolKind::Select | ToolKind::Text | ToolKind::Eraser => {}
     }
 }
 

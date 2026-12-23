@@ -255,3 +255,8 @@ settings-code-image-color-property = 속성
 settings-code-image-color-operator = 연산자
 settings-code-image-color-attribute = 속성 / 주석
 settings-code-image-reset = 코드 이미지 설정 초기화
+
+# 지우개 및 무음 OCR 알림
+tool-eraser = 지우개
+ocr-silent-recognizing = 텍스트 인식 중…
+ocr-silent-no-text = 인식된 텍스트가 없습니다

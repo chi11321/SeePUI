@@ -31,10 +31,12 @@ pub enum ToolKind {
     Text,
     /// Watermark overlay (`水印`, tiled diagonal or single-placement text watermark).
     Watermark,
+    /// Eraser tool (`橡皮擦`) that removes existing annotations on click or drag.
+    Eraser,
 }
 
 impl ToolKind {
-    pub const ALL_DRAWING: [Self; 9] = [
+    pub const ALL_DRAWING: [Self; 10] = [
         Self::Rectangle,
         Self::Line,
         Self::Ellipse,
@@ -44,6 +46,7 @@ impl ToolKind {
         Self::Mosaic,
         Self::Text,
         Self::Watermark,
+        Self::Eraser,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -58,6 +61,7 @@ impl ToolKind {
             Self::Mosaic => "Mosaic",
             Self::Text => "Text",
             Self::Watermark => "Watermark",
+            Self::Eraser => "Eraser",
         }
     }
 
@@ -143,6 +147,17 @@ impl ToolKind {
                 color: RgbaColor::new(255, 255, 255, 255),
                 stroke_width: 3.0,
                 font_size: 26.0,
+                mosaic_block_size: 14,
+                filled: false,
+                brush_mosaic: false,
+                watermark_opacity: 0.30,
+                watermark_tiled: true,
+                watermark_angle_deg: -28.0,
+            },
+            Self::Eraser => ToolStyle {
+                color: RgbaColor::RED,
+                stroke_width: 24.0,
+                font_size: 20.0,
                 mosaic_block_size: 14,
                 filled: false,
                 brush_mosaic: false,

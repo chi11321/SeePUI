@@ -339,6 +339,7 @@ pub struct ToolHotkeyConfig {
     pub mosaic: String,
     pub text: String,
     pub watermark: String,
+    pub eraser: String,
     pub ocr: String,
     pub scroll: String,
     pub pin: String,
@@ -357,6 +358,7 @@ impl Default for ToolHotkeyConfig {
             mosaic: "7".into(),
             text: "8".into(),
             watermark: "9".into(),
+            eraser: "E".into(),
             ocr: "O".into(),
             scroll: "L".into(),
             pin: "P".into(),
@@ -402,6 +404,7 @@ pub enum ToolbarItem {
     Mosaic,
     Text,
     Watermark,
+    Eraser,
     Undo,
     Redo,
     Scroll,
@@ -414,7 +417,7 @@ pub enum ToolbarItem {
 
 impl ToolbarItem {
     /// Every toolbar item in the default enabled order.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Rectangle,
         Self::Line,
         Self::Ellipse,
@@ -424,6 +427,7 @@ impl ToolbarItem {
         Self::Mosaic,
         Self::Text,
         Self::Watermark,
+        Self::Eraser,
         Self::Undo,
         Self::Redo,
         Self::Scroll,
@@ -446,6 +450,7 @@ impl ToolbarItem {
             Self::Mosaic => "mosaic",
             Self::Text => "text",
             Self::Watermark => "watermark",
+            Self::Eraser => "eraser",
             Self::Undo => "undo",
             Self::Redo => "redo",
             Self::Scroll => "scroll",
@@ -476,6 +481,7 @@ impl ToolbarItem {
                 | Self::Mosaic
                 | Self::Text
                 | Self::Watermark
+                | Self::Eraser
         )
     }
 

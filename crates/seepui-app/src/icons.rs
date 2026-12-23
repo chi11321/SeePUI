@@ -106,6 +106,7 @@ pub enum LucideIcon {
     Grid3x3,
     Type,
     Stamp,
+    Eraser,
     // Toolbar actions
     Undo2,
     Redo2,
@@ -134,7 +135,7 @@ pub enum LucideIcon {
 
 impl LucideIcon {
     #[cfg(test)]
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::Minus,
         Self::Circle,
         Self::Square,
@@ -144,6 +145,7 @@ impl LucideIcon {
         Self::Grid3x3,
         Self::Type,
         Self::Stamp,
+        Self::Eraser,
         Self::Undo2,
         Self::Redo2,
         Self::ScanText,
@@ -177,6 +179,7 @@ impl LucideIcon {
             Self::Grid3x3 => include_str!("../assets/icons/grid-3x3.svg"),
             Self::Type => include_str!("../assets/icons/type.svg"),
             Self::Stamp => include_str!("../assets/icons/stamp.svg"),
+            Self::Eraser => include_str!("../assets/icons/eraser.svg"),
             Self::Undo2 => include_str!("../assets/icons/undo-2.svg"),
             Self::Redo2 => include_str!("../assets/icons/redo-2.svg"),
             Self::ScanText => include_str!("../assets/icons/scan-text.svg"),

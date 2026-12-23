@@ -903,6 +903,15 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                                 HotkeyField::ToolWatermark,
                                                 true,
                                             );
+                                            ui.separator();
+                                            render_hotkey_row(
+                                                ui,
+                                                t!("tool-eraser"),
+                                                &mut tools.eraser,
+                                                rec,
+                                                HotkeyField::ToolEraser,
+                                                true,
+                                            );
                                             if seepui_ocr::OCR_AVAILABLE {
                                                 ui.separator();
                                                 render_hotkey_row(
@@ -2396,6 +2405,7 @@ fn render_toolbar_tab(ui: &mut Ui<'_>, app: &mut SeePuiApp, muted: Color) {
             ToolbarItem::Mosaic => LucideIcon::Grid3x3,
             ToolbarItem::Text => LucideIcon::Type,
             ToolbarItem::Watermark => LucideIcon::Stamp,
+            ToolbarItem::Eraser => LucideIcon::Eraser,
             ToolbarItem::Undo => LucideIcon::Undo2,
             ToolbarItem::Redo => LucideIcon::Redo2,
             ToolbarItem::Scroll => LucideIcon::ScrollText,
@@ -2418,6 +2428,7 @@ fn render_toolbar_tab(ui: &mut Ui<'_>, app: &mut SeePuiApp, muted: Color) {
             ToolbarItem::Mosaic => t!("tool-mosaic").to_string(),
             ToolbarItem::Text => t!("tool-text").to_string(),
             ToolbarItem::Watermark => t!("tool-watermark").to_string(),
+            ToolbarItem::Eraser => t!("tool-eraser").to_string(),
             ToolbarItem::Undo => t!("action-undo").to_string(),
             ToolbarItem::Redo => t!("action-redo").to_string(),
             ToolbarItem::Scroll => t!("action-scroll").to_string(),

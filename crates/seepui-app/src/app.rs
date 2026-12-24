@@ -29,16 +29,17 @@ use crate::icons::LucideIconCache;
 use crate::state::{
     AppState, AxProbeHandle, AxProbeRequest, AxProbeResult, CaptureSession, CaptureStage,
     FilePickerState, FilePickerTarget, LiveScrollSession, MonitorOverlay, OcrDownloadState,
-    OcrDownloadWorkerMessage, OcrWorkerMessage, PendingCodeImage, PinWindowState,
+    OcrDownloadWorkerMessage, OcrWorkerMessage, PendingCodeImage, PinMenuState, PinWindowState,
     ScrollWorkerMessage, SettingsTab, SpilledDocumentBackup, about_window, capture_overlay_title,
     capture_overlay_window, capture_toolbar_window, code_image_language_window, file_picker_window,
-    pin_window, pin_window_title, scroll_frame_window, scroll_preview_window,
+    pin_menu_window, pin_window, pin_window_title, scroll_frame_window, scroll_preview_window,
 };
 use crate::windows;
 
 pub const CAPTURE_TOOLBAR_TITLE: &str = "SeePUI Toolbar";
 pub const SCROLL_FRAME_TITLE: &str = "SeePUI Scroll Frame";
 pub const SCROLL_PREVIEW_TITLE: &str = "SeePUI Scroll Preview";
+pub const PIN_MENU_TITLE: &str = "SeePUI Pin Menu";
 const SAVE_DIALOG_ID: &str = "seepui-save-capture";
 const OCR_MODEL_IDLE_EVICT_AFTER: Duration = Duration::from_secs(45);
 
@@ -162,6 +163,10 @@ pub struct SeePuiApp {
     pending_restore_main: bool,
     /// Close all capture overlays, floating toolbar, and scroll auxiliary windows on next `update()`.
     pending_close_capture: bool,
+    /// Pin window ID requested to close from the floating `pin_menu_window()`.
+    pending_close_pin: Option<u64>,
+    /// Pin window ID that the currently open `pin_menu_window()` is parented to.
+    pin_menu_open_pin_id: Option<u64>,
     /// Return OS keyboard focus to the active capture overlay (e.g. after switching to Text tool on toolbar).
     pending_focus_overlay: bool,
     /// Encoded image bytes (in `pending_save_format`) awaiting confirmation from CPUI's native Save dialog.
@@ -254,6 +259,8 @@ impl SeePuiApp {
             restore_main_after_capture: false,
             pending_restore_main: false,
             pending_close_capture: false,
+            pending_close_pin: None,
+            pin_menu_open_pin_id: None,
             pending_focus_overlay: false,
             pending_save_bytes: None,
             pending_save_dims: (0, 0),
@@ -279,6 +286,77 @@ impl SeePuiApp {
             pending_memory_trim_at: None,
             toolbar_drag_preview: None,
         }
+    }
+
+    /// Computes a clamped global logical top-left screen position for the floating Pin context
+    /// menu window of size `menu_size` so it stays fully inside the monitor containing `cursor`.
+    pub fn compute_pin_menu_screen_pos(
+        &self,
+        cursor: (f32, f32),
+        menu_size: (f32, f32),
+    ) -> (f32, f32) {
+        let monitor_bounds = self.capturer.list_monitors().ok().and_then(|mons| {
+            mons.iter()
+                .find(|m| {
+                    cursor.0 >= m.bounds.x
+                        && cursor.0 <= m.bounds.x + m.bounds.width
+                        && cursor.1 >= m.bounds.y
+                        && cursor.1 <= m.bounds.y + m.bounds.height
+                })
+                .or_else(|| mons.iter().find(|m| m.is_primary))
+                .or_else(|| mons.first())
+                .map(|m| m.bounds)
+        });
+        windows::pin::clamp_pin_menu_position(cursor, menu_size, monitor_bounds)
+    }
+
+    /// Opens or repositions the independent floating Pin context menu window for `pin_id`.
+    pub fn open_pin_menu(&mut self, pin_id: u64, anchor_cursor: (f32, f32)) {
+        let default_size = (
+            windows::pin::PIN_MENU_WINDOW_WIDTH,
+            windows::pin::PIN_MENU_WINDOW_HEIGHT,
+        );
+        let reuse_existing = self
+            .state
+            .pin_menu
+            .as_ref()
+            .is_some_and(|m| m.pin_id == pin_id)
+            && self.pin_menu_open_pin_id == Some(pin_id);
+        let window_size = if reuse_existing {
+            self.state
+                .pin_menu
+                .as_ref()
+                .map_or(default_size, |m| m.window_size)
+        } else {
+            default_size
+        };
+        let screen_pos = self.compute_pin_menu_screen_pos(anchor_cursor, window_size);
+        self.state.pin_menu = Some(PinMenuState {
+            pin_id,
+            anchor_cursor,
+            screen_pos,
+            window_size,
+            promoted: reuse_existing,
+            opening_button_released: false,
+            focus_grace_since: None,
+            had_focus: false,
+        });
+        if reuse_existing {
+            let _ = seepui_platform::set_window_frame_top_left(
+                PIN_MENU_TITLE,
+                f64::from(screen_pos.0),
+                f64::from(screen_pos.1),
+                f64::from(window_size.0),
+                f64::from(window_size.1),
+            );
+        }
+        self.wake_now();
+    }
+
+    /// Requests closing a Pin window (used when Close is clicked in the floating Pin menu).
+    pub fn request_close_pin(&mut self, pin_id: u64) {
+        self.pending_close_pin = Some(pin_id);
+        self.wake_now();
     }
 
     /// Schedules `seepui_platform::release_unused_memory()` ~260ms from now so heap/zone relief
@@ -3287,6 +3365,8 @@ impl App for SeePuiApp {
             windows::code_image_language::render(self, ui);
         } else if current == file_picker_window() {
             windows::file_picker::render(self, ui);
+        } else if current == pin_menu_window() {
+            windows::pin::render_menu(self, ui);
         } else if current == capture_toolbar_window() {
             windows::capture_overlay::render_toolbar(self, ui);
         } else if current == scroll_frame_window() {
@@ -4221,6 +4301,63 @@ impl App for SeePuiApp {
             opened_foreground_window = true;
         }
 
+        if let Some(pin_id) = self.pending_close_pin.take() {
+            let title = pin_window_title(pin_id);
+            seepui_platform::hide_window_by_title(&title);
+            self.state.pins.remove(&pin_id);
+            if self
+                .state
+                .pin_menu
+                .as_ref()
+                .is_some_and(|m| m.pin_id == pin_id)
+            {
+                self.state.pin_menu = None;
+            }
+            if app.windows().contains(&pin_window(pin_id)) {
+                app.close_window(pin_window(pin_id));
+            }
+            seepui_platform::release_unused_memory();
+            self.schedule_memory_trim();
+        }
+
+        // Synchronize the independent floating Pin context menu window lifecycle.
+        let menu_win_open = app.windows().contains(&pin_menu_window());
+        if !menu_win_open {
+            self.pin_menu_open_pin_id = None;
+        }
+        if let Some(menu) = self.state.pin_menu.as_ref() {
+            if !self.state.pins.contains_key(&menu.pin_id) {
+                self.state.pin_menu = None;
+            } else if menu_win_open && self.pin_menu_open_pin_id != Some(menu.pin_id) {
+                // Switching the menu to a different Pin window: close first so the next immediate
+                // post-close `update()` reopens it natively parented to the new Pin window.
+                seepui_platform::hide_window_by_title(PIN_MENU_TITLE);
+                app.close_window(pin_menu_window());
+                self.pin_menu_open_pin_id = None;
+            } else if !menu_win_open {
+                let mut opts = Options::new(PIN_MENU_TITLE)
+                    .position(menu.screen_pos.0, menu.screen_pos.1)
+                    .size(menu.window_size.0, menu.window_size.1)
+                    .decorations(false)
+                    .transparent(true)
+                    .always_on_top(true)
+                    .skip_taskbar(true)
+                    .resizable(false)
+                    .focused(true);
+                let parent = pin_window(menu.pin_id);
+                if app.windows().contains(&parent) {
+                    opts = opts.parent(parent);
+                }
+                app.open_window(pin_menu_window(), opts);
+                self.pin_menu_open_pin_id = Some(menu.pin_id);
+            }
+        }
+        if self.state.pin_menu.is_none() && menu_win_open {
+            seepui_platform::hide_window_by_title(PIN_MENU_TITLE);
+            app.close_window(pin_menu_window());
+            self.pin_menu_open_pin_id = None;
+        }
+
         // Redraw the tray glyph if the Windows taskbar switched between light and dark.
         if let Some(tray) = self.tray_service.as_mut() {
             tray.sync_taskbar_theme();
@@ -4329,8 +4466,19 @@ impl App for SeePuiApp {
             self.state.pending_code_image = None;
         } else if window == capture_toolbar_window() || (is_overlay_win && !is_scrolling) {
             self.finish_capture_session(true);
+        } else if window == pin_menu_window() {
+            self.state.pin_menu = None;
+            self.pin_menu_open_pin_id = None;
         } else if let Some(&pin_id) = self.state.pins.keys().find(|&&id| pin_window(id) == window) {
             self.state.pins.remove(&pin_id);
+            if self
+                .state
+                .pin_menu
+                .as_ref()
+                .is_some_and(|m| m.pin_id == pin_id)
+            {
+                self.state.pin_menu = None;
+            }
             seepui_platform::release_unused_memory();
             self.schedule_memory_trim();
         }

@@ -50,6 +50,11 @@ pub fn pin_window_title(id: u64) -> String {
     format!("SeePUI Pin #{id}")
 }
 
+/// Independent floating context menu window for a pinned screenshot so small pins never clip it.
+pub fn pin_menu_window() -> Window {
+    Window::named("pin-menu")
+}
+
 pub fn about_window() -> Window {
     Window::named("about")
 }
@@ -1406,6 +1411,8 @@ pub struct PinWindowState {
     pub last_click: Option<Instant>,
     pub context_menu_pos: Option<(f32, f32)>,
     pub hud_notice: Option<(String, Instant)>,
+    /// Set by the floating `pin_menu_window()` to trigger a 100% zoom reset on the pin window.
+    pub pending_reset_zoom: bool,
 }
 
 impl PinWindowState {
@@ -1435,8 +1442,29 @@ impl PinWindowState {
             last_click: None,
             context_menu_pos: None,
             hud_notice: None,
+            pending_reset_zoom: false,
         }
     }
+}
+
+/// Active floating right-click context menu window for a pinned screenshot.
+#[derive(Debug, Clone)]
+pub struct PinMenuState {
+    pub pin_id: u64,
+    /// Original global logical cursor position `(x, y)` where the menu was requested (used to
+    /// re-clamp cleanly if the menu height grows dynamically under larger text scales).
+    pub anchor_cursor: (f32, f32),
+    /// Desired global logical top-left screen position `(x, y)`.
+    pub screen_pos: (f32, f32),
+    /// Current logical window dimensions `(w, h)` of the floating menu window.
+    pub window_size: (f32, f32),
+    pub promoted: bool,
+    /// Becomes `true` once the opening right-click button has been released.
+    pub opening_button_released: bool,
+    /// Timestamp when the opening button was released, starting the focus-settlement grace window.
+    pub focus_grace_since: Option<Instant>,
+    /// Becomes `true` once the menu has been focused after the opening right-click button is up.
+    pub had_focus: bool,
 }
 
 /// The sample code image the Settings tab shows, rendered on the code image worker from the
@@ -1480,6 +1508,7 @@ pub struct AppState {
     pub settings_form: SettingsFormState,
     pub active_capture: Option<CaptureSession>,
     pub pins: BTreeMap<u64, PinWindowState>,
+    pub pin_menu: Option<PinMenuState>,
     pub pending_code_image: Option<PendingCodeImage>,
     /// Active built-in fallback file/folder picker (when the OS has no native file dialog backend).
     pub file_picker: Option<FilePickerState>,
@@ -1504,6 +1533,7 @@ impl AppState {
             settings_form,
             active_capture: None,
             pins: BTreeMap::new(),
+            pin_menu: None,
             pending_code_image: None,
             file_picker: None,
             next_pin_id: 1,

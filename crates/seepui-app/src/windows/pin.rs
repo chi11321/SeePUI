@@ -58,7 +58,8 @@ pub fn clamp_pin_menu_position(
 /// - Scroll wheel zooms (or scrolls vertically on tall stitched images; Cmd/Ctrl + wheel zooms)
 /// - Alt/Option + scroll adjusts opacity (20%..100%) on the pinned image only (never dimming HUD or menu)
 /// - Double-click, Esc, or Cmd/Ctrl+W closes; Cmd/Ctrl+C copies; Cmd/Ctrl+=/−/0 zooms
-/// - Right-click opens an in-window floating context menu (Copy, 100%, Opacity presets, Close)
+/// - Right-click opens an independent floating context menu window (Copy, 100%, Opacity presets,
+///   Close) that extends cleanly beyond tiny pinned screenshots without clipping
 pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
     let title = pin_window_title(pin_id);
     let native_drag = seepui_platform::supports_native_window_drag();
@@ -207,28 +208,18 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
         }
     }
 
-    // Apply zoom update from keyboard/scroll and resize the frameless window proportionally.
+    // Apply zoom update from keyboard/scroll/menu and resize the frameless window proportionally.
     let mut new_opacity_preset: Option<f32> = None;
     if reset_zoom || zoom_delta_factor.is_some() {
         if let Some(pin) = app.state.pins.get_mut(&pin_id) {
-            let next_zoom = if reset_zoom {
-                1.0
-            } else {
-                (pin.zoom * zoom_delta_factor.unwrap_or(1.0)).clamp(MIN_ZOOM, MAX_ZOOM)
-            };
-            if (next_zoom - pin.zoom).abs() > 0.001 {
-                pin.zoom = next_zoom;
-                let new_w = (pin.base_logical_size.0 * pin.zoom)
-                    .clamp(80.0, 2400.0)
-                    .round();
-                let new_h = (pin.base_logical_size.1 * pin.zoom)
-                    .clamp(60.0, 1600.0)
-                    .round();
+            if reset_zoom {
+                pin.zoom = 1.0;
+                let (new_w, new_h) = (
+                    pin.base_logical_size.0.round().max(16.0),
+                    pin.base_logical_size.1.round().max(16.0),
+                );
                 pin.last_window_size = (new_w, new_h);
-                pin.hud_notice = Some((
-                    format!("{}%", (pin.zoom * 100.0).round() as u32),
-                    Instant::now(),
-                ));
+                pin.hud_notice = Some(("100%".to_owned(), Instant::now()));
                 ui.set_window_size(new_w, new_h);
                 if let Some((wx, wy, _, _)) = seepui_platform::get_window_frame_top_left(&title) {
                     let _ = seepui_platform::set_window_frame_top_left(
@@ -238,6 +229,36 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
                         f64::from(new_w),
                         f64::from(new_h),
                     );
+                }
+            } else {
+                let next_zoom =
+                    (pin.zoom * zoom_delta_factor.unwrap_or(1.0)).clamp(MIN_ZOOM, MAX_ZOOM);
+                if (next_zoom - pin.zoom).abs() > 0.001 {
+                    pin.zoom = next_zoom;
+                    let min_w = pin.base_logical_size.0.clamp(24.0, 80.0);
+                    let min_h = pin.base_logical_size.1.clamp(24.0, 60.0);
+                    let new_w = (pin.base_logical_size.0 * pin.zoom)
+                        .clamp(min_w, 2400.0)
+                        .round();
+                    let new_h = (pin.base_logical_size.1 * pin.zoom)
+                        .clamp(min_h, 1600.0)
+                        .round();
+                    pin.last_window_size = (new_w, new_h);
+                    pin.hud_notice = Some((
+                        format!("{}%", (pin.zoom * 100.0).round() as u32),
+                        Instant::now(),
+                    ));
+                    ui.set_window_size(new_w, new_h);
+                    if let Some((wx, wy, _, _)) = seepui_platform::get_window_frame_top_left(&title)
+                    {
+                        let _ = seepui_platform::set_window_frame_top_left(
+                            &title,
+                            wx,
+                            wy,
+                            f64::from(new_w),
+                            f64::from(new_h),
+                        );
+                    }
                 }
             }
         }
@@ -296,8 +317,7 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
                         .map(|(wx, wy, _, _)| (wx as f32 + px, wy as f32 + py))
                 })
                 .unwrap_or((px, py));
-            let screen_pos = app.compute_pin_menu_screen_pos(cursor);
-            app.open_pin_menu(pin_id, screen_pos);
+            app.open_pin_menu(pin_id, cursor);
         } else if let Some(pin) = app.state.pins.get_mut(&pin_id) {
             pin.context_menu_pos = Some((px, py));
         }
@@ -495,8 +515,8 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
         && let Some(pin) = app.state.pins.get_mut(&pin_id) {
             pin.zoom = 1.0;
             let (new_w, new_h) = (
-                pin.base_logical_size.0.round(),
-                pin.base_logical_size.1.round(),
+                pin.base_logical_size.0.round().max(16.0),
+                pin.base_logical_size.1.round().max(16.0),
             );
             pin.last_window_size = (new_w, new_h);
             pin.hud_notice = Some(("100%".to_owned(), Instant::now()));
@@ -548,15 +568,31 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
 
 /// Renders the independent floating right-click context menu window (`pin_menu_window()`).
 ///
-/// Running the context menu in its own top-level transparent overlay window guarantees that even
-/// tiny pinned screenshots (e.g. `48×48`) display the complete menu without clipping.
+/// Running the context menu in its own top-level transparent overlay window (natively parented to
+/// the Pin window via `Options::parent`) guarantees that even tiny pinned screenshots (e.g. `48×48`)
+/// display the complete menu without clipping.
 pub fn render_menu(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
-    let Some((pin_id, screen_pos, promoted, had_focus, opened_at)) = app
-        .state
-        .pin_menu
-        .as_ref()
-        .map(|m| (m.pin_id, m.screen_pos, m.promoted, m.had_focus, m.opened_at))
-    else {
+    let Some((
+        pin_id,
+        anchor_cursor,
+        screen_pos,
+        window_size,
+        promoted,
+        mut opening_button_released,
+        mut focus_grace_since,
+        had_focus,
+    )) = app.state.pin_menu.as_ref().map(|m| {
+        (
+            m.pin_id,
+            m.anchor_cursor,
+            m.screen_pos,
+            m.window_size,
+            m.promoted,
+            m.opening_button_released,
+            m.focus_grace_since,
+            m.had_focus,
+        )
+    }) else {
         seepui_platform::hide_window_by_title(PIN_MENU_TITLE);
         ui.close_window();
         return;
@@ -574,8 +610,8 @@ pub fn render_menu(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
             PIN_MENU_TITLE,
             f64::from(screen_pos.0),
             f64::from(screen_pos.1),
-            f64::from(PIN_MENU_WINDOW_WIDTH),
-            f64::from(PIN_MENU_WINDOW_HEIGHT),
+            f64::from(window_size.0),
+            f64::from(window_size.1),
         )
         && let Some(menu) = app.state.pin_menu.as_mut()
     {
@@ -586,23 +622,46 @@ pub fn render_menu(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
     let mut actions = PinMenuActions::default();
 
     // The menu opens on right-button-down over the Pin window; Windows/macOS may keep focus on the
-    // Pin window until the right button is released. Wait until the opening button is up and
-    // focus has settled before treating focus loss as an outside click.
-    let opening_grace = opened_at.elapsed() < Duration::from_millis(250);
-    let button_held_on_open = opening_grace && seepui_platform::any_mouse_button_down();
-    if button_held_on_open {
-        ui.request_repaint_after(Duration::from_millis(16));
-    } else if !had_focus {
-        if ui.window_focused() {
+    // Pin window until the right button is released (even if held >250ms). Wait until the opening
+    // button is released before starting the focus-settlement grace window.
+    let any_btn_down = seepui_platform::any_mouse_button_down();
+    if !opening_button_released {
+        if any_btn_down {
+            ui.request_repaint_after(Duration::from_millis(16));
+        } else {
+            opening_button_released = true;
+            let now = Instant::now();
+            focus_grace_since = Some(now);
             if let Some(menu) = app.state.pin_menu.as_mut() {
-                menu.had_focus = true;
+                menu.opening_button_released = true;
+                menu.focus_grace_since = Some(now);
             }
-        } else if opening_grace {
             ui.focus_window();
             ui.request_repaint_after(Duration::from_millis(16));
         }
-    } else if !ui.window_focused() && ui.input().pointer.is_none() {
-        actions.dismiss = true;
+    }
+
+    if opening_button_released {
+        let in_focus_grace =
+            focus_grace_since.is_some_and(|t| t.elapsed() < Duration::from_millis(250));
+        if !had_focus {
+            if ui.window_focused() {
+                if let Some(menu) = app.state.pin_menu.as_mut() {
+                    menu.had_focus = true;
+                }
+            } else if in_focus_grace {
+                ui.focus_window();
+                ui.request_repaint_after(Duration::from_millis(16));
+            } else if any_btn_down && ui.input().pointer.is_none() {
+                // Fallback when the WM refused to focus the popup: an outside press still dismisses it.
+                actions.dismiss = true;
+            } else if ui.input().pointer.is_none() {
+                // Lightly poll for an outside click only in the rare case where the WM never granted focus.
+                ui.request_repaint_after(Duration::from_millis(60));
+            }
+        } else if !ui.window_focused() && ui.input().pointer.is_none() {
+            actions.dismiss = true;
+        }
     }
 
     if ui.take_key(Key::Escape) {
@@ -614,21 +673,46 @@ pub fn render_menu(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
     let theme_border = theme.border;
     let theme_muted = theme.muted_foreground;
 
+    let mut measured_card_h = 0.0_f32;
     ui.container(Style::column().w_fill().h_fill().p(2))
         .children(|ui| {
-            ui.container(
-                Style::column()
-                    .w(PIN_MENU_WIDTH)
-                    .p(6)
-                    .gap(4)
-                    .rounded(8)
-                    .bg(theme_surface)
-                    .border(1.0, theme_border),
-            )
-            .children(|ui| {
-                render_pin_menu_contents(ui, opacity, theme_muted, &mut actions);
-            });
+            let (_, card_resp) = ui
+                .container(
+                    Style::column()
+                        .w(PIN_MENU_WIDTH)
+                        .p(6)
+                        .gap(4)
+                        .rounded(8)
+                        .bg(theme_surface)
+                        .border(1.0, theme_border),
+                )
+                .children_with_response(|ui| {
+                    render_pin_menu_contents(ui, opacity, theme_muted, &mut actions);
+                });
+            measured_card_h = card_resp.rect().h;
         });
+
+    // Dynamically expand the floating menu window if larger system text scales make the card taller
+    // than the initial estimate, re-clamping against the monitor so the bottom button never clips.
+    if !actions.dismiss && measured_card_h > 1.0 {
+        let needed_h = (measured_card_h + 6.0).ceil().max(PIN_MENU_WINDOW_HEIGHT);
+        if (needed_h - window_size.1).abs() >= 2.0 {
+            let next_size = (window_size.0, needed_h);
+            let next_pos = app.compute_pin_menu_screen_pos(anchor_cursor, next_size);
+            if let Some(menu) = app.state.pin_menu.as_mut() {
+                menu.window_size = next_size;
+                menu.screen_pos = next_pos;
+            }
+            ui.set_window_size(next_size.0, next_size.1);
+            let _ = seepui_platform::set_window_frame_top_left(
+                PIN_MENU_TITLE,
+                f64::from(next_pos.0),
+                f64::from(next_pos.1),
+                f64::from(next_size.0),
+                f64::from(next_size.1),
+            );
+        }
+    }
 
     if let Some(alpha) = actions.opacity_preset
         && let Some(pin) = app.state.pins.get_mut(&pin_id)

@@ -1451,12 +1451,20 @@ impl PinWindowState {
 #[derive(Debug, Clone)]
 pub struct PinMenuState {
     pub pin_id: u64,
+    /// Original global logical cursor position `(x, y)` where the menu was requested (used to
+    /// re-clamp cleanly if the menu height grows dynamically under larger text scales).
+    pub anchor_cursor: (f32, f32),
     /// Desired global logical top-left screen position `(x, y)`.
     pub screen_pos: (f32, f32),
+    /// Current logical window dimensions `(w, h)` of the floating menu window.
+    pub window_size: (f32, f32),
     pub promoted: bool,
+    /// Becomes `true` once the opening right-click button has been released.
+    pub opening_button_released: bool,
+    /// Timestamp when the opening button was released, starting the focus-settlement grace window.
+    pub focus_grace_since: Option<Instant>,
     /// Becomes `true` once the menu has been focused after the opening right-click button is up.
     pub had_focus: bool,
-    pub opened_at: Instant,
 }
 
 /// The sample code image the Settings tab shows, rendered on the code image worker from the

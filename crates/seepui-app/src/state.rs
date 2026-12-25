@@ -1403,6 +1403,8 @@ pub struct PinWindowState {
     pub promoted: bool,
     pub drag: Option<ToolbarDragState>,
     pub last_window_size: (f32, f32),
+    /// Pending size from programmatic zoom/reset so we don't treat the pre-resize frame as a user border drag.
+    pub expected_window_size: Option<((f32, f32), Instant)>,
     pub last_click: Option<Instant>,
     pub context_menu_pos: Option<(f32, f32)>,
     pub hud_notice: Option<(String, Instant)>,
@@ -1432,6 +1434,7 @@ impl PinWindowState {
             promoted: false,
             drag: None,
             last_window_size: (w, h),
+            expected_window_size: None,
             last_click: None,
             context_menu_pos: None,
             hud_notice: None,

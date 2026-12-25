@@ -9,6 +9,92 @@ const DOUBLE_CLICK_MAX_GAP: Duration = Duration::from_millis(340);
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 4.0;
 const MIN_OPACITY: f32 = 0.2;
+const MAX_PIN_WIDTH: f32 = 2400.0;
+const MAX_PIN_HEIGHT: f32 = 1600.0;
+const MIN_PIN_EDGE: f32 = 48.0;
+
+/// Computes the logical `(min_size, max_size)` resize bounds for a Pin window.
+fn pin_resize_bounds(base: (f32, f32), is_scrollable: bool) -> ((f64, f64), (f64, f64)) {
+    let bw = base.0.max(MIN_PIN_EDGE);
+    let bh = base.1.max(MIN_PIN_EDGE);
+    if is_scrollable {
+        let min_w = (bw * MIN_ZOOM).max(MIN_PIN_EDGE).min(bw).round();
+        let min_h = (bh * MIN_ZOOM).max(60.0).min(bh).round();
+        let max_w = (bw * MAX_ZOOM).min(MAX_PIN_WIDTH).max(bw).round();
+        let max_h = MAX_PIN_HEIGHT.max(bh).round();
+        return (
+            (f64::from(min_w), f64::from(min_h)),
+            (f64::from(max_w), f64::from(max_h)),
+        );
+    }
+
+    let min_zoom = MIN_ZOOM.max(MIN_PIN_EDGE / bw).max(MIN_PIN_EDGE / bh).min(1.0);
+    let max_zoom = MAX_ZOOM
+        .min(MAX_PIN_WIDTH / bw)
+        .min(MAX_PIN_HEIGHT / bh)
+        .max(1.0);
+    let min_w = (bw * min_zoom).round().max(MIN_PIN_EDGE);
+    let min_h = (bh * min_zoom).round().max(MIN_PIN_EDGE);
+    let max_w = (bw * max_zoom).round().max(min_w);
+    let max_h = (bh * max_zoom).round().max(min_h);
+    (
+        (f64::from(min_w), f64::from(min_h)),
+        (f64::from(max_w), f64::from(max_h)),
+    )
+}
+
+/// Computes the target logical window size for a given `zoom` while preserving aspect ratio
+/// inside the Pin's min/max bounds.
+fn compute_zoomed_pin_size(base: (f32, f32), zoom: f32, is_scrollable: bool) -> (f32, f32, f32) {
+    let bw = base.0.max(MIN_PIN_EDGE);
+    let bh = base.1.max(MIN_PIN_EDGE);
+    if is_scrollable {
+        let z = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        let w = (bw * z).clamp(MIN_PIN_EDGE, MAX_PIN_WIDTH).round();
+        let h = (bh * z).clamp(60.0, MAX_PIN_HEIGHT).round();
+        return (w, h, w / bw);
+    }
+    let min_zoom = MIN_ZOOM.max(MIN_PIN_EDGE / bw).max(MIN_PIN_EDGE / bh).min(1.0);
+    let max_zoom = MAX_ZOOM
+        .min(MAX_PIN_WIDTH / bw)
+        .min(MAX_PIN_HEIGHT / bh)
+        .max(1.0);
+    let clamped_zoom = zoom.clamp(min_zoom, max_zoom);
+    let w = (bw * clamped_zoom).round().max(MIN_PIN_EDGE);
+    let h = (bh * clamped_zoom).round().max(MIN_PIN_EDGE);
+    (w, h, clamped_zoom)
+}
+
+/// Computes the rendered `(draw_w, draw_h)` of the pinned image inside the window's inner bounds.
+///
+/// When the OS enforces the locked aspect ratio (Windows `WM_SIZING`, macOS `setContentAspectRatio`,
+/// X11 `PAspect`), the image fills edge-to-edge without any 1px rounding seam. If a display server
+/// allows free-form resizing (e.g. Wayland), the image scales proportionally to fit without distortion.
+fn compute_pin_image_draw_size(
+    inner: (f32, f32),
+    img: (f32, f32),
+    is_scrollable: bool,
+) -> (f32, f32) {
+    let inner_w = inner.0.max(1.0);
+    let inner_h = inner.1.max(1.0);
+    let img_w = img.0.max(1.0);
+    let img_h = img.1.max(1.0);
+
+    if is_scrollable {
+        let draw_w = inner_w.max(40.0);
+        let draw_h = (draw_w * (img_h / img_w)).max(40.0);
+        return (draw_w, draw_h);
+    }
+
+    let img_aspect = img_w / img_h;
+    let win_aspect = inner_w / inner_h;
+    if ((win_aspect - img_aspect) / img_aspect).abs() <= 0.03 {
+        (inner_w, inner_h)
+    } else {
+        let fit = (inner_w / img_w).min(inner_h / img_h);
+        ((img_w * fit).max(1.0), (img_h * fit).max(1.0))
+    }
+}
 
 /// Renders a `snapit`-style frameless, always-on-top pinned screenshot window across macOS, Windows, and Linux:
 /// - Pure edge-to-edge image with zero title bar chrome, opened at the exact selection position & size
@@ -22,32 +108,79 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
     let title = pin_window_title(pin_id);
     let native_drag = seepui_platform::supports_native_window_drag();
 
-    // Promote native floating Pin window on first frame to its exact original screen position & size.
+    // Promote native floating Pin window on first frame to its exact original screen position & size,
+    // and attach synchronous OS-level resize constraints (locked aspect ratio + min/max bounds).
     if let Some(pin) = app.state.pins.get_mut(&pin_id) {
         if !pin.promoted {
             let (w, h) = pin.last_window_size;
-            if let Some((x, y)) = pin.initial_screen_pos {
-                if seepui_platform::promote_pin_window(
+            let did_promote = if let Some((x, y)) = pin.initial_screen_pos {
+                seepui_platform::promote_pin_window(
                     &title,
                     f64::from(x),
                     f64::from(y),
                     f64::from(w),
                     f64::from(h),
-                ) {
-                    pin.promoted = true;
-                }
+                )
             } else if let Some((x, y, fw, fh)) = seepui_platform::get_window_frame_top_left(&title)
             {
-                if seepui_platform::promote_pin_window(&title, x, y, fw, fh) {
-                    pin.promoted = true;
-                }
+                seepui_platform::promote_pin_window(&title, x, y, fw, fh)
             } else {
+                true
+            };
+            if did_promote {
                 pin.promoted = true;
+                let aspect = (!pin.is_scrollable).then_some((
+                    f64::from(pin.base_logical_size.0),
+                    f64::from(pin.base_logical_size.1),
+                ));
+                let (min_size, max_size) = pin_resize_bounds(pin.base_logical_size, pin.is_scrollable);
+                let _ = seepui_platform::set_pin_window_resize_constraints(
+                    &title, aspect, min_size, max_size,
+                );
             }
         }
     } else {
         ui.close_window();
         return;
+    }
+
+    // Sync Pin state when the user resizes the window directly by dragging its edges/corners.
+    let (live_w, live_h) = ui.window_size();
+    if live_w >= 16.0
+        && live_h >= 16.0
+        && let Some(pin) = app.state.pins.get_mut(&pin_id)
+        && pin.promoted
+    {
+        let mut accept_live_resize = true;
+        if let Some(((exp_w, exp_h), at)) = pin.expected_window_size {
+            if (live_w - exp_w).abs() <= 2.0 && (live_h - exp_h).abs() <= 2.0 {
+                pin.expected_window_size = None;
+                pin.last_window_size = (live_w, live_h);
+                accept_live_resize = false;
+            } else if at.elapsed() >= Duration::from_millis(180) {
+                pin.expected_window_size = None;
+            } else {
+                accept_live_resize = false;
+            }
+        }
+        if accept_live_resize
+            && ((live_w - pin.last_window_size.0).abs() >= 1.0
+                || (live_h - pin.last_window_size.1).abs() >= 1.0)
+        {
+            pin.last_window_size = (live_w, live_h);
+            pin.drag = None;
+            let raw_zoom = if pin.is_scrollable {
+                live_w / pin.base_logical_size.0.max(1.0)
+            } else {
+                (live_w / pin.base_logical_size.0.max(1.0))
+                    .min(live_h / pin.base_logical_size.1.max(1.0))
+            };
+            pin.zoom = raw_zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+            pin.hud_notice = Some((
+                format!("{}%", (pin.zoom * 100.0).round() as u32),
+                Instant::now(),
+            ));
+        }
     }
 
     // Keyboard shortcuts: Esc / Cmd+W close, Cmd+C copy, Cmd+=/−/0 zoom.
@@ -150,20 +283,20 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
     let mut new_opacity_preset: Option<f32> = None;
     if reset_zoom || zoom_delta_factor.is_some() {
         if let Some(pin) = app.state.pins.get_mut(&pin_id) {
-            let next_zoom = if reset_zoom {
+            let desired_zoom = if reset_zoom {
                 1.0
             } else {
-                (pin.zoom * zoom_delta_factor.unwrap_or(1.0)).clamp(MIN_ZOOM, MAX_ZOOM)
+                pin.zoom * zoom_delta_factor.unwrap_or(1.0)
             };
-            if (next_zoom - pin.zoom).abs() > 0.001 {
+            let (new_w, new_h, next_zoom) =
+                compute_zoomed_pin_size(pin.base_logical_size, desired_zoom, pin.is_scrollable);
+            if (next_zoom - pin.zoom).abs() > 0.001
+                || (new_w - pin.last_window_size.0).abs() >= 1.0
+                || (new_h - pin.last_window_size.1).abs() >= 1.0
+            {
                 pin.zoom = next_zoom;
-                let new_w = (pin.base_logical_size.0 * pin.zoom)
-                    .clamp(80.0, 2400.0)
-                    .round();
-                let new_h = (pin.base_logical_size.1 * pin.zoom)
-                    .clamp(60.0, 1600.0)
-                    .round();
                 pin.last_window_size = (new_w, new_h);
+                pin.expected_window_size = Some(((new_w, new_h), Instant::now()));
                 pin.hud_notice = Some((
                     format!("{}%", (pin.zoom * 100.0).round() as u32),
                     Instant::now(),
@@ -199,10 +332,20 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
         } else {
             None
         };
+        let render_w = if live_w >= 16.0 {
+            live_w
+        } else {
+            pin.last_window_size.0
+        };
+        let render_h = if live_h >= 16.0 {
+            live_h
+        } else {
+            pin.last_window_size.1
+        };
         (
             pin.bitmap.clone(),
-            pin.last_window_size.0,
-            pin.last_window_size.1,
+            render_w,
+            render_h,
             pin.image_size.0.max(1) as f32,
             pin.image_size.1.max(1) as f32,
             pin.opacity,
@@ -234,30 +377,32 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
 
     // Opacity is applied ONLY to the pinned image + frame container on the transparent window,
     // leaving the right-click context menu and HUD overlays completely unaffected (100% opaque).
-    let mut outer = ui.container(
-        Style::column()
-            .w_fill()
-            .h_fill()
-            .opacity(opacity)
-            .border(1.0, theme_border_strong),
-    );
+    let mut outer_style = Style::column()
+        .w_fill()
+        .h_fill()
+        .opacity(opacity)
+        .border(1.0, theme_border_strong);
+    if !is_scrollable {
+        outer_style = outer_style.items_center().justify_center();
+    }
+    let mut outer = ui.container(outer_style);
     if !native_drag {
         outer = outer.drag_window();
     }
 
+    let inner_w = (win_w - 2.0).max(1.0);
+    let inner_h = (win_h - 2.0).max(1.0);
+    let (draw_w, draw_h) = compute_pin_image_draw_size((inner_w, inner_h), (img_w, img_h), is_scrollable);
+
     let (_, img_resp) = outer.children_with_response(|ui| {
         if let Some(bmp) = bitmap.as_ref() {
             if is_scrollable {
-                let draw_w = win_w.max(40.0);
-                let draw_h = (draw_w * (img_h / img_w)).max(40.0);
                 ui.scroll()
                     .style(Style::column().w_fill().h_fill())
                     .children(|ui| {
                         ui.image(bmp).size(draw_w, draw_h).alt(t!("pin-image-alt"));
                     });
             } else {
-                let draw_w = win_w.max(40.0);
-                let draw_h = win_h.max(40.0);
                 ui.image(bmp).size(draw_w, draw_h).alt(t!("pin-image-alt"));
             }
         }
@@ -455,6 +600,7 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
                 pin.base_logical_size.1.round(),
             );
             pin.last_window_size = (new_w, new_h);
+            pin.expected_window_size = Some(((new_w, new_h), Instant::now()));
             pin.hud_notice = Some(("100%".to_owned(), Instant::now()));
             ui.set_window_size(new_w, new_h);
             if let Some((wx, wy, _, _)) = seepui_platform::get_window_frame_top_left(&title) {
@@ -513,6 +659,45 @@ mod tests {
                 .style(Style::column().w(50.0).h(50.0).bg(Color::hex(0x1e293b)))
                 .children(|_| {});
         }
+    }
+
+    use super::{compute_pin_image_draw_size, compute_zoomed_pin_size, pin_resize_bounds};
+
+    #[test]
+    fn pin_image_draw_size_scales_with_window_and_preserves_aspect_on_free_resize() {
+        // Aspect-locked resize fills edge-to-edge cleanly.
+        assert_eq!(
+            compute_pin_image_draw_size((400.0, 200.0), (800.0, 400.0), false),
+            (400.0, 200.0)
+        );
+        // 1px rounding tolerance still fills edge-to-edge without a transparent sliver.
+        assert_eq!(
+            compute_pin_image_draw_size((401.0, 200.0), (800.0, 400.0), false),
+            (401.0, 200.0)
+        );
+        // Free-form resize (e.g. Wayland WM ignoring PAspect) fits proportionally without stretching.
+        assert_eq!(
+            compute_pin_image_draw_size((400.0, 400.0), (800.0, 400.0), false),
+            (400.0, 200.0)
+        );
+        // Scrollable tall pin matches viewport width and preserves full image aspect ratio.
+        assert_eq!(
+            compute_pin_image_draw_size((300.0, 500.0), (600.0, 3000.0), true),
+            (300.0, 1500.0)
+        );
+    }
+
+    #[test]
+    fn pin_zoom_and_bounds_preserve_aspect_ratio_when_clamped() {
+        let base = (400.0, 200.0);
+        let ((min_w, min_h), (max_w, max_h)) = pin_resize_bounds(base, false);
+        assert_eq!((min_w, min_h), (100.0, 50.0));
+        assert_eq!((max_w, max_h), (1600.0, 800.0));
+
+        // Clamping extreme zoom-out preserves 2:1 ratio instead of distorting one axis.
+        let (w, h, z) = compute_zoomed_pin_size(base, 0.05, false);
+        assert_eq!((w, h), (100.0, 50.0));
+        assert!((z - 0.25).abs() < 1e-4);
     }
 
     #[test]

@@ -343,6 +343,32 @@ pub fn promote_pin_window(
     true
 }
 
+pub fn set_pin_window_resize_constraints(
+    title: &str,
+    aspect: Option<(f64, f64)>,
+    min_logical: (f64, f64),
+    max_logical: (f64, f64),
+) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let Some(win) = find_window_by_title(mtm, title) else {
+        return false;
+    };
+    win.setContentMinSize(NSSize::new(min_logical.0.max(1.0), min_logical.1.max(1.0)));
+    win.setContentMaxSize(NSSize::new(
+        max_logical.0.max(min_logical.0),
+        max_logical.1.max(min_logical.1),
+    ));
+    if let Some((aw, ah)) = aspect
+        && aw > 0.0
+        && ah > 0.0
+    {
+        win.setContentAspectRatio(NSSize::new(aw, ah));
+    }
+    true
+}
+
 pub fn set_window_alpha(title: &str, alpha: f64) -> bool {
     let Some(mtm) = MainThreadMarker::new() else {
         return false;

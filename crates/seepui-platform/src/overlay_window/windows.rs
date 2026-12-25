@@ -9,10 +9,14 @@
 //! - Zero-flash instant hide (`SW_HIDE`) on Esc/Enter/Confirm/Save/Pin
 //! - Smooth deferred screen-space dragging + native opacity (`Alt+Wheel`) + auto-scroll wheel injection
 
+use std::collections::HashMap;
 use std::mem::size_of;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
-use windows::Win32::Foundation::{COLORREF, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SetLastError, WIN32_ERROR, WPARAM};
+use windows::Win32::Foundation::{
+    COLORREF, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SetLastError,
+    WIN32_ERROR, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{
     DWM_WINDOW_CORNER_PREFERENCE, DWMWA_CLOAK, DWMWA_TRANSITIONS_FORCEDISABLED,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
@@ -27,17 +31,20 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_CONTROL, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MBUTTON, VK_MENU,
     VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CHILDID_SELF, EVENT_OBJECT_SHOW, GA_ROOT, GetAncestor, GetSystemMetrics, HICON, ICON_BIG,
-    IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED, LoadImageW, OBJID_WINDOW, SM_CXICON, SM_CYICON,
-    SM_SWAPBUTTON, SendMessageW, WINEVENT_OUTOFCONTEXT, WM_GETICON, WM_SETICON,
-    EnumWindows, GW_HWNDNEXT, GWL_EXSTYLE, GWLP_HWNDPARENT, GetCursorPos, GetTopWindow, GetWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST,
-    IsWindowVisible, LWA_ALPHA, SMTO_ABORTIFHUNG, SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW, SetCursorPos,
-    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WHEEL_DELTA, WM_MOUSEWHEEL, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    CHILDID_SELF, EVENT_OBJECT_SHOW, EnumWindows, GA_ROOT, GW_HWNDNEXT, GWL_EXSTYLE,
+    GWLP_HWNDPARENT, GetAncestor, GetClientRect, GetCursorPos, GetSystemMetrics, GetTopWindow,
+    GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HICON,
+    HWND_TOPMOST, ICON_BIG, IMAGE_ICON, IsWindowVisible, LR_DEFAULTCOLOR, LR_SHARED, LWA_ALPHA,
+    LoadImageW, MINMAXINFO, OBJID_WINDOW, SM_CXICON, SM_CYICON, SM_SWAPBUTTON, SMTO_ABORTIFHUNG,
+    SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SendMessageTimeoutW, SendMessageW, SetCursorPos, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, WDA_EXCLUDEFROMCAPTURE, WHEEL_DELTA, WINEVENT_OUTOFCONTEXT, WM_GETICON,
+    WM_GETMINMAXINFO, WM_MOUSEWHEEL, WM_NCDESTROY, WM_SETICON, WM_SIZING, WMSZ_BOTTOM,
+    WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT,
+    WMSZ_TOPRIGHT, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -722,10 +729,279 @@ pub fn post_scroll_wheel_at(logical_x: f64, logical_y: f64, delta_pixels: i32) -
     unsafe { SendInput(&[input], size_of::<INPUT>() as i32) == 1 }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct PinResizeConstraint {
+    aspect: Option<f64>,
+    min_logical: (f64, f64),
+    max_logical: (f64, f64),
+}
+
+const PIN_RESIZE_SUBCLASS_ID: usize = 0x5350_5049;
+
+fn pin_resize_constraints() -> &'static Mutex<HashMap<isize, PinResizeConstraint>> {
+    static CONSTRAINTS: OnceLock<Mutex<HashMap<isize, PinResizeConstraint>>> = OnceLock::new();
+    CONSTRAINTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Synchronously adjusts a Win32 `WM_SIZING` proposed rectangle to preserve `aspect` (client
+/// width / client height) and stay within `[min_px, max_px]` while anchoring the opposite edge or
+/// corner.
+fn constrain_sizing_rect(
+    edge: u32,
+    rect: RECT,
+    deco: (i32, i32),
+    aspect: f64,
+    min_px: (f64, f64),
+    max_px: (f64, f64),
+) -> RECT {
+    let (deco_w, deco_h) = (deco.0.max(0), deco.1.max(0));
+    let raw_w = f64::from((rect.right - rect.left - deco_w).max(1));
+    let raw_h = f64::from((rect.bottom - rect.top - deco_h).max(1));
+
+    let min_w = min_px.0.max(1.0);
+    let min_h = min_px.1.max(1.0);
+    let max_w = max_px.0.max(min_w);
+    let max_h = max_px.1.max(min_h);
+
+    let eff_min_w = min_w.max(min_h * aspect);
+    let eff_max_w = max_w.min(max_h * aspect).max(eff_min_w);
+
+    let target_client_w = match edge {
+        WMSZ_LEFT | WMSZ_RIGHT => raw_w,
+        WMSZ_TOP | WMSZ_BOTTOM => raw_h * aspect,
+        _ => {
+            // Orthogonal projection of `(raw_w, raw_h)` onto the aspect ray `(W, W / aspect)`:
+            // smooth and monotonic in both axes with no jump across the diagonal.
+            (raw_w * aspect + raw_h) * aspect / (aspect * aspect + 1.0)
+        }
+    }
+    .clamp(eff_min_w, eff_max_w);
+
+    let final_w = target_client_w.round().max(1.0) as i32 + deco_w;
+    let final_h = (target_client_w / aspect).round().max(1.0) as i32 + deco_h;
+
+    let mut out = rect;
+    match edge {
+        WMSZ_LEFT => {
+            out.left = out.right - final_w;
+            out.bottom = out.top + final_h;
+        }
+        WMSZ_RIGHT => {
+            out.right = out.left + final_w;
+            out.bottom = out.top + final_h;
+        }
+        WMSZ_TOP => {
+            out.top = out.bottom - final_h;
+            out.right = out.left + final_w;
+        }
+        WMSZ_BOTTOM => {
+            out.bottom = out.top + final_h;
+            out.right = out.left + final_w;
+        }
+        WMSZ_TOPLEFT => {
+            out.left = out.right - final_w;
+            out.top = out.bottom - final_h;
+        }
+        WMSZ_TOPRIGHT => {
+            out.right = out.left + final_w;
+            out.top = out.bottom - final_h;
+        }
+        WMSZ_BOTTOMLEFT => {
+            out.left = out.right - final_w;
+            out.bottom = out.top + final_h;
+        }
+        WMSZ_BOTTOMRIGHT => {
+            out.right = out.left + final_w;
+            out.bottom = out.top + final_h;
+        }
+        _ => {
+            out.right = out.left + final_w;
+            out.bottom = out.top + final_h;
+        }
+    }
+    out
+}
+
+fn non_client_overhead(hwnd: HWND) -> (i32, i32) {
+    let mut win_rect = RECT::default();
+    let mut client_rect = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut win_rect) }.is_ok()
+        && unsafe { GetClientRect(hwnd, &mut client_rect) }.is_ok()
+    {
+        let deco_w = (win_rect.right - win_rect.left) - (client_rect.right - client_rect.left);
+        let deco_h = (win_rect.bottom - win_rect.top) - (client_rect.bottom - client_rect.top);
+        (deco_w.max(0), deco_h.max(0))
+    } else {
+        (0, 0)
+    }
+}
+
+unsafe extern "system" fn pin_resize_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    subclass_id: usize,
+    _ref_data: usize,
+) -> LRESULT {
+    match msg {
+        WM_NCDESTROY => {
+            if let Ok(mut map) = pin_resize_constraints().lock() {
+                map.remove(&(hwnd.0 as isize));
+            }
+            let _ = unsafe {
+                RemoveWindowSubclass(hwnd, Some(pin_resize_subclass_proc), subclass_id)
+            };
+        }
+        WM_GETMINMAXINFO => {
+            let constraint = pin_resize_constraints()
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&(hwnd.0 as isize)).copied());
+            if let Some(c) = constraint {
+                let res = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+                let scale = dpi_scale_for_hwnd(hwnd);
+                let (deco_w, deco_h) = non_client_overhead(hwnd);
+                let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
+                info.ptMinTrackSize.x = (c.min_logical.0 * scale).round().max(1.0) as i32 + deco_w;
+                info.ptMinTrackSize.y = (c.min_logical.1 * scale).round().max(1.0) as i32 + deco_h;
+                info.ptMaxTrackSize.x = (c.max_logical.0 * scale)
+                    .round()
+                    .max(f64::from(info.ptMinTrackSize.x)) as i32
+                    + deco_w;
+                info.ptMaxTrackSize.y = (c.max_logical.1 * scale)
+                    .round()
+                    .max(f64::from(info.ptMinTrackSize.y)) as i32
+                    + deco_h;
+                return res;
+            }
+        }
+        WM_SIZING => {
+            let constraint = pin_resize_constraints()
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&(hwnd.0 as isize)).copied());
+            if let Some(c) = constraint
+                && let Some(aspect) = c.aspect
+                && aspect.is_finite()
+                && aspect > 0.0
+            {
+                let scale = dpi_scale_for_hwnd(hwnd);
+                let deco = non_client_overhead(hwnd);
+                let rect = unsafe { &mut *(lparam.0 as *mut RECT) };
+                *rect = constrain_sizing_rect(
+                    wparam.0 as u32,
+                    *rect,
+                    deco,
+                    aspect,
+                    (c.min_logical.0 * scale, c.min_logical.1 * scale),
+                    (c.max_logical.0 * scale, c.max_logical.1 * scale),
+                );
+                return LRESULT(1);
+            }
+        }
+        _ => {}
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+pub fn set_pin_window_resize_constraints(
+    title: &str,
+    aspect: Option<(f64, f64)>,
+    min_logical: (f64, f64),
+    max_logical: (f64, f64),
+) -> bool {
+    let Some(hwnd) = find_hwnd_by_title(title) else {
+        return false;
+    };
+    let ratio = aspect.and_then(|(w, h)| (w > 0.0 && h > 0.0).then_some(w / h));
+    if let Ok(mut map) = pin_resize_constraints().lock() {
+        map.insert(
+            hwnd.0 as isize,
+            PinResizeConstraint {
+                aspect: ratio,
+                min_logical,
+                max_logical,
+            },
+        );
+    }
+    unsafe {
+        SetWindowSubclass(
+            hwnd,
+            Some(pin_resize_subclass_proc),
+            PIN_RESIZE_SUBCLASS_ID,
+            0,
+        )
+        .as_bool()
+    }
+}
+
 pub fn set_capture_ime_window_level(
     _overlay_titles: &[String],
     _toolbar_title: Option<&str>,
     _ime_active: bool,
 ) -> bool {
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wm_sizing_preserves_aspect_ratio_and_anchors_opposite_edge() {
+        let aspect = 2.0; // 2:1 landscape image
+        let min_px = (80.0, 40.0);
+        let max_px = (2400.0, 1200.0);
+
+        // Dragging right edge wider adjusts bottom while keeping left and top fixed.
+        let r = constrain_sizing_rect(
+            WMSZ_RIGHT,
+            RECT {
+                left: 100,
+                top: 200,
+                right: 500, // width = 400
+                bottom: 350,
+            },
+            (0, 0),
+            aspect,
+            min_px,
+            max_px,
+        );
+        assert_eq!((r.left, r.top, r.right, r.bottom), (100, 200, 500, 400));
+
+        // Dragging top-left corner keeps bottom-right (500, 400) anchored.
+        let tl = constrain_sizing_rect(
+            WMSZ_TOPLEFT,
+            RECT {
+                left: 300,
+                top: 300,
+                right: 500,
+                bottom: 400,
+            },
+            (0, 0),
+            aspect,
+            min_px,
+            max_px,
+        );
+        assert_eq!((tl.right, tl.bottom), (500, 400));
+        assert_eq!(tl.right - tl.left, 200);
+        assert_eq!(tl.bottom - tl.top, 100);
+
+        // Shrinking below minimum clamps both axes while keeping aspect ratio intact.
+        let tiny = constrain_sizing_rect(
+            WMSZ_BOTTOMRIGHT,
+            RECT {
+                left: 0,
+                top: 0,
+                right: 10,
+                bottom: 10,
+            },
+            (0, 0),
+            aspect,
+            min_px,
+            max_px,
+        );
+        assert_eq!((tiny.right - tiny.left, tiny.bottom - tiny.top), (80, 40));
+    }
 }

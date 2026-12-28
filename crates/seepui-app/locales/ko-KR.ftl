@@ -204,6 +204,14 @@ settings-update-up-to-date = 최신 버전입니다
 settings-update-available = 새 버전 { $version }을(를) 사용할 수 있습니다
 settings-update-download = 다운로드
 settings-update-failed = 업데이트 확인 실패: { $error }
+settings-update-install = 업데이트 후 재시작
+settings-update-release-page = 릴리스 노트
+settings-update-downloading = 다운로드 중…
+settings-update-installing = 업데이트 검증 및 설치 중…
+settings-update-restarting = 업데이트 완료, 재시작하는 중…
+settings-update-cancel = 취소
+settings-update-retry = 다시 시도
+settings-update-install-failed = 업데이트 실패: { $error }
 
 # Toolbar settings tab
 settings-tab-toolbar = 툴바

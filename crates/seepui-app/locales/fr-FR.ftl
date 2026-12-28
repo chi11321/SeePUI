@@ -204,6 +204,14 @@ settings-update-up-to-date = Vous utilisez la dernière version
 settings-update-available = Nouvelle version { $version } disponible
 settings-update-download = Télécharger
 settings-update-failed = Échec de la recherche de mises à jour : { $error }
+settings-update-install = Mettre à jour et redémarrer
+settings-update-release-page = Notes de version
+settings-update-downloading = Téléchargement en cours…
+settings-update-installing = Vérification et installation de la mise à jour…
+settings-update-restarting = Mise à jour prête, redémarrage…
+settings-update-cancel = Annuler
+settings-update-retry = Réessayer
+settings-update-install-failed = Échec de la mise à jour : { $error }
 
 # Toolbar settings tab
 settings-tab-toolbar = Barre d'outils

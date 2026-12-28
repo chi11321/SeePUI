@@ -75,6 +75,8 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
     let mut language_changed: Option<String> = None;
     let mut download_requested: Option<OcrDownloadTarget> = None;
     let mut check_update_requested = false;
+    let mut install_update_requested = false;
+    let mut cancel_update_requested = false;
     let mut open_update_url: Option<String> = None;
     let mut history_actions = HistoryUiActions::default();
 
@@ -178,8 +180,8 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
         _ => {}
     }
 
-    if matches!(app.state.update_status, UpdateStatus::Checking) {
-        ui.request_repaint_after(Duration::from_millis(150));
+    if app.state.update_status.is_busy() {
+        ui.request_repaint_after(Duration::from_millis(120));
     }
 
     if app
@@ -600,76 +602,244 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                         render_section_header(ui, t!("settings-update-section"));
 
                                         ui.container(
-                                            Style::column().w_fill().p(14).rounded(12).gap(8),
+                                            Style::column().w_fill().p(14).rounded(12).gap(10),
                                         )
                                         .bg_surface()
                                         .bordered()
                                         .children(|ui| {
-                                            let checking = matches!(
-                                                app.state.update_status,
-                                                UpdateStatus::Checking
-                                            );
+                                            let update_busy = app.state.update_status.is_busy();
                                             ui.container(
                                                 Style::row().w_fill().items_center().gap(12),
                                             )
-                                            .children(
-                                                |ui| {
-                                                    ui.text(t!(
-                                                        "settings-update-current",
-                                                        version = env!("CARGO_PKG_VERSION")
-                                                    ));
-                                                    ui.spacer();
-                                                    if !checking
-                                                        && ui
-                                                            .button(t!("settings-update-check"))
-                                                            .small()
-                                                            .clicked()
-                                                    {
-                                                        check_update_requested = true;
-                                                    }
-                                                },
-                                            );
-                                            let status_line = match &app.state.update_status {
-                                                UpdateStatus::Idle => None,
-                                                UpdateStatus::Checking => {
-                                                    Some(t!("settings-update-checking").to_string())
+                                            .children(|ui| {
+                                                ui.text(t!(
+                                                    "settings-update-current",
+                                                    version = env!("CARGO_PKG_VERSION")
+                                                ));
+                                                ui.spacer();
+                                                if !update_busy
+                                                    && ui
+                                                        .button(t!("settings-update-check"))
+                                                        .small()
+                                                        .clicked()
+                                                {
+                                                    check_update_requested = true;
                                                 }
-                                                UpdateStatus::UpToDate => Some(
-                                                    t!("settings-update-up-to-date").to_string(),
-                                                ),
-                                                UpdateStatus::Available { version, .. } => Some(
-                                                    t!(
+                                            });
+
+                                            match &app.state.update_status {
+                                                UpdateStatus::Idle => {}
+                                                UpdateStatus::Checking => {
+                                                    ui.container(Style::row().w_fill())
+                                                        .text_size(12)
+                                                        .text_color(muted)
+                                                        .children(|ui| {
+                                                            ui.text(t!("settings-update-checking"));
+                                                        });
+                                                }
+                                                UpdateStatus::UpToDate => {
+                                                    ui.container(Style::row().w_fill())
+                                                        .text_size(12)
+                                                        .text_color(muted)
+                                                        .children(|ui| {
+                                                            ui.text(t!(
+                                                                "settings-update-up-to-date"
+                                                            ));
+                                                        });
+                                                }
+                                                UpdateStatus::Available {
+                                                    release,
+                                                    can_self_update,
+                                                } => {
+                                                    let mut label = t!(
                                                         "settings-update-available",
-                                                        version = version.clone()
+                                                        version = release.version.clone()
                                                     )
-                                                    .to_string(),
-                                                ),
-                                                UpdateStatus::Failed(e) => Some(
-                                                    t!("settings-update-failed", error = e.clone())
-                                                        .to_string(),
-                                                ),
-                                            };
-                                            if let Some(line) = status_line {
-                                                ui.container(
-                                                    Style::row().w_fill().items_center().gap(12),
-                                                )
-                                                .text_size(12)
-                                                .text_color(muted)
-                                                .children(|ui| {
-                                                    ui.text(line);
-                                                    if let UpdateStatus::Available { url, .. } =
-                                                        &app.state.update_status
+                                                    .to_string();
+                                                    if let Some(asset) = release.asset.as_ref()
+                                                        && asset.size > 0
                                                     {
+                                                        label.push_str(&format!(
+                                                            " ({:.1} MB)",
+                                                            asset.size as f64 / 1_048_576.0
+                                                        ));
+                                                    }
+                                                    ui.container(
+                                                        Style::row()
+                                                            .w_fill()
+                                                            .items_center()
+                                                            .gap(8),
+                                                    )
+                                                    .text_size(12)
+                                                    .text_color(muted)
+                                                    .children(|ui| {
+                                                        ui.text(label);
                                                         ui.spacer();
-                                                        if ui
+                                                        if *can_self_update {
+                                                            if ui
+                                                                .button(t!(
+                                                                    "settings-update-release-page"
+                                                                ))
+                                                                .small()
+                                                                .outline()
+                                                                .clicked()
+                                                            {
+                                                                open_update_url =
+                                                                    Some(release.url.clone());
+                                                            }
+                                                            if ui
+                                                                .button(t!(
+                                                                    "settings-update-install"
+                                                                ))
+                                                                .small()
+                                                                .primary()
+                                                                .clicked()
+                                                            {
+                                                                install_update_requested = true;
+                                                            }
+                                                        } else if ui
                                                             .button(t!("settings-update-download"))
                                                             .small()
                                                             .clicked()
                                                         {
-                                                            open_update_url = Some(url.clone());
+                                                            open_update_url =
+                                                                Some(release.url.clone());
                                                         }
-                                                    }
-                                                });
+                                                    });
+                                                }
+                                                UpdateStatus::Downloading {
+                                                    downloaded_bytes,
+                                                    total_bytes,
+                                                    ..
+                                                } => {
+                                                    let frac =
+                                                        app.state.update_status.download_fraction();
+                                                    let pct = (frac * 100.0).round() as u32;
+                                                    let size_note = match total_bytes {
+                                                        Some(tot) if *tot > 0 => format!(
+                                                            "{pct}% ({:.1}/{:.1} MB)",
+                                                            *downloaded_bytes as f64 / 1_048_576.0,
+                                                            *tot as f64 / 1_048_576.0
+                                                        ),
+                                                        _ if *downloaded_bytes > 0 => format!(
+                                                            "{:.1} MB",
+                                                            *downloaded_bytes as f64 / 1_048_576.0
+                                                        ),
+                                                        _ => String::new(),
+                                                    };
+                                                    ui.container(
+                                                        Style::row()
+                                                            .w_fill()
+                                                            .items_center()
+                                                            .gap(8),
+                                                    )
+                                                    .text_size(12)
+                                                    .text_color(muted)
+                                                    .children(|ui| {
+                                                        ui.text(t!("settings-update-downloading"));
+                                                        ui.spacer();
+                                                        if !size_note.is_empty() {
+                                                            ui.text(size_note);
+                                                        }
+                                                        if ui
+                                                            .button(t!("settings-update-cancel"))
+                                                            .small()
+                                                            .outline()
+                                                            .clicked()
+                                                        {
+                                                            cancel_update_requested = true;
+                                                        }
+                                                    });
+
+                                                    let bar_w = 420.0_f32;
+                                                    let fill_w = (bar_w * frac).max(6.0);
+                                                    ui.canvas(bar_w as u32, 6).paint(|p| {
+                                                        p.rounded(
+                                                            cpui::Rect::new(0.0, 0.0, bar_w, 6.0),
+                                                            3.0,
+                                                            Color::hex(0x334155).alpha(0.35),
+                                                        );
+                                                        p.rounded(
+                                                            cpui::Rect::new(0.0, 0.0, fill_w, 6.0),
+                                                            3.0,
+                                                            accent,
+                                                        );
+                                                    });
+                                                }
+                                                UpdateStatus::Installing { .. } => {
+                                                    ui.container(Style::row().w_fill())
+                                                        .text_size(12)
+                                                        .text_color(muted)
+                                                        .children(|ui| {
+                                                            ui.text(t!(
+                                                                "settings-update-installing"
+                                                            ));
+                                                        });
+                                                }
+                                                UpdateStatus::Restarting { .. } => {
+                                                    ui.container(Style::row().w_fill())
+                                                        .text_size(12)
+                                                        .text_color(accent)
+                                                        .children(|ui| {
+                                                            ui.text(t!(
+                                                                "settings-update-restarting"
+                                                            ));
+                                                        });
+                                                }
+                                                UpdateStatus::Failed {
+                                                    error,
+                                                    release,
+                                                    can_self_update,
+                                                } => {
+                                                    let msg = if release.is_some() {
+                                                        t!(
+                                                            "settings-update-install-failed",
+                                                            error = error.clone()
+                                                        )
+                                                        .to_string()
+                                                    } else {
+                                                        t!(
+                                                            "settings-update-failed",
+                                                            error = error.clone()
+                                                        )
+                                                        .to_string()
+                                                    };
+                                                    ui.container(
+                                                        Style::row()
+                                                            .w_fill()
+                                                            .items_center()
+                                                            .gap(8),
+                                                    )
+                                                    .text_size(12)
+                                                    .text_color(Color::hex(0xf59e0b))
+                                                    .children(|ui| {
+                                                        ui.text(msg);
+                                                        if let Some(rel) = release.as_ref() {
+                                                            ui.spacer();
+                                                            if ui
+                                                                .button(t!(
+                                                                    "settings-update-download"
+                                                                ))
+                                                                .small()
+                                                                .outline()
+                                                                .clicked()
+                                                            {
+                                                                open_update_url =
+                                                                    Some(rel.url.clone());
+                                                            }
+                                                            if *can_self_update
+                                                                && ui
+                                                                    .button(t!(
+                                                                        "settings-update-retry"
+                                                                    ))
+                                                                    .small()
+                                                                    .clicked()
+                                                            {
+                                                                install_update_requested = true;
+                                                            }
+                                                        }
+                                                    });
+                                                }
                                             }
                                         });
 
@@ -1420,6 +1590,12 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
 
     if check_update_requested {
         app.start_update_check();
+    }
+    if install_update_requested {
+        app.start_update_install();
+    }
+    if cancel_update_requested {
+        app.cancel_update_install();
     }
     if let Some(url) = open_update_url {
         seepui_platform::open_url(&url);

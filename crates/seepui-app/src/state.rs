@@ -344,7 +344,7 @@ fn build_code_image_preview_lines(source: &str) -> Vec<String> {
     out
 }
 
-/// Progress of the manual "Check for updates" action shown in Settings → General.
+/// Progress of the "Check for updates" and in-place self-update workflow in Settings → General.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum UpdateStatus {
     #[default]
@@ -352,10 +352,48 @@ pub enum UpdateStatus {
     Checking,
     UpToDate,
     Available {
-        version: String,
-        url: String,
+        release: crate::update::ReleaseInfo,
+        can_self_update: bool,
     },
-    Failed(String),
+    Downloading {
+        release: crate::update::ReleaseInfo,
+        downloaded_bytes: u64,
+        total_bytes: Option<u64>,
+    },
+    Installing {
+        release: crate::update::ReleaseInfo,
+    },
+    Restarting {
+        version: String,
+    },
+    Failed {
+        error: String,
+        release: Option<crate::update::ReleaseInfo>,
+        can_self_update: bool,
+    },
+}
+
+impl UpdateStatus {
+    pub fn is_busy(&self) -> bool {
+        matches!(
+            self,
+            Self::Checking
+                | Self::Downloading { .. }
+                | Self::Installing { .. }
+                | Self::Restarting { .. }
+        )
+    }
+
+    pub fn download_fraction(&self) -> f32 {
+        match self {
+            Self::Downloading {
+                downloaded_bytes,
+                total_bytes: Some(total),
+                ..
+            } if *total > 0 => (*downloaded_bytes as f64 / *total as f64).clamp(0.0, 1.0) as f32,
+            _ => 0.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

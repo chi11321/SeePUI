@@ -29,6 +29,10 @@ fn main() -> Result<(), cpui::Error> {
 
     let args: Vec<String> = std::env::args().skip(1).collect();
 
+    // After a Windows self-update restart, wait for the old instance to exit and remove its
+    // `.old` executable before claiming the single-instance mutex.
+    update::handle_post_update_startup(&args);
+
     // One SeePUI per session: a later launch asks the running one to show Settings and exits. A
     // login launch that finds SeePUI already running exits quietly.
     let instance = match seepui_platform::single_instance::acquire() {

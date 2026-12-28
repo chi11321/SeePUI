@@ -4710,6 +4710,7 @@ dependencies = [
  "cpui",
  "cpui-render",
  "embed-resource",
+ "flate2",
  "minreq",
  "resvg",
  "seepui-capture",
@@ -4719,6 +4720,7 @@ dependencies = [
  "seepui-ocr",
  "seepui-platform",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

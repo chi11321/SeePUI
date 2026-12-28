@@ -204,6 +204,14 @@ settings-update-up-to-date = 最新バージョンです
 settings-update-available = 新しいバージョン { $version } があります
 settings-update-download = ダウンロード
 settings-update-failed = アップデートの確認に失敗しました：{ $error }
+settings-update-install = 更新して再起動
+settings-update-release-page = リリースノート
+settings-update-downloading = ダウンロード中…
+settings-update-installing = 更新を検証してインストール中…
+settings-update-restarting = 更新完了、再起動しています…
+settings-update-cancel = キャンセル
+settings-update-retry = 再試行
+settings-update-install-failed = 更新に失敗しました：{ $error }
 
 # Toolbar settings tab
 settings-tab-toolbar = ツールバー

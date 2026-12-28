@@ -204,6 +204,14 @@ settings-update-up-to-date = 已是最新版本
 settings-update-available = 發現新版本 { $version }
 settings-update-download = 前往下載
 settings-update-failed = 檢查更新失敗：{ $error }
+settings-update-install = 更新並重新啟動
+settings-update-release-page = 發布頁面
+settings-update-downloading = 正在下載…
+settings-update-installing = 正在驗證並安裝更新…
+settings-update-restarting = 更新完成，正在重新啟動…
+settings-update-cancel = 取消
+settings-update-retry = 重試
+settings-update-install-failed = 更新失敗：{ $error }
 
 # Toolbar settings tab
 settings-tab-toolbar = 工具列

@@ -136,6 +136,8 @@ pub struct SeePuiApp {
     pending_ocr_rx: Option<Receiver<OcrWorkerMessage>>,
     pending_ocr_download_rx: Option<Receiver<OcrDownloadWorkerMessage>>,
     pending_update_rx: Option<Receiver<Result<crate::update::ReleaseInfo, String>>>,
+    pending_update_install_rx: Option<Receiver<crate::update::UpdateWorkerMessage>>,
+    update_install_cancel: Option<Arc<AtomicBool>>,
     clipboard: ClipboardService,
     hotkey_service: Option<GlobalHotkeyService>,
     hotkey_rx: Option<Receiver<HotkeyAction>>,
@@ -236,6 +238,8 @@ impl SeePuiApp {
             pending_ocr_rx: None,
             pending_ocr_download_rx: None,
             pending_update_rx: None,
+            pending_update_install_rx: None,
+            update_install_cancel: None,
             clipboard: ClipboardService,
             hotkey_service: None,
             hotkey_rx: None,
@@ -612,10 +616,9 @@ impl SeePuiApp {
         self.clear_history_thumbs();
     }
 
-    /// Starts an asynchronous pure-Rust download for local OCR model weights/binaries.
     /// Starts a background check of the latest GitHub Release (no-op while one is running).
     pub fn start_update_check(&mut self) {
-        if self.pending_update_rx.is_some() {
+        if self.pending_update_rx.is_some() || self.pending_update_install_rx.is_some() {
             return;
         }
         self.state.update_status = crate::state::UpdateStatus::Checking;
@@ -632,8 +635,11 @@ impl SeePuiApp {
             });
         if spawned.is_err() {
             self.pending_update_rx = None;
-            self.state.update_status =
-                crate::state::UpdateStatus::Failed("failed to start worker thread".into());
+            self.state.update_status = crate::state::UpdateStatus::Failed {
+                error: "failed to start worker thread".into(),
+                release: None,
+                can_self_update: false,
+            };
         }
     }
 
@@ -650,14 +656,187 @@ impl SeePuiApp {
         self.pending_update_rx = None;
         self.state.update_status = match result {
             Ok(info) if crate::update::is_newer(&info.version, env!("CARGO_PKG_VERSION")) => {
+                let can_self_update =
+                    info.asset.is_some() && crate::update::UpdateTarget::detect().is_some();
                 UpdateStatus::Available {
-                    version: info.version,
-                    url: info.url,
+                    release: info,
+                    can_self_update,
                 }
             }
             Ok(_) => UpdateStatus::UpToDate,
-            Err(e) => UpdateStatus::Failed(e),
+            Err(e) => UpdateStatus::Failed {
+                error: e,
+                release: None,
+                can_self_update: false,
+            },
         };
+    }
+
+    /// Starts benchmarking GitHub mirrors, downloading the matched release package, verifying
+    /// its SHA-256 digest, replacing the app in place, and restarting.
+    pub fn start_update_install(&mut self) {
+        use crate::state::UpdateStatus;
+        if self.pending_update_install_rx.is_some() {
+            return;
+        }
+        let release = match &self.state.update_status {
+            UpdateStatus::Available {
+                release,
+                can_self_update: true,
+            } => release.clone(),
+            UpdateStatus::Failed {
+                release: Some(release),
+                can_self_update: true,
+                ..
+            } => release.clone(),
+            _ => return,
+        };
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = channel();
+        let total_bytes = release
+            .asset
+            .as_ref()
+            .and_then(|a| (a.size > 0).then_some(a.size));
+        self.pending_update_install_rx = Some(rx);
+        self.update_install_cancel = Some(Arc::clone(&cancel));
+        self.state.update_status = UpdateStatus::Downloading {
+            release: release.clone(),
+            downloaded_bytes: 0,
+            total_bytes,
+        };
+
+        let waker = self.waker.clone();
+        let spawned = std::thread::Builder::new()
+            .name("seepui-update-installer".into())
+            .spawn(move || {
+                crate::update::download_and_install(&release, cancel, |msg| {
+                    let _ = tx.send(msg);
+                    if let Some(w) = waker.as_ref() {
+                        w.wake();
+                    }
+                });
+            });
+        if spawned.is_err() {
+            self.pending_update_install_rx = None;
+            self.update_install_cancel = None;
+            let rel = match &self.state.update_status {
+                UpdateStatus::Downloading { release, .. } => Some(release.clone()),
+                _ => None,
+            };
+            self.state.update_status = UpdateStatus::Failed {
+                error: "failed to start update worker".into(),
+                release: rel,
+                can_self_update: true,
+            };
+        }
+    }
+
+    /// Signals an in-flight mirror benchmark or download to cancel cleanly.
+    pub fn cancel_update_install(&mut self) {
+        if let Some(flag) = self.update_install_cancel.as_ref() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Polls self-update worker progress. Returns `true` when the app has called `app.quit()`
+    /// to hand off to the newly installed version.
+    fn poll_update_install(&mut self, app: &mut AppControl<'_>) -> bool {
+        use crate::state::UpdateStatus;
+        use crate::update::UpdateWorkerMessage;
+
+        let Some(rx) = self.pending_update_install_rx.as_ref() else {
+            return false;
+        };
+        let mut msgs = Vec::new();
+        let mut disconnected = false;
+        loop {
+            match rx.try_recv() {
+                Ok(msg) => msgs.push(msg),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+
+        let current_release = |status: &UpdateStatus| match status {
+            UpdateStatus::Downloading { release, .. }
+            | UpdateStatus::Installing { release }
+            | UpdateStatus::Available { release, .. } => Some(release.clone()),
+            UpdateStatus::Failed { release, .. } => release.clone(),
+            _ => None,
+        };
+
+        let mut finished = false;
+        for msg in msgs {
+            match msg {
+                UpdateWorkerMessage::Downloading {
+                    downloaded_bytes,
+                    total_bytes,
+                } => {
+                    if let Some(release) = current_release(&self.state.update_status) {
+                        self.state.update_status = UpdateStatus::Downloading {
+                            release,
+                            downloaded_bytes,
+                            total_bytes,
+                        };
+                    }
+                }
+                UpdateWorkerMessage::Installing => {
+                    if let Some(release) = current_release(&self.state.update_status) {
+                        self.state.update_status = UpdateStatus::Installing { release };
+                    }
+                }
+                UpdateWorkerMessage::ReadyToRestart { version } => {
+                    self.pending_update_install_rx = None;
+                    self.update_install_cancel = None;
+                    self.state.update_status = UpdateStatus::Restarting { version };
+                    // Release the single-instance lock immediately before quitting so the newly
+                    // launched version claims it cleanly.
+                    self.instance_guard = None;
+                    app.quit();
+                    return true;
+                }
+                UpdateWorkerMessage::Cancelled => {
+                    finished = true;
+                    if let Some(release) = current_release(&self.state.update_status) {
+                        self.state.update_status = UpdateStatus::Available {
+                            release,
+                            can_self_update: true,
+                        };
+                    } else {
+                        self.state.update_status = UpdateStatus::Idle;
+                    }
+                }
+                UpdateWorkerMessage::Failed(error) => {
+                    finished = true;
+                    let release = current_release(&self.state.update_status);
+                    let can_self_update = release.is_some();
+                    self.state.update_status = UpdateStatus::Failed {
+                        error,
+                        release,
+                        can_self_update,
+                    };
+                }
+            }
+        }
+
+        if finished || disconnected {
+            self.pending_update_install_rx = None;
+            self.update_install_cancel = None;
+            if disconnected && !finished {
+                let release = current_release(&self.state.update_status);
+                let can_self_update = release.is_some();
+                self.state.update_status = UpdateStatus::Failed {
+                    error: "update worker stopped unexpectedly".into(),
+                    release,
+                    can_self_update,
+                };
+            }
+        }
+        false
     }
 
     pub fn start_ocr_model_download(
@@ -3658,6 +3837,9 @@ impl App for SeePuiApp {
         }
 
         self.poll_update_check();
+        if self.poll_update_install(app) {
+            return;
+        }
 
         // Drain background OCR model auto-download progress & completion events.
         let mut finished_download = false;

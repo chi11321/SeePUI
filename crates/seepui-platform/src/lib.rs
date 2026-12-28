@@ -19,8 +19,8 @@ pub use file_dialog::NativeDialogOutcome;
 pub use file_dialog::save_file_dialog_blocking;
 pub use hotkey::{GlobalHotkeyService, HotkeyAction};
 pub use modifiers::{
-    LiveModifiers, current_modifiers, current_pressed_shortcut_key, open_directory, open_url,
-    open_screen_capture_privacy_settings,
+    LiveModifiers, current_modifiers, current_pressed_shortcut_key, open_directory,
+    open_screen_capture_privacy_settings, open_url, wait_for_process_exit,
 };
 pub use overlay_window::{
     activate_app_for_capture, any_mouse_button_down, any_non_modifier_key_down,

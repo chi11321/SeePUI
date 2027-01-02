@@ -4760,7 +4760,7 @@ dependencies = [
 
 [[package]]
 name = "seepui-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cpui",
  "cpui-render",
@@ -4780,7 +4780,7 @@ dependencies = [
 
 [[package]]
 name = "seepui-capture"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
@@ -4799,7 +4799,7 @@ dependencies = [
 
 [[package]]
 name = "seepui-codeimage"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "betlang",
  "cpui-render",
@@ -4810,7 +4810,7 @@ dependencies = [
 
 [[package]]
 name = "seepui-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "png",
@@ -4822,7 +4822,7 @@ dependencies = [
 
 [[package]]
 name = "seepui-editor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "seepui-core",
  "serde",
@@ -4830,7 +4830,7 @@ dependencies = [
 
 [[package]]
 name = "seepui-ocr"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "minreq",
  "objc2 0.6.5",
@@ -4845,7 +4845,7 @@ dependencies = [
 
 [[package]]
 name = "seepui-platform"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arboard",
  "block2 0.6.2",

@@ -33,6 +33,7 @@ action-ocr-exit = 退出OCR
 action-scroll = 滚动截图
 action-scroll-next = 捕获下一屏
 action-scroll-finish = 完成拼接
+action-scroll-auto-up = 自动向上滚动
 action-scroll-auto-down = 自动向下滚动
 action-scroll-auto-stop = 停止自动滚动
 action-scroll-preview = 实时预览

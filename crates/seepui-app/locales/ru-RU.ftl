@@ -33,6 +33,7 @@ action-ocr-exit = Выйти из OCR
 action-scroll = Снимок с прокруткой
 action-scroll-next = Захватить следующий экран
 action-scroll-finish = Завершить склейку
+action-scroll-auto-up = Автопрокрутка вверх
 action-scroll-auto-down = Автопрокрутка вниз
 action-scroll-auto-stop = Остановить автопрокрутку
 action-scroll-preview = Предпросмотр

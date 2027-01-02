@@ -112,6 +112,7 @@ pub enum LucideIcon {
     Redo2,
     ScanText,
     ScrollText,
+    ArrowUp,
     ArrowDown,
     Check,
     Copy,
@@ -135,7 +136,7 @@ pub enum LucideIcon {
 
 impl LucideIcon {
     #[cfg(test)]
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 31] = [
         Self::Minus,
         Self::Circle,
         Self::Square,
@@ -150,6 +151,7 @@ impl LucideIcon {
         Self::Redo2,
         Self::ScanText,
         Self::ScrollText,
+        Self::ArrowUp,
         Self::ArrowDown,
         Self::Check,
         Self::Copy,
@@ -184,6 +186,7 @@ impl LucideIcon {
             Self::Redo2 => include_str!("../assets/icons/redo-2.svg"),
             Self::ScanText => include_str!("../assets/icons/scan-text.svg"),
             Self::ScrollText => include_str!("../assets/icons/scroll-text.svg"),
+            Self::ArrowUp => include_str!("../assets/icons/arrow-up.svg"),
             Self::ArrowDown => include_str!("../assets/icons/arrow-down.svg"),
             Self::Check => include_str!("../assets/icons/check.svg"),
             Self::Copy => include_str!("../assets/icons/copy.svg"),

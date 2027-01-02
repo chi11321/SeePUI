@@ -33,6 +33,7 @@ action-ocr-exit = OCR 종료
 action-scroll = 스크롤 캡처
 action-scroll-next = 다음 화면 캡처
 action-scroll-finish = 이어붙이기 완료
+action-scroll-auto-up = 자동 위 스크롤
 action-scroll-auto-down = 자동 아래 스크롤
 action-scroll-auto-stop = 자동 스크롤 중지
 action-scroll-preview = 실시간 미리보기

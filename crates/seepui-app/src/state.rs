@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI8, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
@@ -625,6 +625,12 @@ pub enum CanvasInteraction {
     Drawing(DrawingDraft),
     /// Dragging text selection directly over recognized OCR boxes.
     OcrDrag { start_img: Point, dragged: bool },
+    /// Panning a zoomed stitched scroll screenshot while editing.
+    PanningStitched {
+        start_ptr: (f32, f32),
+        orig_pan: (f32, f32),
+        via_middle: bool,
+    },
 }
 
 /// Coalesced background hybrid smart-element probe request (OS Accessibility DOM + pure-Rust
@@ -809,6 +815,51 @@ impl Drop for SpilledDocumentBackup {
     }
 }
 
+/// Active auto-scroll direction during live scrolling capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AutoScrollDirection {
+    #[default]
+    Off,
+    Down,
+    Up,
+}
+
+impl AutoScrollDirection {
+    pub const fn is_active(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    pub const fn to_atomic(self) -> i8 {
+        match self {
+            Self::Off => 0,
+            Self::Down => 1,
+            Self::Up => -1,
+        }
+    }
+
+    pub const fn from_atomic(v: i8) -> Self {
+        match v {
+            1 => Self::Down,
+            -1 => Self::Up,
+            _ => Self::Off,
+        }
+    }
+
+    /// Toggles `target`: turns off if already active in `target`, otherwise switches to `target`.
+    pub const fn toggled(self, target: Self) -> Self {
+        if matches!(target, Self::Off) {
+            Self::Off
+        } else if matches!(
+            (self, target),
+            (Self::Down, Self::Down) | (Self::Up, Self::Up)
+        ) {
+            Self::Off
+        } else {
+            target
+        }
+    }
+}
+
 /// Active live scrolling-capture session (`snapit`-style click-through border + real-time stitching).
 pub struct LiveScrollSession {
     pub monitor_bounds: Rect,
@@ -819,7 +870,7 @@ pub struct LiveScrollSession {
     pub frame_promoted: bool,
     pub preview_promoted: bool,
     pub show_preview: bool,
-    pub auto_scroll_down: bool,
+    pub auto_scroll_dir: AutoScrollDirection,
     pub last_direction_up: bool,
     pub frame_count: usize,
     pub stitched_width: u32,
@@ -831,7 +882,7 @@ pub struct LiveScrollSession {
     pub warning_until: Option<Instant>,
     pub stop_flag: Arc<AtomicBool>,
     pub pause_flag: Arc<AtomicBool>,
-    pub auto_scroll_flag: Arc<AtomicBool>,
+    pub auto_scroll_flag: Arc<AtomicI8>,
     pub reset_flag: Arc<AtomicBool>,
     pub show_preview_flag: Arc<AtomicBool>,
     pub update_rx: Receiver<ScrollWorkerMessage>,
@@ -859,7 +910,8 @@ impl LiveScrollSession {
     /// releases all paged segments and temporary files (never allocates a full RGBA buffer).
     pub fn take_encoded_png(&self) -> Option<((u32, u32), Vec<u8>)> {
         self.stop_flag.store(true, Ordering::Relaxed);
-        self.auto_scroll_flag.store(false, Ordering::Relaxed);
+        self.auto_scroll_flag
+            .store(AutoScrollDirection::Off.to_atomic(), Ordering::Relaxed);
         self.stitcher
             .lock()
             .ok()
@@ -870,14 +922,16 @@ impl LiveScrollSession {
     /// non-PNG Save), incrementally draining and releasing the stitcher's buffer.
     pub fn take_full_image(&self) -> Option<RgbaImage> {
         self.stop_flag.store(true, Ordering::Relaxed);
-        self.auto_scroll_flag.store(false, Ordering::Relaxed);
+        self.auto_scroll_flag
+            .store(AutoScrollDirection::Off.to_atomic(), Ordering::Relaxed);
         self.stitcher.lock().ok().and_then(|mut s| s.take_image())
     }
 }
 impl Drop for LiveScrollSession {
     fn drop(&mut self) {
         self.stop_flag.store(true, Ordering::Relaxed);
-        self.auto_scroll_flag.store(false, Ordering::Relaxed);
+        self.auto_scroll_flag
+            .store(AutoScrollDirection::Off.to_atomic(), Ordering::Relaxed);
         self.preview_bitmap = None;
         // Release the (potentially huge) stitched canvas immediately even if the background
         // worker still holds an `Arc` to the stitcher for a few more milliseconds.
@@ -1013,6 +1067,13 @@ pub struct CaptureSession {
     pub last_click: Option<(Instant, Point)>,
     /// True after scrolling capture stitches a tall image replacing the full-screen canvas.
     pub is_stitched_image: bool,
+    /// Zoom multiplier (`1.0` = fit-to-canvas) when editing a stitched scroll screenshot.
+    pub stitched_zoom: f32,
+    /// Pan offset `(dx, dy)` in canvas logical pixels when zoomed into a stitched scroll screenshot.
+    pub stitched_pan: (f32, f32),
+    /// Queued keyboard zoom action from either overlay or toolbar (`Some(0.0)` resets to fit,
+    /// `Some(factor)` zooms by `factor` around the canvas center).
+    pub pending_stitched_zoom: Option<f32>,
     /// Active live scroll-capture session (replaces frozen overlay with click-through frame).
     pub live_scroll: Option<LiveScrollSession>,
     pub ocr_result: Option<OcrResult>,
@@ -1093,6 +1154,9 @@ impl CaptureSession {
             text_draft: None,
             last_click: None,
             is_stitched_image: false,
+            stitched_zoom: 1.0,
+            stitched_pan: (0.0, 0.0),
+            pending_stitched_zoom: None,
             live_scroll: None,
             ocr_result: None,
             ocr_result_rect: None,
@@ -1324,6 +1388,9 @@ impl CaptureSession {
         self.selection_rect = Some(full);
         self.selected_annotation = None;
         self.is_stitched_image = true;
+        self.stitched_zoom = 1.0;
+        self.stitched_pan = (0.0, 0.0);
+        self.pending_stitched_zoom = None;
         self.live_scroll = None;
         self.ocr_result = None;
         self.ocr_result_rect = None;

@@ -33,6 +33,7 @@ action-ocr-exit = OCRを終了
 action-scroll = スクロール撮影
 action-scroll-next = 次の画面を取得
 action-scroll-finish = 結合を完了
+action-scroll-auto-up = 自動上スクロール
 action-scroll-auto-down = 自動下スクロール
 action-scroll-auto-stop = 自動スクロール停止
 action-scroll-preview = リアルタイムプレビュー

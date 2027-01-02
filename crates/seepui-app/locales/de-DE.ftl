@@ -33,6 +33,7 @@ action-ocr-exit = OCR beenden
 action-scroll = Scroll-Aufnahme
 action-scroll-next = Nächsten Abschnitt aufnehmen
 action-scroll-finish = Zusammenfügen beenden
+action-scroll-auto-up = Automatisch nach oben scrollen
 action-scroll-auto-down = Automatisch nach unten scrollen
 action-scroll-auto-stop = Auto-Scroll stoppen
 action-scroll-preview = Live-Vorschau

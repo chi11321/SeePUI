@@ -33,6 +33,7 @@ action-ocr-exit = 離開OCR
 action-scroll = 捲動截圖
 action-scroll-next = 擷取下一頁
 action-scroll-finish = 完成拼接
+action-scroll-auto-up = 自動向上捲動
 action-scroll-auto-down = 自動向下捲動
 action-scroll-auto-stop = 停止自動捲動
 action-scroll-preview = 即時預覽

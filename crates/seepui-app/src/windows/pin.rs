@@ -12,6 +12,25 @@ const MIN_OPACITY: f32 = 0.2;
 const MAX_PIN_WIDTH: f32 = 2400.0;
 const MAX_PIN_HEIGHT: f32 = 1600.0;
 const MIN_PIN_EDGE: f32 = 48.0;
+/// Right-edge hit strip reserved for CPUI's vertical scrollbar (`BAR_WIDE=10 + 2*BAR_INSET=4`, plus 4px margin)
+/// so dragging/clicking the scrollbar on tall scrolled pins never triggers window dragging or double-click close.
+const PIN_SCROLLBAR_GUTTER: f32 = 18.0;
+
+/// Returns true when `pointer` lies in the vertical scrollbar strip of an overflowing scrollable Pin.
+fn is_pointer_on_pin_scrollbar(
+    pointer: Option<(f32, f32)>,
+    win_w: f32,
+    win_h: f32,
+    draw_h: f32,
+    is_scrollable: bool,
+) -> bool {
+    if !is_scrollable || draw_h <= win_h + 0.5 || win_w <= PIN_SCROLLBAR_GUTTER {
+        return false;
+    }
+    pointer.is_some_and(|(px, py)| {
+        px >= (win_w - PIN_SCROLLBAR_GUTTER).max(0.0) && px <= win_w && py >= 0.0 && py <= win_h
+    })
+}
 
 /// Computes the logical `(min_size, max_size)` resize bounds for a Pin window.
 fn pin_resize_bounds(base: (f32, f32), is_scrollable: bool) -> ((f64, f64), (f64, f64)) {
@@ -359,16 +378,23 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
     // leaving the right-click context menu and HUD overlays completely unaffected (100% opaque).
     // Note: the image fills `(0, 0, win_w, win_h)` directly without subtracting a border inset, so
     // at 100% zoom `drawn_size == bitmap.size()` (exact 1:1 pixel blit with zero resampling blur).
+    let (draw_w, draw_h) = compute_pin_image_draw_size((win_w, win_h), (img_w, img_h), is_scrollable);
+    let pointer_on_scrollbar = is_pointer_on_pin_scrollbar(
+        ui.input().pointer,
+        win_w,
+        win_h,
+        draw_h,
+        is_scrollable,
+    );
+
     let mut outer_style = Style::column().w_fill().h_fill().opacity(opacity);
     if !is_scrollable {
         outer_style = outer_style.items_center().justify_center();
     }
     let mut outer = ui.container(outer_style);
-    if !native_drag {
+    if !native_drag && !pointer_on_scrollbar {
         outer = outer.drag_window();
     }
-
-    let (draw_w, draw_h) = compute_pin_image_draw_size((win_w, win_h), (img_w, img_h), is_scrollable);
 
     let (_, img_resp) = outer.children_with_response(|ui| {
         if let Some(bmp) = bitmap.as_ref() {
@@ -469,7 +495,7 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
         should_close = true;
     }
 
-    if !suppress_canvas_input {
+    if !suppress_canvas_input && !pointer_on_scrollbar {
         if native_drag && !is_actively_moving && img_resp.hovered() {
             ui.set_cursor(CursorIcon::Grab);
         }
@@ -616,7 +642,45 @@ mod tests {
         }
     }
 
-    use super::{compute_pin_image_draw_size, compute_zoomed_pin_size, pin_resize_bounds};
+    use super::{
+        compute_pin_image_draw_size, compute_zoomed_pin_size, is_pointer_on_pin_scrollbar,
+        pin_resize_bounds,
+    };
+
+    #[test]
+    fn pin_scrollbar_hit_strip_only_claims_right_edge_when_overflowing() {
+        // Non-scrollable pin never reserves a scrollbar gutter.
+        assert!(!is_pointer_on_pin_scrollbar(
+            Some((395.0, 100.0)),
+            400.0,
+            600.0,
+            1800.0,
+            false
+        ));
+        // Scrollable pin whose image fits without overflow has no scrollbar.
+        assert!(!is_pointer_on_pin_scrollbar(
+            Some((395.0, 100.0)),
+            400.0,
+            600.0,
+            600.0,
+            true
+        ));
+        // Overflowing scrollable pin reserves the right-edge scrollbar strip only.
+        assert!(is_pointer_on_pin_scrollbar(
+            Some((390.0, 120.0)),
+            400.0,
+            600.0,
+            1800.0,
+            true
+        ));
+        assert!(!is_pointer_on_pin_scrollbar(
+            Some((350.0, 120.0)),
+            400.0,
+            600.0,
+            1800.0,
+            true
+        ));
+    }
 
     #[test]
     fn pin_image_draw_size_scales_with_window_and_preserves_aspect_on_free_resize() {

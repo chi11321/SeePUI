@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI8, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel, sync_channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -27,9 +27,9 @@ use seepui_platform::{
 
 use crate::icons::LucideIconCache;
 use crate::state::{
-    AppState, AxProbeHandle, AxProbeRequest, AxProbeResult, CaptureSession, CaptureStage,
-    FilePickerState, FilePickerTarget, LiveScrollSession, MonitorOverlay, OcrDownloadState,
-    OcrDownloadWorkerMessage, OcrWorkerMessage, PendingCodeImage, PinWindowState,
+    AppState, AutoScrollDirection, AxProbeHandle, AxProbeRequest, AxProbeResult, CaptureSession,
+    CaptureStage, FilePickerState, FilePickerTarget, LiveScrollSession, MonitorOverlay,
+    OcrDownloadState, OcrDownloadWorkerMessage, OcrWorkerMessage, PendingCodeImage, PinWindowState,
     ScrollWorkerMessage, SettingsTab, SpilledDocumentBackup, about_window, capture_overlay_title,
     capture_overlay_window, capture_toolbar_window, code_image_language_window, file_picker_window,
     pin_window, pin_window_title, scroll_frame_window, scroll_preview_window,
@@ -1274,8 +1274,9 @@ impl SeePuiApp {
                     .as_mut()
                     .and_then(|s| s.live_scroll.as_mut())
                     .and_then(|ls| {
-                        ls.auto_scroll_down = false;
-                        ls.auto_scroll_flag.store(false, Ordering::Relaxed);
+                        ls.auto_scroll_dir = AutoScrollDirection::Off;
+                        ls.auto_scroll_flag
+                            .store(AutoScrollDirection::Off.to_atomic(), Ordering::Relaxed);
                         ls.pause_flag.store(true, Ordering::Relaxed);
                         ls.snapshot_encoded_png()
                     })
@@ -1304,8 +1305,9 @@ impl SeePuiApp {
                     .as_mut()
                     .and_then(|s| s.live_scroll.as_mut())
                     .and_then(|ls| {
-                        ls.auto_scroll_down = false;
-                        ls.auto_scroll_flag.store(false, Ordering::Relaxed);
+                        ls.auto_scroll_dir = AutoScrollDirection::Off;
+                        ls.auto_scroll_flag
+                            .store(AutoScrollDirection::Off.to_atomic(), Ordering::Relaxed);
                         ls.pause_flag.store(true, Ordering::Relaxed);
                         ls.snapshot_full_image()
                     })
@@ -1619,7 +1621,7 @@ impl SeePuiApp {
 
         let stop_flag = Arc::new(AtomicBool::new(false));
         let pause_flag = Arc::new(AtomicBool::new(false));
-        let auto_scroll_flag = Arc::new(AtomicBool::new(false));
+        let auto_scroll_flag = Arc::new(AtomicI8::new(AutoScrollDirection::Off.to_atomic()));
         let reset_flag = Arc::new(AtomicBool::new(false));
         let show_preview_flag = Arc::new(AtomicBool::new(true));
         let (tx, rx) = sync_channel::<ScrollWorkerMessage>(1);
@@ -1764,38 +1766,48 @@ impl SeePuiApp {
                     }
                 }
 
-                let compute_pulse_params = |gain: f32| -> (i32, i32) {
-                    let g = gain.clamp(0.20, 1.40);
-                    let vps = 1.55_f32; // ~1.55 viewports/sec smooth auto-scroll
-                    #[cfg(target_os = "macos")]
-                    {
-                        let base_ms = 16.0_f32;
-                        let raw_px = region_logical_h * vps * g * (base_ms / 1000.0);
-                        let max_px = (region_logical_h * 0.22).max(10.0);
-                        if raw_px < 8.0 {
-                            let ms = (base_ms * (8.0 / raw_px.max(1.0)))
-                                .round()
-                                .clamp(base_ms, 120.0) as i32;
-                            (-8, ms)
-                        } else {
-                            (-(raw_px.round().clamp(8.0, max_px) as i32), base_ms as i32)
+                let compute_pulse_params =
+                    |gain: f32, dir: AutoScrollDirection| -> (i32, i32) {
+                        let sign = match dir {
+                            AutoScrollDirection::Down => -1,
+                            AutoScrollDirection::Up => 1,
+                            AutoScrollDirection::Off => 0,
+                        };
+                        let g = gain.clamp(0.20, 1.40);
+                        let vps = 1.55_f32; // ~1.55 viewports/sec smooth auto-scroll
+                        #[cfg(target_os = "macos")]
+                        {
+                            let base_ms = 16.0_f32;
+                            let raw_px = region_logical_h * vps * g * (base_ms / 1000.0);
+                            let max_px = (region_logical_h * 0.22).max(10.0);
+                            if raw_px < 8.0 {
+                                let ms = (base_ms * (8.0 / raw_px.max(1.0)))
+                                    .round()
+                                    .clamp(base_ms, 120.0)
+                                    as i32;
+                                (sign * 8, ms)
+                            } else {
+                                (sign * (raw_px.round().clamp(8.0, max_px) as i32), base_ms as i32)
+                            }
                         }
-                    }
-                    #[cfg(not(target_os = "macos"))]
-                    {
-                        let base_ms = 36.0_f32;
-                        let raw_px = region_logical_h * vps * g * (base_ms / 1000.0);
-                        let max_px = (region_logical_h * 0.25).max(40.0);
-                        (-(raw_px.round().clamp(36.0, max_px) as i32), base_ms as i32)
-                    }
-                };
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            let base_ms = 36.0_f32;
+                            let raw_px = region_logical_h * vps * g * (base_ms / 1000.0);
+                            let max_px = (region_logical_h * 0.25).max(40.0);
+                            (
+                                sign * (raw_px.round().clamp(36.0, max_px) as i32),
+                                base_ms as i32,
+                            )
+                        }
+                    };
 
                 const PREVIEW_MIN_INTERVAL: Duration = Duration::from_millis(100);
                 const IDLE_FLUSH_DELAY: Duration = Duration::from_millis(110);
                 const AUTO_STALL_LIMIT: u32 = 18;
 
                 let mut guard = ScrollInputGuard::new();
-                let mut was_auto = false;
+                let mut active_auto_dir = AutoScrollDirection::Off;
                 let mut gain: f32 = 1.0;
                 let mut unchanged_streak: u32 = 0;
                 let mut moved_since_flush = false;
@@ -1828,13 +1840,13 @@ impl SeePuiApp {
                 };
 
                 let stop_auto = |guard: &mut ScrollInputGuard,
-                                 was_auto: &mut bool,
+                                 active_auto_dir: &mut AutoScrollDirection,
                                  unchanged_streak: &mut u32,
                                  rewind_pause_until: &mut Option<Instant>,
                                  restore_cursor: bool| {
                     pulse_active.store(false, Ordering::Release);
-                    worker_auto.store(false, Ordering::Relaxed);
-                    *was_auto = false;
+                    worker_auto.store(AutoScrollDirection::Off.to_atomic(), Ordering::Relaxed);
+                    *active_auto_dir = AutoScrollDirection::Off;
                     *unchanged_streak = 0;
                     *rewind_pause_until = None;
                     guard.release(restore_cursor);
@@ -1846,9 +1858,9 @@ impl SeePuiApp {
 
                 while !worker_stop.load(Ordering::Relaxed) {
                     if worker_pause.load(Ordering::Relaxed) {
-                        if was_auto {
+                        if active_auto_dir.is_active() {
                             pulse_active.store(false, Ordering::Release);
-                            was_auto = false;
+                            active_auto_dir = AutoScrollDirection::Off;
                             guard.release(true);
                         }
                         std::thread::sleep(Duration::from_millis(50));
@@ -1873,13 +1885,18 @@ impl SeePuiApp {
                         rewind_pause_until = None;
                     }
 
-                    let mut auto = worker_auto.load(Ordering::Relaxed);
-                    if auto {
-                        if !was_auto {
+                    let mut desired_dir =
+                        AutoScrollDirection::from_atomic(worker_auto.load(Ordering::Relaxed));
+                    if desired_dir.is_active() {
+                        if !active_auto_dir.is_active() || desired_dir != active_auto_dir {
+                            pulse_active.store(false, Ordering::Release);
                             // Wait briefly for the toolbar button click to release before warping cursor.
                             for _ in 0..28 {
                                 if worker_stop.load(Ordering::Relaxed)
-                                    || !worker_auto.load(Ordering::Relaxed)
+                                    || !AutoScrollDirection::from_atomic(
+                                        worker_auto.load(Ordering::Relaxed),
+                                    )
+                                    .is_active()
                                 {
                                     break;
                                 }
@@ -1888,15 +1905,17 @@ impl SeePuiApp {
                                 }
                                 std::thread::sleep(Duration::from_millis(15));
                             }
-                            auto = worker_auto.load(Ordering::Relaxed)
-                                && !worker_stop.load(Ordering::Relaxed);
-                            if auto {
+                            desired_dir = AutoScrollDirection::from_atomic(
+                                worker_auto.load(Ordering::Relaxed),
+                            );
+                            if desired_dir.is_active() && !worker_stop.load(Ordering::Relaxed) {
                                 guard.engage(scroll_center_x, scroll_center_y);
-                                was_auto = true;
+                                active_auto_dir = desired_dir;
                                 gain = 1.0;
                                 unchanged_streak = 0;
                                 rewind_pause_until = None;
-                                let (delta, interval) = compute_pulse_params(gain);
+                                let (delta, interval) =
+                                    compute_pulse_params(gain, active_auto_dir);
                                 pulse_delta_px.store(delta, Ordering::Relaxed);
                                 pulse_interval_ms.store(interval, Ordering::Relaxed);
                                 pulse_active.store(true, Ordering::Release);
@@ -1904,23 +1923,23 @@ impl SeePuiApp {
                         } else if let Some(restore_cursor) = guard.check_intervention() {
                             stop_auto(
                                 &mut guard,
-                                &mut was_auto,
+                                &mut active_auto_dir,
                                 &mut unchanged_streak,
                                 &mut rewind_pause_until,
                                 restore_cursor,
                             );
-                            auto = false;
                         } else if let Some(until) = rewind_pause_until
-                            && Instant::now() >= until {
-                                rewind_pause_until = None;
-                                let (delta, interval) = compute_pulse_params(gain);
-                                pulse_delta_px.store(delta, Ordering::Relaxed);
-                                pulse_interval_ms.store(interval, Ordering::Relaxed);
-                                pulse_active.store(true, Ordering::Release);
-                            }
-                    } else if was_auto {
+                            && Instant::now() >= until
+                        {
+                            rewind_pause_until = None;
+                            let (delta, interval) = compute_pulse_params(gain, active_auto_dir);
+                            pulse_delta_px.store(delta, Ordering::Relaxed);
+                            pulse_interval_ms.store(interval, Ordering::Relaxed);
+                            pulse_active.store(true, Ordering::Release);
+                        }
+                    } else if active_auto_dir.is_active() {
                         pulse_active.store(false, Ordering::Release);
-                        was_auto = false;
+                        active_auto_dir = AutoScrollDirection::Off;
                         unchanged_streak = 0;
                         rewind_pause_until = None;
                         guard.release(true);
@@ -1981,25 +2000,38 @@ impl SeePuiApp {
                                     if !emitted {
                                         preview_dirty = true;
                                     }
-                                    if auto {
+                                    if active_auto_dir == AutoScrollDirection::Down {
                                         let ratio = rows as f32 / region_px_h;
                                         if ratio > 0.45 {
                                             gain = (gain * 0.72).max(0.25);
                                         } else if ratio < 0.25 {
                                             gain = (gain + 0.06).min(1.15);
                                         }
-                                        let (delta, interval) = compute_pulse_params(gain);
+                                        let (delta, interval) =
+                                            compute_pulse_params(gain, active_auto_dir);
                                         pulse_delta_px.store(delta, Ordering::Relaxed);
                                         pulse_interval_ms.store(interval, Ordering::Relaxed);
                                     }
                                 }
-                                ScrollStitchOutcome::PrependedUp(_) => {
+                                ScrollStitchOutcome::PrependedUp(rows) => {
                                     unchanged_streak = 0;
                                     moved_since_flush = false;
                                     last_motion = Instant::now();
                                     last_grew_up = true;
                                     if !emitted {
                                         preview_dirty = true;
+                                    }
+                                    if active_auto_dir == AutoScrollDirection::Up {
+                                        let ratio = rows as f32 / region_px_h;
+                                        if ratio > 0.45 {
+                                            gain = (gain * 0.72).max(0.25);
+                                        } else if ratio < 0.25 {
+                                            gain = (gain + 0.06).min(1.15);
+                                        }
+                                        let (delta, interval) =
+                                            compute_pulse_params(gain, active_auto_dir);
+                                        pulse_delta_px.store(delta, Ordering::Relaxed);
+                                        pulse_interval_ms.store(interval, Ordering::Relaxed);
                                     }
                                 }
                                 ScrollStitchOutcome::Moved(dy) => {
@@ -2011,9 +2043,12 @@ impl SeePuiApp {
                                     } else if dy > 0 {
                                         last_grew_up = false;
                                     }
-                                    if auto && dy.abs() as f32 > region_px_h * 0.45 {
+                                    if active_auto_dir.is_active()
+                                        && dy.abs() as f32 > region_px_h * 0.45
+                                    {
                                         gain = (gain * 0.72).max(0.25);
-                                        let (delta, interval) = compute_pulse_params(gain);
+                                        let (delta, interval) =
+                                            compute_pulse_params(gain, active_auto_dir);
                                         pulse_delta_px.store(delta, Ordering::Relaxed);
                                         pulse_interval_ms.store(interval, Ordering::Relaxed);
                                     }
@@ -2022,40 +2057,49 @@ impl SeePuiApp {
                                     if idle_flush_due {
                                         moved_since_flush = false;
                                     }
-                                    if auto
-                                        && worker_auto.load(Ordering::Relaxed)
+                                    if active_auto_dir.is_active()
+                                        && AutoScrollDirection::from_atomic(
+                                            worker_auto.load(Ordering::Relaxed),
+                                        )
+                                        .is_active()
                                         && rewind_pause_until.is_none()
                                     {
                                         unchanged_streak += 1;
                                         if unchanged_streak >= AUTO_STALL_LIMIT {
-                                            // Reached bottom boundary: flush trailing delta, stop auto-scroll, restore cursor.
+                                            // Reached scroll boundary (top or bottom): flush trailing delta, stop auto-scroll, restore cursor.
                                             if let Ok(mut st) = worker_stitcher.lock() {
                                                 let _ = st.flush_pending();
                                                 let _ = send_preview(&mut st, last_grew_up);
                                             }
                                             stop_auto(
                                                 &mut guard,
-                                                &mut was_auto,
+                                                &mut active_auto_dir,
                                                 &mut unchanged_streak,
                                                 &mut rewind_pause_until,
                                                 true,
                                             );
-                                            auto = false;
                                         }
                                     }
                                 }
                                 ScrollStitchOutcome::LowMatch => {
-                                    if auto && rewind_pause_until.is_none() {
-                                        // Overshot: damp speed, briefly pause forward pulses, and nudge back up to re-lock overlap.
+                                    if active_auto_dir.is_active() && rewind_pause_until.is_none() {
+                                        // Overshot: damp speed, briefly pause forward pulses, and nudge back to re-lock overlap.
                                         pulse_active.store(false, Ordering::Release);
                                         gain = (gain * 0.55).max(0.25);
-                                        let rewind_px = ((region_logical_h * 0.14).round() as i32)
+                                        let rewind_abs = ((region_logical_h * 0.14).round() as i32)
                                             .clamp(24, 96);
-                                        let _ = seepui_platform::post_scroll_wheel_at(
-                                            scroll_center_x,
-                                            scroll_center_y,
-                                            rewind_px,
-                                        );
+                                        let rewind_px = match active_auto_dir {
+                                            AutoScrollDirection::Down => rewind_abs,
+                                            AutoScrollDirection::Up => -rewind_abs,
+                                            AutoScrollDirection::Off => 0,
+                                        };
+                                        if rewind_px != 0 {
+                                            let _ = seepui_platform::post_scroll_wheel_at(
+                                                scroll_center_x,
+                                                scroll_center_y,
+                                                rewind_px,
+                                            );
+                                        }
                                         rewind_pause_until =
                                             Some(Instant::now() + Duration::from_millis(220));
                                     }
@@ -2075,16 +2119,19 @@ impl SeePuiApp {
                     if !remaining.is_zero() && !worker_stop.load(Ordering::Relaxed) {
                         std::thread::sleep(remaining);
                     }
-                    if auto && worker_auto.load(Ordering::Relaxed)
-                        && let Some(restore_cursor) = guard.check_intervention() {
-                            stop_auto(
-                                &mut guard,
-                                &mut was_auto,
-                                &mut unchanged_streak,
-                                &mut rewind_pause_until,
-                                restore_cursor,
-                            );
-                        }
+                    if active_auto_dir.is_active()
+                        && AutoScrollDirection::from_atomic(worker_auto.load(Ordering::Relaxed))
+                            .is_active()
+                        && let Some(restore_cursor) = guard.check_intervention()
+                    {
+                        stop_auto(
+                            &mut guard,
+                            &mut active_auto_dir,
+                            &mut unchanged_streak,
+                            &mut rewind_pause_until,
+                            restore_cursor,
+                        );
+                    }
                 }
 
                 pulse_active.store(false, Ordering::Release);
@@ -2105,7 +2152,7 @@ impl SeePuiApp {
             frame_promoted: false,
             preview_promoted: false,
             show_preview: true,
-            auto_scroll_down: false,
+            auto_scroll_dir: AutoScrollDirection::Off,
             last_direction_up: false,
             frame_count: 1,
             stitched_width: init_w,
@@ -2137,14 +2184,15 @@ impl SeePuiApp {
         self.wake_now();
     }
 
-    pub fn toggle_scroll_auto_down(&mut self) {
-        let want_enable = self
+    pub fn toggle_scroll_auto(&mut self, target: AutoScrollDirection) {
+        let next_dir = self
             .state
             .active_capture
             .as_ref()
             .and_then(|s| s.live_scroll.as_ref())
-            .is_some_and(|ls| !ls.auto_scroll_down);
-        if want_enable && !seepui_capture::platform::has_accessibility_permission() {
+            .map(|ls| ls.auto_scroll_dir.toggled(target))
+            .unwrap_or(AutoScrollDirection::Off);
+        if next_dir.is_active() && !seepui_capture::platform::has_accessibility_permission() {
             let _ = seepui_capture::platform::request_accessibility_permission();
             if let Some(ls) = self
                 .state
@@ -2165,9 +2213,9 @@ impl SeePuiApp {
             .as_mut()
             .and_then(|s| s.live_scroll.as_mut())
         {
-            ls.auto_scroll_down = !ls.auto_scroll_down;
+            ls.auto_scroll_dir = next_dir;
             ls.auto_scroll_flag
-                .store(ls.auto_scroll_down, Ordering::Relaxed);
+                .store(next_dir.to_atomic(), Ordering::Relaxed);
             self.wake_now();
         }
     }
@@ -4347,7 +4395,7 @@ impl App for SeePuiApp {
                     ls.warning_until = Some(Instant::now() + Duration::from_millis(1400));
                 }
                 if auto_stopped {
-                    ls.auto_scroll_down = false;
+                    ls.auto_scroll_dir = AutoScrollDirection::Off;
                 }
 
                 // Detach toolbar ownership before closing overlays so Windows never cascade-destroys toolbar.

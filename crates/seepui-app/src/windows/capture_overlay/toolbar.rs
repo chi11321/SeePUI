@@ -10,7 +10,7 @@ use crate::app::{CAPTURE_TOOLBAR_TITLE, SeePuiApp};
 use crate::state::capture_overlay_title;
 use crate::icons::LucideIcon;
 use crate::shortcut_ui::format_shortcut_hint;
-use crate::state::{CaptureSession, CaptureStage, ToolbarDragState};
+use crate::state::{AutoScrollDirection, CaptureSession, CaptureStage, ToolbarDragState};
 
 use super::paint::to_cpui_color;
 use super::{
@@ -116,7 +116,8 @@ struct ToolbarActions {
     undo: bool,
     redo: bool,
     scroll_toggle: bool,
-    scroll_auto_toggle: bool,
+    scroll_auto_up_toggle: bool,
+    scroll_auto_down_toggle: bool,
     scroll_preview_toggle: bool,
     scroll_reset: bool,
     scroll_finish_edit: bool,
@@ -1319,7 +1320,7 @@ fn render_toolbar_impl(
                 ls.frame_count,
                 ls.stitched_width,
                 ls.stitched_height,
-                ls.auto_scroll_down,
+                ls.auto_scroll_dir,
                 ls.show_preview,
                 warn,
             )
@@ -1408,7 +1409,7 @@ fn render_toolbar_impl(
     };
 
     let base_pill_w = if scroll_active {
-        556.0
+        596.0
     } else {
         compute_toolbar_pill_width(theme.control_height, icon_px, &toolbar_cfg.items, is_stitched)
     };
@@ -1516,9 +1517,17 @@ fn render_toolbar_impl(
         LucideIcon::ScrollText,
         if scroll_active { active_fg } else { fg },
     );
-    let icon_scroll_auto = app.icons.get(
+    let icon_scroll_auto_up = app.icons.get(
+        LucideIcon::ArrowUp,
+        if live_scroll_info.is_some_and(|i| i.3 == AutoScrollDirection::Up) {
+            active_fg
+        } else {
+            fg
+        },
+    );
+    let icon_scroll_auto_down = app.icons.get(
         LucideIcon::ArrowDown,
-        if live_scroll_info.is_some_and(|i| i.3) {
+        if live_scroll_info.is_some_and(|i| i.3 == AutoScrollDirection::Down) {
             active_fg
         } else {
             fg
@@ -1701,7 +1710,7 @@ fn render_toolbar_impl(
     });
 
     let render_pills = |ui: &mut Ui<'_>| {
-        if let Some((frames, w, h, auto_down, show_preview, is_warning)) = live_scroll_info {
+        if let Some((frames, w, h, auto_dir, show_preview, is_warning)) = live_scroll_info {
             // Live Scroll Capture control bar (`snapit`-style).
             let scroll_row = ui
                 .container(
@@ -1756,27 +1765,52 @@ fn render_toolbar_impl(
 
                 ui.vertical_separator();
 
-                let auto_tip = if auto_down {
+                let auto_up = auto_dir == AutoScrollDirection::Up;
+                let auto_up_tip = if auto_up {
+                    t!("action-scroll-auto-stop")
+                } else {
+                    t!("action-scroll-auto-up")
+                };
+                let auto_up_btn = ui
+                    .button(&auto_up_tip)
+                    .icon(&icon_scroll_auto_up)
+                    .icon_only()
+                    .tooltip(&auto_up_tip);
+                let auto_up_resp = if auto_up {
+                    auto_up_btn.primary()
+                } else {
+                    auto_up_btn.ghost()
+                }
+                .response();
+                if auto_up_resp.hovered() {
+                    scroll_btn_hovered = true;
+                }
+                if auto_up_resp.clicked() {
+                    actions.scroll_auto_up_toggle = true;
+                }
+
+                let auto_down = auto_dir == AutoScrollDirection::Down;
+                let auto_down_tip = if auto_down {
                     t!("action-scroll-auto-stop")
                 } else {
                     t!("action-scroll-auto-down")
                 };
-                let auto_btn = ui
-                    .button(&auto_tip)
-                    .icon(&icon_scroll_auto)
+                let auto_down_btn = ui
+                    .button(&auto_down_tip)
+                    .icon(&icon_scroll_auto_down)
                     .icon_only()
-                    .tooltip(&auto_tip);
-                let auto_resp = if auto_down {
-                    auto_btn.primary()
+                    .tooltip(&auto_down_tip);
+                let auto_down_resp = if auto_down {
+                    auto_down_btn.primary()
                 } else {
-                    auto_btn.ghost()
+                    auto_down_btn.ghost()
                 }
                 .response();
-                if auto_resp.hovered() {
+                if auto_down_resp.hovered() {
                     scroll_btn_hovered = true;
                 }
-                if auto_resp.clicked() {
-                    actions.scroll_auto_toggle = true;
+                if auto_down_resp.clicked() {
+                    actions.scroll_auto_down_toggle = true;
                 }
 
                 let prev_tip = t!("action-scroll-preview");
@@ -2486,8 +2520,11 @@ fn render_toolbar_impl(
         }
         app.begin_scroll_capture();
     }
-    if actions.scroll_auto_toggle {
-        app.toggle_scroll_auto_down();
+    if actions.scroll_auto_up_toggle {
+        app.toggle_scroll_auto(AutoScrollDirection::Up);
+    }
+    if actions.scroll_auto_down_toggle {
+        app.toggle_scroll_auto(AutoScrollDirection::Down);
     }
     if actions.scroll_preview_toggle {
         app.toggle_scroll_preview();

@@ -33,6 +33,7 @@ action-ocr-exit = Salir de OCR
 action-scroll = Captura con desplazamiento
 action-scroll-next = Capturar siguiente pantalla
 action-scroll-finish = Finalizar unión
+action-scroll-auto-up = Desplazamiento automático hacia arriba
 action-scroll-auto-down = Desplazamiento automático
 action-scroll-auto-stop = Detener desplazamiento
 action-scroll-preview = Vista previa

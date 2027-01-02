@@ -33,6 +33,7 @@ action-ocr-exit = Sair do OCR
 action-scroll = Captura com rolagem
 action-scroll-next = Capturar próxima tela
 action-scroll-finish = Concluir junção
+action-scroll-auto-up = Rolagem automática para cima
 action-scroll-auto-down = Rolagem automática
 action-scroll-auto-stop = Parar rolagem automática
 action-scroll-preview = Prévia ao vivo

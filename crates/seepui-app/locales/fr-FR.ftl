@@ -33,6 +33,7 @@ action-ocr-exit = Quitter l’OCR
 action-scroll = Capture défilante
 action-scroll-next = Capturer l’écran suivant
 action-scroll-finish = Terminer l’assemblage
+action-scroll-auto-up = Défilement auto vers le haut
 action-scroll-auto-down = Défilement auto vers le bas
 action-scroll-auto-stop = Arrêter le défilement auto
 action-scroll-preview = Aperçu en direct

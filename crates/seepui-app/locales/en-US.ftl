@@ -33,6 +33,7 @@ action-ocr-exit = Exit OCR
 action-scroll = Scrolling Capture
 action-scroll-next = Capture Next Frame
 action-scroll-finish = Finish Stitch
+action-scroll-auto-up = Auto Scroll Up
 action-scroll-auto-down = Auto Scroll Down
 action-scroll-auto-stop = Stop Auto Scroll
 action-scroll-preview = Live Preview

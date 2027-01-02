@@ -33,6 +33,7 @@ action-ocr-exit = OCR 종료
 action-scroll = 스크롤 캡처
 action-scroll-next = 다음 화면 캡처
 action-scroll-finish = 이어붙이기 완료
+action-scroll-auto-up = 자동 위 스크롤
 action-scroll-auto-down = 자동 아래 스크롤
 action-scroll-auto-stop = 자동 스크롤 중지
 action-scroll-preview = 실시간 미리보기
@@ -204,6 +205,14 @@ settings-update-up-to-date = 최신 버전입니다
 settings-update-available = 새 버전 { $version }을(를) 사용할 수 있습니다
 settings-update-download = 다운로드
 settings-update-failed = 업데이트 확인 실패: { $error }
+settings-update-install = 업데이트 후 재시작
+settings-update-release-page = 릴리스 노트
+settings-update-downloading = 다운로드 중…
+settings-update-installing = 업데이트 검증 및 설치 중…
+settings-update-restarting = 업데이트 완료, 재시작하는 중…
+settings-update-cancel = 취소
+settings-update-retry = 다시 시도
+settings-update-install-failed = 업데이트 실패: { $error }
 
 # Toolbar settings tab
 settings-tab-toolbar = 툴바
@@ -260,3 +269,12 @@ settings-code-image-reset = 코드 이미지 설정 초기화
 tool-eraser = 지우개
 ocr-silent-recognizing = 텍스트 인식 중…
 ocr-silent-no-text = 인식된 텍스트가 없습니다
+
+
+# 트레이 동작
+settings-tray-section = 트레이 동작
+settings-tray-left-click = 트레이 왼쪽 클릭
+settings-tray-right-click = 트레이 오른쪽 클릭
+settings-tray-action-menu = 메뉴 열기
+
+settings-hotkey-capture-fullscreen = 전체 화면 즉시 캡처

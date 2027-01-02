@@ -33,6 +33,7 @@ action-ocr-exit = 離開OCR
 action-scroll = 捲動截圖
 action-scroll-next = 擷取下一頁
 action-scroll-finish = 完成拼接
+action-scroll-auto-up = 自動向上捲動
 action-scroll-auto-down = 自動向下捲動
 action-scroll-auto-stop = 停止自動捲動
 action-scroll-preview = 即時預覽
@@ -204,6 +205,14 @@ settings-update-up-to-date = 已是最新版本
 settings-update-available = 發現新版本 { $version }
 settings-update-download = 前往下載
 settings-update-failed = 檢查更新失敗：{ $error }
+settings-update-install = 更新並重新啟動
+settings-update-release-page = 發布頁面
+settings-update-downloading = 正在下載…
+settings-update-installing = 正在驗證並安裝更新…
+settings-update-restarting = 更新完成，正在重新啟動…
+settings-update-cancel = 取消
+settings-update-retry = 重試
+settings-update-install-failed = 更新失敗：{ $error }
 
 # Toolbar settings tab
 settings-tab-toolbar = 工具列
@@ -260,3 +269,12 @@ settings-code-image-reset = 重設程式碼圖片設定
 tool-eraser = 橡皮擦
 ocr-silent-recognizing = 正在辨識文字…
 ocr-silent-no-text = 未辨識到文字
+
+
+# 系統列行為
+settings-tray-section = 系統列行為
+settings-tray-left-click = 左鍵點擊系統列
+settings-tray-right-click = 右鍵點擊系統列
+settings-tray-action-menu = 開啟選單
+
+settings-hotkey-capture-fullscreen = 立即擷取全螢幕

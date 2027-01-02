@@ -33,6 +33,7 @@ action-ocr-exit = Quitter l’OCR
 action-scroll = Capture défilante
 action-scroll-next = Capturer l’écran suivant
 action-scroll-finish = Terminer l’assemblage
+action-scroll-auto-up = Défilement auto vers le haut
 action-scroll-auto-down = Défilement auto vers le bas
 action-scroll-auto-stop = Arrêter le défilement auto
 action-scroll-preview = Aperçu en direct
@@ -204,6 +205,14 @@ settings-update-up-to-date = Vous utilisez la dernière version
 settings-update-available = Nouvelle version { $version } disponible
 settings-update-download = Télécharger
 settings-update-failed = Échec de la recherche de mises à jour : { $error }
+settings-update-install = Mettre à jour et redémarrer
+settings-update-release-page = Notes de version
+settings-update-downloading = Téléchargement en cours…
+settings-update-installing = Vérification et installation de la mise à jour…
+settings-update-restarting = Mise à jour prête, redémarrage…
+settings-update-cancel = Annuler
+settings-update-retry = Réessayer
+settings-update-install-failed = Échec de la mise à jour : { $error }
 
 # Toolbar settings tab
 settings-tab-toolbar = Barre d'outils
@@ -260,3 +269,12 @@ settings-code-image-reset = Réinitialiser les paramètres d'image de code
 tool-eraser = Gomme
 ocr-silent-recognizing = Reconnaissance du texte…
 ocr-silent-no-text = Aucun texte détecté
+
+
+# Comportement de la barre d'état
+settings-tray-section = Comportement de la barre d'état
+settings-tray-left-click = Clic gauche sur l'icône
+settings-tray-right-click = Clic droit sur l'icône
+settings-tray-action-menu = Ouvrir le menu
+
+settings-hotkey-capture-fullscreen = Capture plein écran instantanée

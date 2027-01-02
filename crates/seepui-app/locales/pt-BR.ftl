@@ -33,6 +33,7 @@ action-ocr-exit = Sair do OCR
 action-scroll = Captura com rolagem
 action-scroll-next = Capturar próxima tela
 action-scroll-finish = Concluir junção
+action-scroll-auto-up = Rolagem automática para cima
 action-scroll-auto-down = Rolagem automática
 action-scroll-auto-stop = Parar rolagem automática
 action-scroll-preview = Prévia ao vivo
@@ -204,6 +205,14 @@ settings-update-up-to-date = Você está na versão mais recente
 settings-update-available = Nova versão { $version } disponível
 settings-update-download = Baixar
 settings-update-failed = Falha ao verificar atualizações: { $error }
+settings-update-install = Atualizar e reiniciar
+settings-update-release-page = Notas da versão
+settings-update-downloading = Baixando…
+settings-update-installing = Verificando e instalando a atualização…
+settings-update-restarting = Atualização pronta, reiniciando…
+settings-update-cancel = Cancelar
+settings-update-retry = Tentar novamente
+settings-update-install-failed = Falha na atualização: { $error }
 
 # Toolbar settings tab
 settings-tab-toolbar = Barra de ferramentas
@@ -260,3 +269,12 @@ settings-code-image-reset = Redefinir configurações de imagem de código
 tool-eraser = Borracha
 ocr-silent-recognizing = Reconhecendo texto…
 ocr-silent-no-text = Nenhum texto detectado
+
+
+# Comportamento da bandeja
+settings-tray-section = Comportamento da bandeja
+settings-tray-left-click = Clique esquerdo na bandeja
+settings-tray-right-click = Clique direito na bandeja
+settings-tray-action-menu = Abrir menu
+
+settings-hotkey-capture-fullscreen = Captura instantânea de tela cheia

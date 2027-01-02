@@ -49,7 +49,7 @@ pub fn render_frame(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
     let outer_contrast = theme.background.alpha(0.75);
     let border_color = if is_warning {
         theme.warning
-    } else if scroll.auto_scroll_down {
+    } else if scroll.auto_scroll_dir.is_active() {
         theme.accent
     } else {
         theme.foreground.alpha(0.85)

@@ -300,3 +300,30 @@ pub fn open_directory(path: &std::path::Path) -> bool {
         false
     }
 }
+
+/// Waits up to `timeout_ms` milliseconds for the process with ID `pid` to exit.
+///
+/// Used after an in-place self-update restart so the newly launched process waits until the old
+/// process releases its single-instance lock and executable file lock before initializing.
+pub fn wait_for_process_exit(pid: u32, timeout_ms: u32) {
+    if pid == 0 {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{
+            OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+        };
+        if let Ok(handle) = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
+            unsafe {
+                let _ = WaitForSingleObject(handle, timeout_ms);
+                let _ = CloseHandle(handle);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (pid, timeout_ms);
+    }
+}

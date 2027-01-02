@@ -167,7 +167,16 @@ fn find_window_by_title(conn: &RustConnection, root: Window, title: &str) -> Opt
         }
         if win != root && window_pid(conn, win, net_wm_pid) == Some(my_pid) {
             if window_title(conn, win, net_wm_name, utf8_string).as_deref() == Some(title) {
-                return Some(win);
+                // Skip CPUI `Options::popups_outside(true)` override-redirect popup windows,
+                // which share their host window's title.
+                let is_popup = conn
+                    .get_window_attributes(win)
+                    .ok()
+                    .and_then(|c| c.reply().ok())
+                    .is_some_and(|a| a.override_redirect);
+                if !is_popup {
+                    return Some(win);
+                }
             }
         }
         if let Ok(cookie) = conn.query_tree(win) {
@@ -418,6 +427,61 @@ pub fn promote_pin_window(
         .height((logical_h * scale).round().max(1.0) as u32)
         .stack_mode(StackMode::ABOVE);
     let _ = conn.configure_window(win, &aux);
+    let _ = conn.flush();
+    true
+}
+
+pub fn set_pin_window_resize_constraints(
+    title: &str,
+    aspect: Option<(f64, f64)>,
+    min_logical: (f64, f64),
+    max_logical: (f64, f64),
+) -> bool {
+    let Some((conn, root)) = connect_x11() else {
+        return false;
+    };
+    let Some(win) = find_window_by_title(&conn, root, title) else {
+        return false;
+    };
+    let scale = x11_dpi_scale(&conn, root);
+    let min_w = (min_logical.0 * scale).round().max(1.0) as u32;
+    let min_h = (min_logical.1 * scale).round().max(1.0) as u32;
+    let max_w = (max_logical.0 * scale).round().max(f64::from(min_w)) as u32;
+    let max_h = (max_logical.1 * scale).round().max(f64::from(min_h)) as u32;
+
+    // ICCCM WM_NORMAL_HINTS (18 x u32 XSizeHints struct):
+    // PMinSize (1<<4), PMaxSize (1<<5), PAspect (1<<7).
+    const P_MIN_SIZE: u32 = 1 << 4;
+    const P_MAX_SIZE: u32 = 1 << 5;
+    const P_ASPECT: u32 = 1 << 7;
+
+    let mut flags = P_MIN_SIZE | P_MAX_SIZE;
+    let mut hints = [0u32; 18];
+    hints[5] = min_w;
+    hints[6] = min_h;
+    hints[7] = max_w;
+    hints[8] = max_h;
+    if let Some((aw, ah)) = aspect
+        && aw > 0.0
+        && ah > 0.0
+    {
+        flags |= P_ASPECT;
+        let num = (aw * 100.0).round().max(1.0) as u32;
+        let den = (ah * 100.0).round().max(1.0) as u32;
+        hints[11] = num;
+        hints[12] = den;
+        hints[13] = num;
+        hints[14] = den;
+    }
+    hints[0] = flags;
+
+    let _ = conn.change_property32(
+        PropMode::REPLACE,
+        win,
+        AtomEnum::WM_NORMAL_HINTS,
+        AtomEnum::WM_SIZE_HINTS,
+        &hints,
+    );
     let _ = conn.flush();
     true
 }

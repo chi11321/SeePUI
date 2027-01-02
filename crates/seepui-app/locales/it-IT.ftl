@@ -33,6 +33,7 @@ action-ocr-exit = Esci da OCR
 action-scroll = Cattura a scorrimento
 action-scroll-next = Cattura schermata successiva
 action-scroll-finish = Completa unione
+action-scroll-auto-up = Scorrimento automatico verso l'alto
 action-scroll-auto-down = Scorrimento automatico
 action-scroll-auto-stop = Ferma scorrimento automatico
 action-scroll-preview = Anteprima dal vivo
@@ -204,6 +205,14 @@ settings-update-up-to-date = Hai l'ultima versione
 settings-update-available = Nuova versione { $version } disponibile
 settings-update-download = Scarica
 settings-update-failed = Controllo aggiornamenti non riuscito: { $error }
+settings-update-install = Aggiorna e riavvia
+settings-update-release-page = Note di rilascio
+settings-update-downloading = Download in corso…
+settings-update-installing = Verifica e installazione dell'aggiornamento…
+settings-update-restarting = Aggiornamento pronto, riavvio…
+settings-update-cancel = Annulla
+settings-update-retry = Riprova
+settings-update-install-failed = Aggiornamento non riuscito: { $error }
 
 # Toolbar settings tab
 settings-tab-toolbar = Barra degli strumenti
@@ -260,3 +269,12 @@ settings-code-image-reset = Reimposta impostazioni immagine di codice
 tool-eraser = Gomma
 ocr-silent-recognizing = Riconoscimento testo in corso…
 ocr-silent-no-text = Nessun testo rilevato
+
+
+# Comportamento dell'area di notifica
+settings-tray-section = Area di notifica
+settings-tray-left-click = Clic sinistro sull'icona
+settings-tray-right-click = Clic destro sull'icona
+settings-tray-action-menu = Apri menu
+
+settings-hotkey-capture-fullscreen = Cattura immediata a schermo intero

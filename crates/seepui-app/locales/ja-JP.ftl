@@ -33,6 +33,7 @@ action-ocr-exit = OCRを終了
 action-scroll = スクロール撮影
 action-scroll-next = 次の画面を取得
 action-scroll-finish = 結合を完了
+action-scroll-auto-up = 自動上スクロール
 action-scroll-auto-down = 自動下スクロール
 action-scroll-auto-stop = 自動スクロール停止
 action-scroll-preview = リアルタイムプレビュー
@@ -204,6 +205,14 @@ settings-update-up-to-date = 最新バージョンです
 settings-update-available = 新しいバージョン { $version } があります
 settings-update-download = ダウンロード
 settings-update-failed = アップデートの確認に失敗しました：{ $error }
+settings-update-install = 更新して再起動
+settings-update-release-page = リリースノート
+settings-update-downloading = ダウンロード中…
+settings-update-installing = 更新を検証してインストール中…
+settings-update-restarting = 更新完了、再起動しています…
+settings-update-cancel = キャンセル
+settings-update-retry = 再試行
+settings-update-install-failed = 更新に失敗しました：{ $error }
 
 # Toolbar settings tab
 settings-tab-toolbar = ツールバー
@@ -260,3 +269,12 @@ settings-code-image-reset = コード画像設定をリセット
 tool-eraser = 消しゴム
 ocr-silent-recognizing = テキストを認識中…
 ocr-silent-no-text = テキストが検出されませんでした
+
+
+# トレイ動作
+settings-tray-section = トレイ動作
+settings-tray-left-click = トレイを左クリック
+settings-tray-right-click = トレイを右クリック
+settings-tray-action-menu = メニューを開く
+
+settings-hotkey-capture-fullscreen = 全画面を即座にキャプチャ

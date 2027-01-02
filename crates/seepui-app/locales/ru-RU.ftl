@@ -33,6 +33,7 @@ action-ocr-exit = Выйти из OCR
 action-scroll = Снимок с прокруткой
 action-scroll-next = Захватить следующий экран
 action-scroll-finish = Завершить склейку
+action-scroll-auto-up = Автопрокрутка вверх
 action-scroll-auto-down = Автопрокрутка вниз
 action-scroll-auto-stop = Остановить автопрокрутку
 action-scroll-preview = Предпросмотр
@@ -204,6 +205,14 @@ settings-update-up-to-date = У вас последняя версия
 settings-update-available = Доступна новая версия { $version }
 settings-update-download = Скачать
 settings-update-failed = Не удалось проверить обновления: { $error }
+settings-update-install = Обновить и перезапустить
+settings-update-release-page = Примечания к выпуску
+settings-update-downloading = Загрузка…
+settings-update-installing = Проверка и установка обновления…
+settings-update-restarting = Обновление готово, перезапуск…
+settings-update-cancel = Отмена
+settings-update-retry = Повторить
+settings-update-install-failed = Ошибка обновления: { $error }
 
 # Toolbar settings tab
 settings-tab-toolbar = Панель инструментов
@@ -260,3 +269,12 @@ settings-code-image-reset = Сбросить настройки изображе
 tool-eraser = Ластик
 ocr-silent-recognizing = Распознавание текста…
 ocr-silent-no-text = Текст не обнаружен
+
+
+# Поведение значка в трее
+settings-tray-section = Поведение в трее
+settings-tray-left-click = Левый клик по значку
+settings-tray-right-click = Правый клик по значку
+settings-tray-action-menu = Открыть меню
+
+settings-hotkey-capture-fullscreen = Мгновенный снимок всего экрана

@@ -33,6 +33,7 @@ action-ocr-exit = OCR beenden
 action-scroll = Scroll-Aufnahme
 action-scroll-next = Nächsten Abschnitt aufnehmen
 action-scroll-finish = Zusammenfügen beenden
+action-scroll-auto-up = Automatisch nach oben scrollen
 action-scroll-auto-down = Automatisch nach unten scrollen
 action-scroll-auto-stop = Auto-Scroll stoppen
 action-scroll-preview = Live-Vorschau
@@ -204,6 +205,14 @@ settings-update-up-to-date = Sie verwenden die neueste Version
 settings-update-available = Neue Version { $version } verfügbar
 settings-update-download = Herunterladen
 settings-update-failed = Update-Prüfung fehlgeschlagen: { $error }
+settings-update-install = Aktualisieren & neu starten
+settings-update-release-page = Versionshinweise
+settings-update-downloading = Wird heruntergeladen…
+settings-update-installing = Update wird überprüft und installiert…
+settings-update-restarting = Update bereit, Neustart…
+settings-update-cancel = Abbrechen
+settings-update-retry = Erneut versuchen
+settings-update-install-failed = Update fehlgeschlagen: { $error }
 
 # Toolbar settings tab
 settings-tab-toolbar = Symbolleiste
@@ -260,3 +269,12 @@ settings-code-image-reset = Code-Bild-Einstellungen zurücksetzen
 tool-eraser = Radierer
 ocr-silent-recognizing = Text wird erkannt…
 ocr-silent-no-text = Kein Text erkannt
+
+
+# Tray-Verhalten
+settings-tray-section = Tray-Verhalten
+settings-tray-left-click = Linksklick auf Tray
+settings-tray-right-click = Rechtsklick auf Tray
+settings-tray-action-menu = Menü öffnen
+
+settings-hotkey-capture-fullscreen = Vollbild sofort aufnehmen

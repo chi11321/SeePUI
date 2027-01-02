@@ -171,6 +171,24 @@ pub fn promote_pin_window(
     imp::promote_pin_window(title, logical_x, logical_y, logical_w, logical_h)
 }
 
+/// Installs synchronous OS-level resize constraints (optional locked aspect ratio + logical
+/// min/max bounds) on a Pin window so dragging any edge or corner scales smoothly without
+/// fighting the UI framework's asynchronous resize loop:
+/// - **Windows**: subclasses the `HWND` to enforce aspect ratio and bounds synchronously inside
+///   `WM_SIZING` and `WM_GETMINMAXINFO`.
+/// - **macOS**: applies native `NSWindow::setContentAspectRatio` / `setContentMinSize` /
+///   `setContentMaxSize`.
+/// - **Linux X11**: writes ICCCM `WM_NORMAL_HINTS` (`PAspect`, `PMinSize`, `PMaxSize`).
+/// - **Linux Wayland**: no-op (UI rendering preserves aspect ratio gracefully inside any size).
+pub fn set_pin_window_resize_constraints(
+    title: &str,
+    aspect: Option<(f64, f64)>,
+    min_logical: (f64, f64),
+    max_logical: (f64, f64),
+) -> bool {
+    imp::set_pin_window_resize_constraints(title, aspect, min_logical, max_logical)
+}
+
 /// Sets native window opacity (`0.2..=1.0`) for the window matching `title`.
 pub fn set_window_alpha(title: &str, alpha: f64) -> bool {
     imp::set_window_alpha(title, alpha)

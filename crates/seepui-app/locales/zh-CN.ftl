@@ -33,6 +33,7 @@ action-ocr-exit = 退出OCR
 action-scroll = 滚动截图
 action-scroll-next = 捕获下一屏
 action-scroll-finish = 完成拼接
+action-scroll-auto-up = 自动向上滚动
 action-scroll-auto-down = 自动向下滚动
 action-scroll-auto-stop = 停止自动滚动
 action-scroll-preview = 实时预览
@@ -204,6 +205,14 @@ settings-update-up-to-date = 已是最新版本
 settings-update-available = 发现新版本 { $version }
 settings-update-download = 前往下载
 settings-update-failed = 检查更新失败：{ $error }
+settings-update-install = 更新并重启
+settings-update-release-page = 发布页
+settings-update-downloading = 正在下载…
+settings-update-installing = 正在校验并安装更新…
+settings-update-restarting = 更新完成，正在重启…
+settings-update-cancel = 取消
+settings-update-retry = 重试
+settings-update-install-failed = 更新失败：{ $error }
 
 # Toolbar settings tab
 settings-tab-toolbar = 工具栏
@@ -260,3 +269,12 @@ settings-code-image-reset = 重置代码图片设置
 tool-eraser = 橡皮擦
 ocr-silent-recognizing = 正在识别文字…
 ocr-silent-no-text = 未识别到文字
+
+
+# 托盘行为
+settings-tray-section = 托盘行为
+settings-tray-left-click = 左键点击托盘
+settings-tray-right-click = 右键点击托盘
+settings-tray-action-menu = 打开菜单
+
+settings-hotkey-capture-fullscreen = 立即截图全屏

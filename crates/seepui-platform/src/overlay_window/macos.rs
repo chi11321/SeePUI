@@ -131,6 +131,14 @@ fn find_window_by_title(mtm: MainThreadMarker, title: &str) -> Option<Retained<N
     for i in 0..count {
         let win = windows.objectAtIndex(i);
         if win.title().to_string() == title {
+            // Skip CPUI `Options::popups_outside(true)` child popup windows, which share their
+            // parent window's title.
+            if win
+                .parentWindow()
+                .is_some_and(|parent| parent.title().to_string() == title)
+            {
+                continue;
+            }
             return Some(win);
         }
     }
@@ -340,6 +348,32 @@ pub fn promote_pin_window(
     );
     win.setFrame_display(target_frame, false);
     win.orderFront(None);
+    true
+}
+
+pub fn set_pin_window_resize_constraints(
+    title: &str,
+    aspect: Option<(f64, f64)>,
+    min_logical: (f64, f64),
+    max_logical: (f64, f64),
+) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let Some(win) = find_window_by_title(mtm, title) else {
+        return false;
+    };
+    win.setContentMinSize(NSSize::new(min_logical.0.max(1.0), min_logical.1.max(1.0)));
+    win.setContentMaxSize(NSSize::new(
+        max_logical.0.max(min_logical.0),
+        max_logical.1.max(min_logical.1),
+    ));
+    if let Some((aw, ah)) = aspect
+        && aw > 0.0
+        && ah > 0.0
+    {
+        win.setContentAspectRatio(NSSize::new(aw, ah));
+    }
     true
 }
 

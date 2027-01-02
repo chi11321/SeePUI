@@ -12,7 +12,7 @@ pub mod proxy;
 pub use color::RgbaColor;
 pub use config::{
     AppConfig, CodeImageColors, CodeImageConfig, HotkeyConfig, OcrConfig, ScreenshotFormat,
-    ToolHotkeyConfig, ToolbarConfig, ToolbarItem,
+    ToolHotkeyConfig, ToolbarConfig, ToolbarItem, TrayClickAction, TrayConfig,
 };
 pub use error::{CoreError, Result};
 pub use geometry::{NormalizedRect, Point, Quad, Rect, Size};

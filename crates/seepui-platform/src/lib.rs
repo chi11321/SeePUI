@@ -19,8 +19,8 @@ pub use file_dialog::NativeDialogOutcome;
 pub use file_dialog::save_file_dialog_blocking;
 pub use hotkey::{GlobalHotkeyService, HotkeyAction};
 pub use modifiers::{
-    LiveModifiers, current_modifiers, current_pressed_shortcut_key, open_directory, open_url,
-    open_screen_capture_privacy_settings,
+    LiveModifiers, current_modifiers, current_pressed_shortcut_key, open_directory,
+    open_screen_capture_privacy_settings, open_url, wait_for_process_exit,
 };
 pub use overlay_window::{
     activate_app_for_capture, any_mouse_button_down, any_non_modifier_key_down,
@@ -29,10 +29,10 @@ pub use overlay_window::{
     install_app_window_big_icons, post_scroll_wheel_at, primary_mouse_button_down,
     primary_mouse_button_state, promote_capture_overlay_window, promote_capture_toolbar_window,
     promote_pin_window, promote_scroll_auxiliary_window, promote_scroll_frame_window,
-    release_unused_memory, set_app_icon_png, set_process_name, set_capture_ime_window_level,
-    set_dock_visible, set_window_alpha, set_window_frame_top_left, set_window_origin_screen,
-    show_window_no_activate_by_title, supports_native_window_drag, sync_capture_toolbar_owner,
-    warp_cursor_top_left,
+    release_unused_memory, set_app_icon_png, set_capture_ime_window_level, set_dock_visible,
+    set_pin_window_resize_constraints, set_process_name, set_window_alpha,
+    set_window_frame_top_left, set_window_origin_screen, show_window_no_activate_by_title,
+    supports_native_window_drag, sync_capture_toolbar_owner, warp_cursor_top_left,
 };
 pub use single_instance::{InstanceGuard, InstanceRole};
 pub use tray::{DesktopTrayService, TrayCommand, TrayLabels};

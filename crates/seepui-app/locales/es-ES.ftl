@@ -275,3 +275,5 @@ settings-tray-section = Comportamiento de la bandeja
 settings-tray-left-click = Clic izquierdo en la bandeja
 settings-tray-right-click = Clic derecho en la bandeja
 settings-tray-action-menu = Abrir menú
+
+settings-hotkey-capture-fullscreen = Captura instantánea de pantalla completa

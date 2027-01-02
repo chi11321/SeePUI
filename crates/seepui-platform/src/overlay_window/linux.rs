@@ -167,7 +167,16 @@ fn find_window_by_title(conn: &RustConnection, root: Window, title: &str) -> Opt
         }
         if win != root && window_pid(conn, win, net_wm_pid) == Some(my_pid) {
             if window_title(conn, win, net_wm_name, utf8_string).as_deref() == Some(title) {
-                return Some(win);
+                // Skip CPUI `Options::popups_outside(true)` override-redirect popup windows,
+                // which share their host window's title.
+                let is_popup = conn
+                    .get_window_attributes(win)
+                    .ok()
+                    .and_then(|c| c.reply().ok())
+                    .is_some_and(|a| a.override_redirect);
+                if !is_popup {
+                    return Some(win);
+                }
             }
         }
         if let Ok(cookie) = conn.query_tree(win) {

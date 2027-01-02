@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HotkeyAction {
     Capture,
+    CaptureFullscreen,
     PinClipboard,
     CodeImage,
 }
@@ -33,7 +34,7 @@ pub struct GlobalHotkeyService {
     #[cfg(all(feature = "os-hotkey", target_os = "windows"))]
     registered_actions: HashSet<HotkeyAction>,
     #[cfg(all(feature = "os-hotkey", target_os = "windows"))]
-    active_specs: Option<(String, String, String)>,
+    active_specs: Option<(String, String, String, String)>,
 }
 
 impl GlobalHotkeyService {
@@ -115,26 +116,33 @@ impl GlobalHotkeyService {
         }
     }
 
-    /// Registers (or updates) global capture, pin, and code-image hotkeys from persisted shortcut specs.
+    /// Registers (or updates) global capture, fullscreen capture, pin, and code-image hotkeys
+    /// from persisted shortcut specs.
     ///
     /// Returns any non-fatal registration error descriptions (e.g. if another app already
     /// reserved a shortcut).
     pub fn sync_bindings(
         &mut self,
         capture_spec: &str,
+        capture_fullscreen_spec: &str,
         pin_spec: &str,
         code_image_spec: &str,
     ) -> Result<(), String> {
         #[cfg(all(feature = "os-hotkey", any(target_os = "macos", target_os = "linux")))]
         {
-            self.backend
-                .sync_bindings(capture_spec, pin_spec, code_image_spec)
+            self.backend.sync_bindings(
+                capture_spec,
+                capture_fullscreen_spec,
+                pin_spec,
+                code_image_spec,
+            )
         }
 
         #[cfg(all(feature = "os-hotkey", target_os = "windows"))]
         {
             let desired = (
                 capture_spec.to_owned(),
+                capture_fullscreen_spec.to_owned(),
                 pin_spec.to_owned(),
                 code_image_spec.to_owned(),
             );
@@ -151,6 +159,7 @@ impl GlobalHotkeyService {
 
             let pairs = [
                 (HotkeyAction::Capture, capture_spec),
+                (HotkeyAction::CaptureFullscreen, capture_fullscreen_spec),
                 (HotkeyAction::PinClipboard, pin_spec),
                 (HotkeyAction::CodeImage, code_image_spec),
             ];

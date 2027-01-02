@@ -155,6 +155,8 @@ pub struct SeePuiApp {
     dock_icon_visible: Option<bool>,
     /// Scheduled capture after hiding Settings (`Window::MAIN`) so it doesn't appear in the screenshot.
     pending_capture_at: Option<Instant>,
+    /// Whether the scheduled capture locks the active monitor's full screen immediately into Editing mode.
+    pending_capture_fullscreen: bool,
     /// Monitor IDs whose fullscreen overlay windows were opened for the current/previous session.
     active_overlay_monitors: Vec<u32>,
     /// Reopen the locked monitor's overlay window after finishing or cancelling live scroll capture.
@@ -253,6 +255,7 @@ impl SeePuiApp {
             open_main_on_startup,
             dock_icon_visible: None,
             pending_capture_at: None,
+            pending_capture_fullscreen: false,
             active_overlay_monitors: Vec::new(),
             pending_reopen_overlay_after_scroll: false,
             restore_main_after_capture: false,
@@ -956,6 +959,7 @@ impl SeePuiApp {
         }
         ui.hide_window();
         self.restore_main_after_capture = true;
+        self.pending_capture_fullscreen = false;
         self.pending_capture_at = Some(Instant::now() + Duration::from_millis(160));
         self.schedule_wake(Duration::from_millis(170));
     }
@@ -2601,6 +2605,7 @@ impl SeePuiApp {
                 .icon(self.icons.brand(64))
                 .size(460, 380)
                 .resizable(false)
+                .popups_outside(true)
                 .centered()
                 .always_on_top(true);
             #[cfg(target_os = "macos")]
@@ -2667,7 +2672,22 @@ impl SeePuiApp {
     }
 
     /// Triggers capture from a background global hotkey or tray command.
+    /// Immediately captures the active monitor's full screen (under the cursor, or primary)
+    /// directly into `Editing` mode with the floating toolbar ready for annotation, OCR, Pin,
+    /// Save, or Copy.
+    fn trigger_instant_fullscreen_capture(&mut self, app: &mut AppControl<'_>) -> bool {
+        self.trigger_global_capture_with_mode(app, true)
+    }
+
     fn trigger_global_capture(&mut self, app: &mut AppControl<'_>) -> bool {
+        self.trigger_global_capture_with_mode(app, false)
+    }
+
+    fn trigger_global_capture_with_mode(
+        &mut self,
+        app: &mut AppControl<'_>,
+        lock_fullscreen: bool,
+    ) -> bool {
         if self
             .state
             .active_capture
@@ -2716,10 +2736,11 @@ impl SeePuiApp {
         if app.windows().contains(&Window::MAIN) && app.is_window_visible(Window::MAIN) {
             self.release_settings_caches();
             app.close_window(Window::MAIN);
+            self.pending_capture_fullscreen = lock_fullscreen;
             self.pending_capture_at = Some(Instant::now() + Duration::from_millis(160));
             self.schedule_wake(Duration::from_millis(170));
         } else {
-            self.start_capture_from_control(app);
+            self.start_capture_from_control(app, lock_fullscreen);
         }
         false
     }
@@ -2743,11 +2764,11 @@ impl SeePuiApp {
         let max_h = (mon_bounds.height * 0.75).max(240.0);
 
         let (win_w, win_h, is_scrollable) = if logical_h > max_h && logical_h > logical_w * 1.4 {
-            let w = logical_w.min(max_w).round();
+            let w = logical_w.min(max_w);
             (w, max_h.round(), true)
         } else {
             let fit = (max_w / logical_w).min(max_h / logical_h).min(1.0);
-            ((logical_w * fit).round(), (logical_h * fit).round(), false)
+            (logical_w * fit, logical_h * fit, false)
         };
 
         let pos_x = (mon_bounds.x + (mon_bounds.width - win_w) * 0.5).round();
@@ -2773,6 +2794,7 @@ impl SeePuiApp {
                 .decorations(false)
                 .always_on_top(true)
                 .transparent(true)
+                .popups_outside(true)
                 .skip_taskbar(true),
         );
         self.state.status_message = t!("status-pinned", id = id).to_string();
@@ -2789,7 +2811,7 @@ impl SeePuiApp {
         let id = self.state.next_pin_id;
         self.state.next_pin_id += 1;
 
-        let (win_w, win_h) = (base_size.0.max(48.0).round(), base_size.1.max(48.0).round());
+        let (win_w, win_h) = (base_size.0.max(48.0), base_size.1.max(48.0));
         let pin = PinWindowState::new(id, image, (win_w, win_h), initial_pos, is_scrollable);
         self.state.pins.insert(id, pin);
 
@@ -2798,6 +2820,7 @@ impl SeePuiApp {
             .decorations(false)
             .always_on_top(true)
             .transparent(true)
+            .popups_outside(true)
             .skip_taskbar(true);
         if let Some((x, y)) = initial_pos {
             opts = opts.position(x, y);
@@ -2849,8 +2872,13 @@ impl SeePuiApp {
         }
     }
 
-    fn start_capture_from_control(&mut self, app: &mut AppControl<'_>) {
-        if let Some(windows_to_open) = self.prepare_capture_session() {
+    fn start_capture_from_control(&mut self, app: &mut AppControl<'_>, lock_fullscreen: bool) {
+        let prepared = if lock_fullscreen {
+            self.prepare_fullscreen_capture_session()
+        } else {
+            self.prepare_capture_session()
+        };
+        if let Some(windows_to_open) = prepared {
             seepui_platform::activate_app_for_capture();
             let single_monitor = windows_to_open.len() == 1;
             for (mon_id, bounds, is_initial) in windows_to_open {
@@ -2859,9 +2887,105 @@ impl SeePuiApp {
                     Self::capture_overlay_options(mon_id, bounds, is_initial, single_monitor),
                 );
             }
+            if lock_fullscreen {
+                self.maybe_start_silent_ocr();
+            }
         } else if std::mem::take(&mut self.restore_main_after_capture) {
             self.pending_restore_main = true;
         }
+    }
+
+    /// Captures the active monitor's full screen (under the cursor, or primary) and locks it
+    /// immediately into `CaptureStage::Editing` so the overlay & toolbar appear right away.
+    fn prepare_fullscreen_capture_session(&mut self) -> Option<Vec<(u32, CoreRect, bool)>> {
+        let monitors = match self.capturer.list_monitors() {
+            Ok(m) if !m.is_empty() => m,
+            Ok(_) => {
+                self.state.status_message = t!("status-no-monitors").to_string();
+                return None;
+            }
+            Err(err) => {
+                self.state.status_message =
+                    t!("status-capture-failed", error = err.to_string()).to_string();
+                return None;
+            }
+        };
+
+        let cursor = seepui_platform::current_mouse_location_top_left();
+        let target_mon = cursor
+            .and_then(|(cx, cy)| {
+                let (cx, cy) = (cx as f32, cy as f32);
+                monitors.iter().find(|m| {
+                    cx >= m.bounds.x
+                        && cx < m.bounds.x + m.bounds.width
+                        && cy >= m.bounds.y
+                        && cy < m.bounds.y + m.bounds.height
+                })
+            })
+            .or_else(|| monitors.iter().find(|m| m.is_primary))
+            .unwrap_or(&monitors[0]);
+
+        let want_hdr = self.state.config.capture_hdr
+            && seepui_capture::platform::monitor_supports_hdr(target_mon.id);
+        let image = match self
+            .capturer
+            .capture_monitor_with_options(target_mon.id, want_hdr)
+        {
+            Ok(img) => img,
+            Err(CaptureError::PermissionDenied(_)) => {
+                self.state.status_message = t!("status-capture-permission-denied").to_string();
+                return None;
+            }
+            Err(err) => {
+                self.state.status_message =
+                    t!("status-capture-failed", error = err.to_string()).to_string();
+                return None;
+            }
+        };
+
+        let logical_w = if target_mon.bounds.width > 1.0 {
+            target_mon.bounds.width
+        } else {
+            image.width() as f32 / target_mon.scale_factor.max(1.0)
+        };
+        let logical_h = if target_mon.bounds.height > 1.0 {
+            target_mon.bounds.height
+        } else {
+            image.height() as f32 / target_mon.scale_factor.max(1.0)
+        };
+        let monitor_bounds =
+            CoreRect::new(target_mon.bounds.x, target_mon.bounds.y, logical_w, logical_h);
+        let full_img_rect = CoreRect::new(0.0, 0.0, image.width() as f32, image.height() as f32);
+        let smart_selector = SmartSelector::new(full_img_rect, Vec::new());
+
+        let mon_id = target_mon.id;
+        let overlays = vec![MonitorOverlay {
+            monitor_id: mon_id,
+            monitor_bounds,
+            image: Arc::new(image),
+            smart_selector,
+            overlay_promoted: false,
+            hover_candidate: None,
+            hover_candidate_label: None,
+            ax_chain: Vec::new(),
+            ax_depth: 0,
+            ax_last_probe: None,
+            ax_last_probe_at: None,
+            hover_switched_at: None,
+            hover_window_id: None,
+            live_cursor_img: None,
+        }];
+
+        let mut session = CaptureSession::new(overlays, mon_id, None);
+        session.lock_to_monitor(mon_id, full_img_rect);
+
+        self.active_overlay_monitors = vec![mon_id];
+        self.state.active_capture = Some(session);
+        self.clear_pending_save();
+        self.pending_close_capture = false;
+        self.pending_reopen_overlay_after_scroll = false;
+        self.state.status_message = t!("status-capture-started").to_string();
+        Some(vec![(mon_id, monitor_bounds, true)])
     }
 
     /// Captures ALL connected displays simultaneously for multi-monitor selection.
@@ -3315,8 +3439,10 @@ impl SeePuiApp {
             compute_stitched_pin_geometry(&cropped, anchor, mon_bounds, px_scale)
         } else if let Some(sel) = sel_screen {
             let max_h = (mon_bounds.height * 0.75).round().max(240.0);
-            let w = sel.width.round().max(48.0);
-            let h = sel.height.round().max(48.0);
+            // Derive exact logical size from cropped physical pixels so 100% zoom renders 1:1
+            // on fractional DPI displays (125% / 150% / 175%) with zero resampling blur.
+            let w = (cropped.width() as f32 / px_scale).max(48.0);
+            let h = (cropped.height() as f32 / px_scale).max(48.0);
             if h > max_h && h > w * 1.4 {
                 ((w, max_h), (sel.x.round(), sel.y.round()), true)
             } else {
@@ -3327,7 +3453,7 @@ impl SeePuiApp {
             let h = (cropped.height() as f32 / px_scale).clamp(120.0, mon_bounds.height * 0.75);
             let x = (mon_bounds.x + (mon_bounds.width - w) * 0.5).round();
             let y = (mon_bounds.y + (mon_bounds.height - h) * 0.5).round();
-            ((w.round(), h.round()), (x, y), false)
+            ((w, h), (x, y), false)
         };
 
         self.open_pin_window_via_ui(ui, cropped, base_size, Some(screen_pos), is_scrollable);
@@ -3724,6 +3850,7 @@ impl App for SeePuiApp {
                 service.suspend();
             } else if let Err(err) = service.sync_bindings(
                 &self.state.config.hotkeys.capture,
+                &self.state.config.hotkeys.capture_fullscreen,
                 &self.state.config.hotkeys.pin_clipboard,
                 &self.state.config.hotkeys.code_image,
             ) {
@@ -3749,6 +3876,11 @@ impl App for SeePuiApp {
             match action {
                 HotkeyAction::Capture => {
                     if self.trigger_global_capture(app) {
+                        opened_foreground_window = true;
+                    }
+                }
+                HotkeyAction::CaptureFullscreen => {
+                    if self.trigger_instant_fullscreen_capture(app) {
                         opened_foreground_window = true;
                     }
                 }
@@ -4166,7 +4298,8 @@ impl App for SeePuiApp {
         if let Some(due) = self.pending_capture_at
             && Instant::now() >= due {
                 self.pending_capture_at = None;
-                self.start_capture_from_control(app);
+                let lock_fullscreen = std::mem::take(&mut self.pending_capture_fullscreen);
+                self.start_capture_from_control(app, lock_fullscreen);
             }
 
         // Drain live scrolling-capture worker messages & orchestrate click-through frame + live preview windows.
@@ -4366,6 +4499,7 @@ impl App for SeePuiApp {
                     .decorations(false)
                     .transparent(true)
                     .always_on_top(true)
+                    .popups_outside(true)
                     .skip_taskbar(true)
                     .resizable(false)
                     .focused(false),

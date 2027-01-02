@@ -275,3 +275,5 @@ settings-tray-section = トレイ動作
 settings-tray-left-click = トレイを左クリック
 settings-tray-right-click = トレイを右クリック
 settings-tray-action-menu = メニューを開く
+
+settings-hotkey-capture-fullscreen = 全画面を即座にキャプチャ

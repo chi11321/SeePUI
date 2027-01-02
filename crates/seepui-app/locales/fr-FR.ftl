@@ -275,3 +275,5 @@ settings-tray-section = Comportement de la barre d'état
 settings-tray-left-click = Clic gauche sur l'icône
 settings-tray-right-click = Clic droit sur l'icône
 settings-tray-action-menu = Ouvrir le menu
+
+settings-hotkey-capture-fullscreen = Capture plein écran instantanée

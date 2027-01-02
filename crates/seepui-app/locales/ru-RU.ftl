@@ -275,3 +275,5 @@ settings-tray-section = Поведение в трее
 settings-tray-left-click = Левый клик по значку
 settings-tray-right-click = Правый клик по значку
 settings-tray-action-menu = Открыть меню
+
+settings-hotkey-capture-fullscreen = Мгновенный снимок всего экрана

@@ -411,6 +411,7 @@ pub enum SettingsTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HotkeyField {
     Capture,
+    CaptureFullscreen,
     Pin,
     CodeImage,
     ToolRect,
@@ -1379,16 +1380,26 @@ impl CaptureSession {
 
         let below_y = sel.y + sel.height + 10.0;
         let above_y = sel.y - pill_h - 10.0;
-        let y = if below_y + pill_h <= mon.y + mon.height - 12.0 {
-            below_y
+        let (y, placed_above_selection) = if below_y + pill_h <= mon.y + mon.height - 12.0 {
+            (below_y, false)
         } else if above_y >= mon.y + 12.0 {
-            above_y
+            (above_y, true)
         } else {
-            (mon.y + mon.height - pill_h - 16.0).max(mon.y + 12.0)
+            (
+                (mon.y + mon.height - pill_h - 16.0).max(mon.y + 12.0),
+                false,
+            )
         };
 
         let room_below = (mon.y + mon.height) - (y + pill_h);
-        let secondary_above = room_below < secondary_h + 42.0;
+        let room_above = y - mon.y;
+        let needed = secondary_h + 16.0;
+        let secondary_above = if placed_above_selection {
+            // Keep the secondary bar stacked upward away from the selection's top handles.
+            room_above >= needed || room_below < needed
+        } else {
+            room_below < needed && room_above >= needed
+        };
         ((x.round(), y.round()), secondary_above)
     }
 
@@ -1444,7 +1455,9 @@ pub struct PinWindowState {
     /// Pending size from programmatic zoom/reset so we don't treat the pre-resize frame as a user border drag.
     pub expected_window_size: Option<((f32, f32), Instant)>,
     pub last_click: Option<Instant>,
-    pub context_menu_pos: Option<(f32, f32)>,
+    /// Tracks whether CPUI's native right-click context menu was open on the previous frame so
+    /// dismissing the menu never triggers pin drag, double-click close, or `Esc` close.
+    pub context_menu_open: bool,
     pub hud_notice: Option<(String, Instant)>,
 }
 
@@ -1458,8 +1471,10 @@ impl PinWindowState {
     ) -> Self {
         let image_size = (image.width(), image.height());
         let bitmap = Bitmap::from_rgba(image_size.0, image_size.1, image.into_arc_bytes());
-        let w = base_logical_size.0.max(48.0).round();
-        let h = base_logical_size.1.max(48.0).round();
+        // Preserve fractional logical dimensions (e.g. 401px @ 1.5x = 267.333 logical px) so
+        // physical window size matches `image_size` 1:1 without resampling blur on 125%/150% DPI.
+        let w = base_logical_size.0.max(48.0);
+        let h = base_logical_size.1.max(48.0);
         Self {
             id,
             image_size,
@@ -1474,7 +1489,7 @@ impl PinWindowState {
             last_window_size: (w, h),
             expected_window_size: None,
             last_click: None,
-            context_menu_pos: None,
+            context_menu_open: false,
             hud_notice: None,
         }
     }

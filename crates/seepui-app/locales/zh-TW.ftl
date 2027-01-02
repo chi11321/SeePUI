@@ -275,3 +275,5 @@ settings-tray-section = 系統列行為
 settings-tray-left-click = 左鍵點擊系統列
 settings-tray-right-click = 右鍵點擊系統列
 settings-tray-action-menu = 開啟選單
+
+settings-hotkey-capture-fullscreen = 立即擷取全螢幕

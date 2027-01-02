@@ -275,3 +275,5 @@ settings-tray-section = Tray Behavior
 settings-tray-left-click = Left-click tray
 settings-tray-right-click = Right-click tray
 settings-tray-action-menu = Open Menu
+
+settings-hotkey-capture-fullscreen = Instant Fullscreen Capture

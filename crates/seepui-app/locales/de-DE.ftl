@@ -275,3 +275,5 @@ settings-tray-section = Tray-Verhalten
 settings-tray-left-click = Linksklick auf Tray
 settings-tray-right-click = Rechtsklick auf Tray
 settings-tray-action-menu = Menü öffnen
+
+settings-hotkey-capture-fullscreen = Vollbild sofort aufnehmen

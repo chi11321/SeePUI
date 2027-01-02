@@ -275,3 +275,5 @@ settings-tray-section = 트레이 동작
 settings-tray-left-click = 트레이 왼쪽 클릭
 settings-tray-right-click = 트레이 오른쪽 클릭
 settings-tray-action-menu = 메뉴 열기
+
+settings-hotkey-capture-fullscreen = 전체 화면 즉시 캡처

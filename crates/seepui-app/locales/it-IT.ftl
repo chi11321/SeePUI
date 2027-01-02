@@ -275,3 +275,5 @@ settings-tray-section = Area di notifica
 settings-tray-left-click = Clic sinistro sull'icona
 settings-tray-right-click = Clic destro sull'icona
 settings-tray-action-menu = Apri menu
+
+settings-hotkey-capture-fullscreen = Cattura immediata a schermo intero

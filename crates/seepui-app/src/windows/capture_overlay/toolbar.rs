@@ -57,11 +57,14 @@ pub fn compute_embedded_toolbar_origin(
     (x.round(), y.round())
 }
 
-/// Transparent headroom around the opaque toolbar pills inside the floating toolbar window
-/// so CPUI `.tooltip(...)` bubbles float cleanly above/below buttons and never squeeze inward.
-pub const TOOLTIP_PAD_TOP: f32 = 36.0;
-pub const TOOLTIP_PAD_BOTTOM: f32 = 36.0;
-pub const TOOLTIP_PAD_X: f32 = 16.0;
+/// Transparent padding around the opaque toolbar pills inside the floating toolbar window.
+///
+/// With CPUI 0.5's `Options::popups_outside(true)`, button `.tooltip(...)` bubbles render in
+/// native non-activating popup windows outside the toolbar, so the toolbar window hugs the pills
+/// tightly with zero invisible overhang blocking the selection's top/bottom resize handles.
+pub const TOOLTIP_PAD_TOP: f32 = 0.0;
+pub const TOOLTIP_PAD_BOTTOM: f32 = 0.0;
+pub const TOOLTIP_PAD_X: f32 = 0.0;
 
 pub const TOOLBAR_SECONDARY_HEIGHT: f32 = 44.0;
 pub const TOOLBAR_ROW_GAP: f32 = 6.0;
@@ -1477,8 +1480,8 @@ fn render_toolbar_impl(
                 let room_below =
                     (monitor_bounds.y + monitor_bounds.height) - (main_y + main_pill_h);
                 let room_above = main_y - monitor_bounds.y;
-                let needed_below = extra_stack_h + TOOLTIP_PAD_BOTTOM;
-                let needed_above = extra_stack_h + TOOLTIP_PAD_TOP;
+                let needed_below = extra_stack_h + TOOLTIP_PAD_BOTTOM + 12.0;
+                let needed_above = extra_stack_h + TOOLTIP_PAD_TOP + 12.0;
                 if prev_above {
                     !(room_above < needed_above && room_below >= needed_below)
                 } else {
@@ -2622,14 +2625,27 @@ mod tests {
     }
 
     #[test]
-    fn toolbar_window_metrics_include_tooltip_padding() {
+    fn toolbar_window_metrics_hug_pill_without_blocking_selection_handles() {
         let (pill_w, pill_h, win_w, win_h) = toolbar_window_metrics(
             &ToolbarConfig::default(),
             32.0,
             false,
         );
-        assert_eq!(win_w, pill_w + TOOLTIP_PAD_X * 2.0);
-        assert_eq!(win_h, pill_h + TOOLTIP_PAD_TOP + TOOLTIP_PAD_BOTTOM);
+        assert_eq!(TOOLTIP_PAD_TOP, 0.0);
+        assert_eq!(TOOLTIP_PAD_BOTTOM, 0.0);
+        assert_eq!(TOOLTIP_PAD_X, 0.0);
+        assert_eq!(win_w, pill_w);
+        assert_eq!(win_h, pill_h);
+
+        // Toolbar placed below or above selection leaves >= 10px clearance (> 7px handle hit radius).
+        let canvas = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        let mid_sel = Rect::new(400.0, 300.0, 500.0, 300.0);
+        let (_, below_y) = compute_embedded_toolbar_origin(canvas, mid_sel, pill_w, pill_h);
+        assert!(below_y >= mid_sel.y + mid_sel.h + 10.0);
+
+        let low_sel = Rect::new(400.0, 760.0, 500.0, 300.0);
+        let (_, above_y) = compute_embedded_toolbar_origin(canvas, low_sel, pill_w, pill_h);
+        assert!(above_y + pill_h <= low_sel.y - 10.0);
     }
 
     #[test]

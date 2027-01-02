@@ -33,6 +33,7 @@ action-ocr-exit = Sair do OCR
 action-scroll = Captura com rolagem
 action-scroll-next = Capturar próxima tela
 action-scroll-finish = Concluir junção
+action-scroll-auto-up = Rolagem automática para cima
 action-scroll-auto-down = Rolagem automática
 action-scroll-auto-stop = Parar rolagem automática
 action-scroll-preview = Prévia ao vivo
@@ -275,3 +276,5 @@ settings-tray-section = Comportamento da bandeja
 settings-tray-left-click = Clique esquerdo na bandeja
 settings-tray-right-click = Clique direito na bandeja
 settings-tray-action-menu = Abrir menu
+
+settings-hotkey-capture-fullscreen = Captura instantânea de tela cheia

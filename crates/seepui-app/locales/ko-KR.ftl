@@ -33,6 +33,7 @@ action-ocr-exit = OCR 종료
 action-scroll = 스크롤 캡처
 action-scroll-next = 다음 화면 캡처
 action-scroll-finish = 이어붙이기 완료
+action-scroll-auto-up = 자동 위 스크롤
 action-scroll-auto-down = 자동 아래 스크롤
 action-scroll-auto-stop = 자동 스크롤 중지
 action-scroll-preview = 실시간 미리보기
@@ -275,3 +276,5 @@ settings-tray-section = 트레이 동작
 settings-tray-left-click = 트레이 왼쪽 클릭
 settings-tray-right-click = 트레이 오른쪽 클릭
 settings-tray-action-menu = 메뉴 열기
+
+settings-hotkey-capture-fullscreen = 전체 화면 즉시 캡처

@@ -33,6 +33,7 @@ action-ocr-exit = 退出OCR
 action-scroll = 滚动截图
 action-scroll-next = 捕获下一屏
 action-scroll-finish = 完成拼接
+action-scroll-auto-up = 自动向上滚动
 action-scroll-auto-down = 自动向下滚动
 action-scroll-auto-stop = 停止自动滚动
 action-scroll-preview = 实时预览
@@ -275,3 +276,5 @@ settings-tray-section = 托盘行为
 settings-tray-left-click = 左键点击托盘
 settings-tray-right-click = 右键点击托盘
 settings-tray-action-menu = 打开菜单
+
+settings-hotkey-capture-fullscreen = 立即截图全屏

@@ -33,6 +33,7 @@ action-ocr-exit = Quitter l’OCR
 action-scroll = Capture défilante
 action-scroll-next = Capturer l’écran suivant
 action-scroll-finish = Terminer l’assemblage
+action-scroll-auto-up = Défilement auto vers le haut
 action-scroll-auto-down = Défilement auto vers le bas
 action-scroll-auto-stop = Arrêter le défilement auto
 action-scroll-preview = Aperçu en direct
@@ -275,3 +276,5 @@ settings-tray-section = Comportement de la barre d'état
 settings-tray-left-click = Clic gauche sur l'icône
 settings-tray-right-click = Clic droit sur l'icône
 settings-tray-action-menu = Ouvrir le menu
+
+settings-hotkey-capture-fullscreen = Capture plein écran instantanée

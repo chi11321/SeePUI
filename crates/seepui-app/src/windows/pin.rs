@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use cpui::{CursorIcon, Key, KeyCode, Place, Rect, Style, Ui, t};
+use cpui::{CursorIcon, Key, KeyCode, Place, Shortcut, Style, Ui, t};
 
 use crate::app::SeePuiApp;
 use crate::state::{ToolbarDragState, pin_window_title};
@@ -12,6 +12,25 @@ const MIN_OPACITY: f32 = 0.2;
 const MAX_PIN_WIDTH: f32 = 2400.0;
 const MAX_PIN_HEIGHT: f32 = 1600.0;
 const MIN_PIN_EDGE: f32 = 48.0;
+/// Right-edge hit strip reserved for CPUI's vertical scrollbar (`BAR_WIDE=10 + 2*BAR_INSET=4`, plus 4px margin)
+/// so dragging/clicking the scrollbar on tall scrolled pins never triggers window dragging or double-click close.
+const PIN_SCROLLBAR_GUTTER: f32 = 18.0;
+
+/// Returns true when `pointer` lies in the vertical scrollbar strip of an overflowing scrollable Pin.
+fn is_pointer_on_pin_scrollbar(
+    pointer: Option<(f32, f32)>,
+    win_w: f32,
+    win_h: f32,
+    draw_h: f32,
+    is_scrollable: bool,
+) -> bool {
+    if !is_scrollable || draw_h <= win_h + 0.5 || win_w <= PIN_SCROLLBAR_GUTTER {
+        return false;
+    }
+    pointer.is_some_and(|(px, py)| {
+        px >= (win_w - PIN_SCROLLBAR_GUTTER).max(0.0) && px <= win_w && py >= 0.0 && py <= win_h
+    })
+}
 
 /// Computes the logical `(min_size, max_size)` resize bounds for a Pin window.
 fn pin_resize_bounds(base: (f32, f32), is_scrollable: bool) -> ((f64, f64), (f64, f64)) {
@@ -183,22 +202,12 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
         }
     }
 
-    // Keyboard shortcuts: Esc / Cmd+W close, Cmd+C copy, Cmd+=/−/0 zoom.
+    // Keyboard shortcuts: Cmd+W close, Cmd+C copy, Cmd+=/−/0 zoom.
+    // (`Escape` is handled AFTER `ui.context_menu` so pressing Escape closes an open menu first.)
     let mut should_close = false;
     let mut should_copy = false;
     let mut zoom_delta_factor: Option<f32> = None;
     let mut reset_zoom = false;
-
-    if ui.take_key(Key::Escape) {
-        let had_menu = app
-            .state
-            .pins
-            .get_mut(&pin_id)
-            .is_some_and(|p| p.context_menu_pos.take().is_some());
-        if !had_menu {
-            should_close = true;
-        }
-    }
 
     for sc in &ui.input().shortcuts {
         let is_cmd = sc.mods.cmd || sc.mods.ctrl;
@@ -254,13 +263,13 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
     let alt_held = live_mods.alt;
     let cmd_held = ui.input().command || live_mods.cmd || live_mods.ctrl;
     let is_scrollable = app.state.pins.get(&pin_id).is_some_and(|p| p.is_scrollable);
-    let menu_open = app
+    let was_menu_open = app
         .state
         .pins
         .get(&pin_id)
-        .is_some_and(|p| p.context_menu_pos.is_some());
+        .is_some_and(|p| p.context_menu_open);
 
-    if !menu_open && scroll_y.abs() > 0.01 {
+    if !was_menu_open && scroll_y.abs() > 0.01 {
         if alt_held {
             if let Some(pin) = app.state.pins.get_mut(&pin_id) {
                 let step = if scroll_y > 0.0 { -0.05 } else { 0.05 };
@@ -317,7 +326,7 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
     }
 
     // Snapshot display data for rendering and expire old HUD notices cleanly.
-    let (bitmap, win_w, win_h, img_w, img_h, opacity, context_menu_pos, hud_notice) = {
+    let (bitmap, win_w, win_h, img_w, img_h, opacity, hud_notice) = {
         let Some(pin) = app.state.pins.get_mut(&pin_id) else {
             ui.close_window();
             return;
@@ -349,7 +358,6 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
             pin.image_size.0.max(1) as f32,
             pin.image_size.1.max(1) as f32,
             pin.opacity,
-            pin.context_menu_pos,
             notice,
         )
     };
@@ -358,41 +366,35 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
         ui.request_repaint_after(Duration::from_millis(120));
     }
 
-    // Right-click opens/moves context menu; left-click outside closes menu.
-    if ui.input().secondary
-        && let Some((px, py)) = ui.input().pointer
-            && let Some(pin) = app.state.pins.get_mut(&pin_id) {
-                pin.context_menu_pos = Some((px, py));
-            }
-
     let theme = ui.theme();
     let theme_surface = theme.surface;
-    let theme_border = theme.border;
     let theme_border_strong = theme.border_strong;
     let theme_fg = theme.foreground;
-    let theme_muted = theme.muted_foreground;
 
     let mut arm_drag = false;
     let mut image_pressed = false;
 
-    // Opacity is applied ONLY to the pinned image + frame container on the transparent window,
+    // Opacity is applied ONLY to the pinned image + inset border on the transparent window,
     // leaving the right-click context menu and HUD overlays completely unaffected (100% opaque).
-    let mut outer_style = Style::column()
-        .w_fill()
-        .h_fill()
-        .opacity(opacity)
-        .border(1.0, theme_border_strong);
+    // Note: the image fills `(0, 0, win_w, win_h)` directly without subtracting a border inset, so
+    // at 100% zoom `drawn_size == bitmap.size()` (exact 1:1 pixel blit with zero resampling blur).
+    let (draw_w, draw_h) = compute_pin_image_draw_size((win_w, win_h), (img_w, img_h), is_scrollable);
+    let pointer_on_scrollbar = is_pointer_on_pin_scrollbar(
+        ui.input().pointer,
+        win_w,
+        win_h,
+        draw_h,
+        is_scrollable,
+    );
+
+    let mut outer_style = Style::column().w_fill().h_fill().opacity(opacity);
     if !is_scrollable {
         outer_style = outer_style.items_center().justify_center();
     }
     let mut outer = ui.container(outer_style);
-    if !native_drag {
+    if !native_drag && !pointer_on_scrollbar {
         outer = outer.drag_window();
     }
-
-    let inner_w = (win_w - 2.0).max(1.0);
-    let inner_h = (win_h - 2.0).max(1.0);
-    let (draw_w, draw_h) = compute_pin_image_draw_size((inner_w, inner_h), (img_w, img_h), is_scrollable);
 
     let (_, img_resp) = outer.children_with_response(|ui| {
         if let Some(bmp) = bitmap.as_ref() {
@@ -408,7 +410,92 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
         }
     });
 
-    if context_menu_pos.is_none() {
+    // Crisp 1px inset frame drawn over the image without shifting/shrinking the bitmap or
+    // intercepting pointer/right-click hits from `img_resp`.
+    let border_color = theme_border_strong.alpha(opacity);
+    ui.overlay(Place::At(0.0, 0.0))
+        .w(0.0)
+        .h(0.0)
+        .children(|ui| {
+            ui.canvas(win_w, win_h)
+                .pointer_events_none()
+                .paint(move |p| {
+                    p.rounded(cpui::Rect::new(0.0, 0.0, win_w, 1.0), 0.0, border_color);
+                    p.rounded(
+                        cpui::Rect::new(0.0, (win_h - 1.0).max(0.0), win_w, 1.0),
+                        0.0,
+                        border_color,
+                    );
+                    p.rounded(
+                        cpui::Rect::new(0.0, 1.0, 1.0, (win_h - 2.0).max(0.0)),
+                        0.0,
+                        border_color,
+                    );
+                    p.rounded(
+                        cpui::Rect::new((win_w - 1.0).max(0.0), 1.0, 1.0, (win_h - 2.0).max(0.0)),
+                        0.0,
+                        border_color,
+                    );
+                });
+        });
+
+    // Native CPUI right-click context menu backed by `Options::popups_outside(true)` so even
+    // tiny Pin windows (e.g. 48x48) render the full menu & opacity submenu without clipping.
+    let menu_open = ui
+        .context_menu(&img_resp)
+        .children(|ui| {
+            if ui
+                .menu_item(t!("pin-menu-copy"))
+                .shortcut(Shortcut::command('c'))
+                .clicked()
+            {
+                should_copy = true;
+            }
+            if ui
+                .menu_item(t!("pin-menu-reset-zoom"))
+                .shortcut(Shortcut::command('0'))
+                .clicked()
+            {
+                reset_zoom = true;
+            }
+            ui.menu_separator();
+            ui.submenu(t!("pin-menu-opacity")).children(|ui| {
+                for pct in [100u32, 80, 60, 40] {
+                    let target = pct as f32 / 100.0;
+                    let active = (opacity - target).abs() < 0.05;
+                    if ui
+                        .menu_item(format!("{pct}%"))
+                        .checked(active)
+                        .keep_open(false)
+                        .clicked()
+                    {
+                        new_opacity_preset = Some(target);
+                    }
+                }
+            });
+            ui.menu_separator();
+            if ui
+                .menu_item(t!("action-close"))
+                .shortcut(Shortcut::command('w'))
+                .danger()
+                .clicked()
+            {
+                should_close = true;
+            }
+        })
+        .is_some();
+
+    if let Some(pin) = app.state.pins.get_mut(&pin_id) {
+        pin.context_menu_open = menu_open;
+    }
+
+    let suppress_canvas_input = menu_open || was_menu_open;
+
+    if !suppress_canvas_input && ui.take_key(Key::Escape) {
+        should_close = true;
+    }
+
+    if !suppress_canvas_input && !pointer_on_scrollbar {
         if native_drag && !is_actively_moving && img_resp.hovered() {
             ui.set_cursor(CursorIcon::Grab);
         }
@@ -421,7 +508,7 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
     }
 
     // Double-click closes the pinned screenshot (matching `snapit`).
-    if image_pressed && context_menu_pos.is_none()
+    if image_pressed && !suppress_canvas_input
         && let Some(pin) = app.state.pins.get_mut(&pin_id) {
             let now = Instant::now();
             if pin
@@ -480,109 +567,6 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
             });
     }
 
-    // Floating right-click context menu inside the pin window (always 100% opaque).
-    if let Some((mx, my)) = context_menu_pos {
-        let mut close_menu = false;
-        let menu_w = 176.0_f32;
-        let menu_h = 198.0_f32;
-        let px = mx.clamp(4.0, (win_w - menu_w - 4.0).max(4.0)).round();
-        let py = my.clamp(4.0, (win_h - menu_h - 4.0).max(4.0)).round();
-        let preset_cell_w = ((menu_w - 12.0 - 4.0) * 0.5).floor();
-
-        let (_, menu_resp) = ui
-            .overlay(Place::At(px, py))
-            .style(
-                Style::column()
-                    .w(menu_w)
-                    .p(6)
-                    .gap(4)
-                    .rounded(8)
-                    .bg(theme_surface)
-                    .border(1.0, theme_border),
-            )
-            .children_with_response(|ui| {
-                if ui
-                    .button(t!("pin-menu-copy"))
-                    .ghost()
-                    .small()
-                    .w_fill()
-                    .clicked()
-                {
-                    should_copy = true;
-                    close_menu = true;
-                }
-                if ui
-                    .button(t!("pin-menu-reset-zoom"))
-                    .ghost()
-                    .small()
-                    .w_fill()
-                    .clicked()
-                {
-                    reset_zoom = true;
-                    close_menu = true;
-                }
-                ui.separator();
-                ui.container(Style::row().px(4).py(1))
-                    .text_size(11)
-                    .text_color(theme_muted)
-                    .children(|ui| {
-                        ui.text(t!("pin-menu-opacity"));
-                    });
-                for row in [[100u32, 80], [60, 40]] {
-                    ui.container(Style::row().w_fill().gap(4)).children(|ui| {
-                        for pct in row {
-                            let target = pct as f32 / 100.0;
-                            let active = (opacity - target).abs() < 0.05;
-                            ui.container(Style::column().w(preset_cell_w))
-                                .children(|ui| {
-                                    let btn = ui.button(format!("{pct}%")).small().w_fill();
-                                    let clicked = if active {
-                                        btn.primary().clicked()
-                                    } else {
-                                        btn.ghost().clicked()
-                                    };
-                                    if clicked {
-                                        new_opacity_preset = Some(target);
-                                        close_menu = true;
-                                    }
-                                });
-                        }
-                    });
-                }
-                ui.separator();
-                if ui
-                    .button(t!("action-close"))
-                    .ghost()
-                    .small()
-                    .w_fill()
-                    .clicked()
-                {
-                    should_close = true;
-                    close_menu = true;
-                }
-            });
-
-        // Use bounding rect containment instead of `menu_resp.hovered()`, because hovering a child
-        // button inside the menu makes the parent container report `hovered() == false` — which
-        // previously dismissed the menu on mouse-down before child `.clicked()` could fire on mouse-up.
-        let laid_out = menu_resp.rect();
-        let menu_rect = if laid_out.w > 1.0 && laid_out.h > 1.0 {
-            laid_out
-        } else {
-            Rect::new(px, py, menu_w, menu_h)
-        };
-        let pointer_in_menu = ui.input().pointer.is_some_and(|(x, y)| {
-            x >= menu_rect.x
-                && x <= menu_rect.x + menu_rect.w
-                && y >= menu_rect.y
-                && y <= menu_rect.y + menu_rect.h
-        });
-        if (close_menu || (ui.input().pressed && !pointer_in_menu))
-            && let Some(pin) = app.state.pins.get_mut(&pin_id) {
-                pin.context_menu_pos = None;
-            }
-    }
-
     if let Some(alpha) = new_opacity_preset
         && let Some(pin) = app.state.pins.get_mut(&pin_id) {
             pin.opacity = alpha;
@@ -595,10 +579,7 @@ pub fn render(app: &mut SeePuiApp, pin_id: u64, ui: &mut Ui<'_>) {
     if reset_zoom
         && let Some(pin) = app.state.pins.get_mut(&pin_id) {
             pin.zoom = 1.0;
-            let (new_w, new_h) = (
-                pin.base_logical_size.0.round(),
-                pin.base_logical_size.1.round(),
-            );
+            let (new_w, new_h) = pin.base_logical_size;
             pin.last_window_size = (new_w, new_h);
             pin.expected_window_size = Some(((new_w, new_h), Instant::now()));
             pin.hud_notice = Some(("100%".to_owned(), Instant::now()));
@@ -661,7 +642,45 @@ mod tests {
         }
     }
 
-    use super::{compute_pin_image_draw_size, compute_zoomed_pin_size, pin_resize_bounds};
+    use super::{
+        compute_pin_image_draw_size, compute_zoomed_pin_size, is_pointer_on_pin_scrollbar,
+        pin_resize_bounds,
+    };
+
+    #[test]
+    fn pin_scrollbar_hit_strip_only_claims_right_edge_when_overflowing() {
+        // Non-scrollable pin never reserves a scrollbar gutter.
+        assert!(!is_pointer_on_pin_scrollbar(
+            Some((395.0, 100.0)),
+            400.0,
+            600.0,
+            1800.0,
+            false
+        ));
+        // Scrollable pin whose image fits without overflow has no scrollbar.
+        assert!(!is_pointer_on_pin_scrollbar(
+            Some((395.0, 100.0)),
+            400.0,
+            600.0,
+            600.0,
+            true
+        ));
+        // Overflowing scrollable pin reserves the right-edge scrollbar strip only.
+        assert!(is_pointer_on_pin_scrollbar(
+            Some((390.0, 120.0)),
+            400.0,
+            600.0,
+            1800.0,
+            true
+        ));
+        assert!(!is_pointer_on_pin_scrollbar(
+            Some((350.0, 120.0)),
+            400.0,
+            600.0,
+            1800.0,
+            true
+        ));
+    }
 
     #[test]
     fn pin_image_draw_size_scales_with_window_and_preserves_aspect_on_free_resize() {
@@ -698,6 +717,59 @@ mod tests {
         let (w, h, z) = compute_zoomed_pin_size(base, 0.05, false);
         assert_eq!((w, h), (100.0, 50.0));
         assert!((z - 0.25).abs() < 1e-4);
+    }
+
+    #[test]
+    fn pin_100_percent_renders_bit_exact_interior_pixels_without_resampling() {
+        // 1px alternating black/white checkerboard: ANY fractional resampling (like a 2px border
+        // inset shrink) smears 0x00 and 0xff into gray instead of preserving exact pixels.
+        let (w, h) = (64u32, 64u32);
+        let mut raw = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let v = if (x + y) % 2 == 0 { 255u8 } else { 0u8 };
+                let idx = ((y * w + x) * 4) as usize;
+                raw[idx] = v;
+                raw[idx + 1] = v;
+                raw[idx + 2] = v;
+                raw[idx + 3] = 255;
+            }
+        }
+        let rgba: Arc<[u8]> = raw.into();
+        let bmp = Bitmap::from_rgba(w, h, rgba).expect("bitmap");
+
+        struct SharpPinApp {
+            bmp: Bitmap,
+            w: f32,
+            h: f32,
+        }
+        impl App for SharpPinApp {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                ui.container(Style::column().w_fill().h_fill().items_center().justify_center())
+                    .children(|ui| {
+                        ui.image(&self.bmp).size(self.w, self.h);
+                    });
+            }
+        }
+
+        let mut target = Offscreen::new_transparent(w as f32, h as f32, 1.0).expect("offscreen");
+        let mut ctx = Context::new(Theme::dark());
+        let mut app = SharpPinApp {
+            bmp,
+            w: w as f32,
+            h: h as f32,
+        };
+        ctx.frame(&mut target, &mut app);
+        let snap = target.snapshot();
+
+        for y in 2..(h - 2) {
+            for x in 2..(w - 2) {
+                let px = snap.pixels[(y * snap.width + x) as usize];
+                let r = ((px >> 16) & 0xff) as u8;
+                let expected = if (x + y) % 2 == 0 { 255u8 } else { 0u8 };
+                assert_eq!(r, expected, "pixel ({x}, {y}) was resampled/blurred: got {r}");
+            }
+        }
     }
 
     #[test]

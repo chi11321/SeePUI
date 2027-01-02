@@ -158,6 +158,7 @@ fn parse_key_token(token: &str) -> Option<(&'static [u32], &'static str)> {
 fn action_portal_id(action: HotkeyAction) -> &'static str {
     match action {
         HotkeyAction::Capture => "capture",
+        HotkeyAction::CaptureFullscreen => "capture_fullscreen",
         HotkeyAction::PinClipboard => "pin_clipboard",
         HotkeyAction::CodeImage => "code_image",
     }
@@ -166,6 +167,7 @@ fn action_portal_id(action: HotkeyAction) -> &'static str {
 fn action_from_portal_id(id: &str) -> Option<HotkeyAction> {
     match id {
         "capture" => Some(HotkeyAction::Capture),
+        "capture_fullscreen" => Some(HotkeyAction::CaptureFullscreen),
         "pin_clipboard" => Some(HotkeyAction::PinClipboard),
         "code_image" => Some(HotkeyAction::CodeImage),
         _ => None,
@@ -175,6 +177,7 @@ fn action_from_portal_id(id: &str) -> Option<HotkeyAction> {
 fn action_portal_description(action: HotkeyAction) -> &'static str {
     match action {
         HotkeyAction::Capture => "Capture screenshot",
+        HotkeyAction::CaptureFullscreen => "Capture full screen",
         HotkeyAction::PinClipboard => "Pin clipboard image",
         HotkeyAction::CodeImage => "Render clipboard code image",
     }
@@ -187,7 +190,7 @@ pub struct LinuxHotkeyBackend {
     portal_registered: std::sync::Arc<std::sync::Mutex<HashSet<HotkeyAction>>>,
     suspended: std::sync::Arc<std::sync::atomic::AtomicBool>,
     x11_registered: HashSet<HotkeyAction>,
-    active_specs: Option<(String, String, String)>,
+    active_specs: Option<(String, String, String, String)>,
     last_portal_specs: Option<Vec<(HotkeyAction, String)>>,
 }
 
@@ -285,6 +288,7 @@ impl LinuxHotkeyBackend {
     pub fn sync_bindings(
         &mut self,
         capture_spec: &str,
+        capture_fullscreen_spec: &str,
         pin_spec: &str,
         code_image_spec: &str,
     ) -> Result<(), String> {
@@ -293,6 +297,7 @@ impl LinuxHotkeyBackend {
         self.suspended.store(false, Ordering::Release);
         let desired = (
             capture_spec.to_owned(),
+            capture_fullscreen_spec.to_owned(),
             pin_spec.to_owned(),
             code_image_spec.to_owned(),
         );
@@ -306,6 +311,7 @@ impl LinuxHotkeyBackend {
 
         for (action, spec) in [
             (HotkeyAction::Capture, capture_spec),
+            (HotkeyAction::CaptureFullscreen, capture_fullscreen_spec),
             (HotkeyAction::PinClipboard, pin_spec),
             (HotkeyAction::CodeImage, code_image_spec),
         ] {
@@ -978,6 +984,7 @@ mod tests {
     fn roundtrips_portal_action_ids() {
         for action in [
             HotkeyAction::Capture,
+            HotkeyAction::CaptureFullscreen,
             HotkeyAction::PinClipboard,
             HotkeyAction::CodeImage,
         ] {

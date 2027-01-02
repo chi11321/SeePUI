@@ -1016,6 +1016,15 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>) {
                                             ui.separator();
                                             render_hotkey_row(
                                                 ui,
+                                                t!("settings-hotkey-capture-fullscreen"),
+                                                &mut app.state.config.hotkeys.capture_fullscreen,
+                                                &mut app.state.settings_form.recording_hotkey,
+                                                HotkeyField::CaptureFullscreen,
+                                                false,
+                                            );
+                                            ui.separator();
+                                            render_hotkey_row(
+                                                ui,
                                                 t!("settings-hotkey-pin"),
                                                 &mut app.state.config.hotkeys.pin_clipboard,
                                                 &mut app.state.settings_form.recording_hotkey,

@@ -33,6 +33,7 @@ action-ocr-exit = 離開OCR
 action-scroll = 捲動截圖
 action-scroll-next = 擷取下一頁
 action-scroll-finish = 完成拼接
+action-scroll-auto-up = 自動向上捲動
 action-scroll-auto-down = 自動向下捲動
 action-scroll-auto-stop = 停止自動捲動
 action-scroll-preview = 即時預覽
@@ -275,3 +276,5 @@ settings-tray-section = 系統列行為
 settings-tray-left-click = 左鍵點擊系統列
 settings-tray-right-click = 右鍵點擊系統列
 settings-tray-action-menu = 開啟選單
+
+settings-hotkey-capture-fullscreen = 立即擷取全螢幕

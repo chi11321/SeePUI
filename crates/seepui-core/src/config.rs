@@ -371,6 +371,9 @@ pub struct HotkeyConfig {
     /// Single unified capture shortcut: hover to highlight windows, click to pick, or drag freely.
     #[serde(alias = "capture_region")]
     pub capture: String,
+    /// Immediately capture the active monitor's full screen directly into editing mode with the
+    /// toolbar ready.
+    pub capture_fullscreen: String,
     /// Pin the current clipboard image onto the screen.
     pub pin_clipboard: String,
     /// Turn clipboard text into a syntax-highlighted code image.
@@ -383,6 +386,7 @@ impl Default for HotkeyConfig {
     fn default() -> Self {
         Self {
             capture: "CmdOrCtrl+Shift+A".into(),
+            capture_fullscreen: "CmdOrCtrl+Alt+F".into(),
             pin_clipboard: "CmdOrCtrl+Shift+P".into(),
             code_image: "CmdOrCtrl+Alt+C".into(),
             tools: ToolHotkeyConfig::default(),

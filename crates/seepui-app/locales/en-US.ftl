@@ -33,6 +33,7 @@ action-ocr-exit = Exit OCR
 action-scroll = Scrolling Capture
 action-scroll-next = Capture Next Frame
 action-scroll-finish = Finish Stitch
+action-scroll-auto-up = Auto Scroll Up
 action-scroll-auto-down = Auto Scroll Down
 action-scroll-auto-stop = Stop Auto Scroll
 action-scroll-preview = Live Preview
@@ -275,3 +276,5 @@ settings-tray-section = Tray Behavior
 settings-tray-left-click = Left-click tray
 settings-tray-right-click = Right-click tray
 settings-tray-action-menu = Open Menu
+
+settings-hotkey-capture-fullscreen = Instant Fullscreen Capture

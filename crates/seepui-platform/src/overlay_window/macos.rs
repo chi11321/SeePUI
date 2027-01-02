@@ -131,6 +131,14 @@ fn find_window_by_title(mtm: MainThreadMarker, title: &str) -> Option<Retained<N
     for i in 0..count {
         let win = windows.objectAtIndex(i);
         if win.title().to_string() == title {
+            // Skip CPUI `Options::popups_outside(true)` child popup windows, which share their
+            // parent window's title.
+            if win
+                .parentWindow()
+                .is_some_and(|parent| parent.title().to_string() == title)
+            {
+                continue;
+            }
             return Some(win);
         }
     }

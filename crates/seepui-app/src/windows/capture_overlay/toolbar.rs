@@ -10,7 +10,7 @@ use crate::app::{CAPTURE_TOOLBAR_TITLE, SeePuiApp};
 use crate::state::capture_overlay_title;
 use crate::icons::LucideIcon;
 use crate::shortcut_ui::format_shortcut_hint;
-use crate::state::{CaptureSession, CaptureStage, ToolbarDragState};
+use crate::state::{AutoScrollDirection, CaptureSession, CaptureStage, ToolbarDragState};
 
 use super::paint::to_cpui_color;
 use super::{
@@ -57,11 +57,14 @@ pub fn compute_embedded_toolbar_origin(
     (x.round(), y.round())
 }
 
-/// Transparent headroom around the opaque toolbar pills inside the floating toolbar window
-/// so CPUI `.tooltip(...)` bubbles float cleanly above/below buttons and never squeeze inward.
-pub const TOOLTIP_PAD_TOP: f32 = 36.0;
-pub const TOOLTIP_PAD_BOTTOM: f32 = 36.0;
-pub const TOOLTIP_PAD_X: f32 = 16.0;
+/// Transparent padding around the opaque toolbar pills inside the floating toolbar window.
+///
+/// With CPUI 0.5's `Options::popups_outside(true)`, button `.tooltip(...)` bubbles render in
+/// native non-activating popup windows outside the toolbar, so the toolbar window hugs the pills
+/// tightly with zero invisible overhang blocking the selection's top/bottom resize handles.
+pub const TOOLTIP_PAD_TOP: f32 = 0.0;
+pub const TOOLTIP_PAD_BOTTOM: f32 = 0.0;
+pub const TOOLTIP_PAD_X: f32 = 0.0;
 
 pub const TOOLBAR_SECONDARY_HEIGHT: f32 = 44.0;
 pub const TOOLBAR_ROW_GAP: f32 = 6.0;
@@ -113,7 +116,8 @@ struct ToolbarActions {
     undo: bool,
     redo: bool,
     scroll_toggle: bool,
-    scroll_auto_toggle: bool,
+    scroll_auto_up_toggle: bool,
+    scroll_auto_down_toggle: bool,
     scroll_preview_toggle: bool,
     scroll_reset: bool,
     scroll_finish_edit: bool,
@@ -1316,7 +1320,7 @@ fn render_toolbar_impl(
                 ls.frame_count,
                 ls.stitched_width,
                 ls.stitched_height,
-                ls.auto_scroll_down,
+                ls.auto_scroll_dir,
                 ls.show_preview,
                 warn,
             )
@@ -1405,7 +1409,7 @@ fn render_toolbar_impl(
     };
 
     let base_pill_w = if scroll_active {
-        556.0
+        596.0
     } else {
         compute_toolbar_pill_width(theme.control_height, icon_px, &toolbar_cfg.items, is_stitched)
     };
@@ -1477,8 +1481,8 @@ fn render_toolbar_impl(
                 let room_below =
                     (monitor_bounds.y + monitor_bounds.height) - (main_y + main_pill_h);
                 let room_above = main_y - monitor_bounds.y;
-                let needed_below = extra_stack_h + TOOLTIP_PAD_BOTTOM;
-                let needed_above = extra_stack_h + TOOLTIP_PAD_TOP;
+                let needed_below = extra_stack_h + TOOLTIP_PAD_BOTTOM + 12.0;
+                let needed_above = extra_stack_h + TOOLTIP_PAD_TOP + 12.0;
                 if prev_above {
                     !(room_above < needed_above && room_below >= needed_below)
                 } else {
@@ -1513,9 +1517,17 @@ fn render_toolbar_impl(
         LucideIcon::ScrollText,
         if scroll_active { active_fg } else { fg },
     );
-    let icon_scroll_auto = app.icons.get(
+    let icon_scroll_auto_up = app.icons.get(
+        LucideIcon::ArrowUp,
+        if live_scroll_info.is_some_and(|i| i.3 == AutoScrollDirection::Up) {
+            active_fg
+        } else {
+            fg
+        },
+    );
+    let icon_scroll_auto_down = app.icons.get(
         LucideIcon::ArrowDown,
-        if live_scroll_info.is_some_and(|i| i.3) {
+        if live_scroll_info.is_some_and(|i| i.3 == AutoScrollDirection::Down) {
             active_fg
         } else {
             fg
@@ -1698,7 +1710,7 @@ fn render_toolbar_impl(
     });
 
     let render_pills = |ui: &mut Ui<'_>| {
-        if let Some((frames, w, h, auto_down, show_preview, is_warning)) = live_scroll_info {
+        if let Some((frames, w, h, auto_dir, show_preview, is_warning)) = live_scroll_info {
             // Live Scroll Capture control bar (`snapit`-style).
             let scroll_row = ui
                 .container(
@@ -1753,27 +1765,52 @@ fn render_toolbar_impl(
 
                 ui.vertical_separator();
 
-                let auto_tip = if auto_down {
+                let auto_up = auto_dir == AutoScrollDirection::Up;
+                let auto_up_tip = if auto_up {
+                    t!("action-scroll-auto-stop")
+                } else {
+                    t!("action-scroll-auto-up")
+                };
+                let auto_up_btn = ui
+                    .button(&auto_up_tip)
+                    .icon(&icon_scroll_auto_up)
+                    .icon_only()
+                    .tooltip(&auto_up_tip);
+                let auto_up_resp = if auto_up {
+                    auto_up_btn.primary()
+                } else {
+                    auto_up_btn.ghost()
+                }
+                .response();
+                if auto_up_resp.hovered() {
+                    scroll_btn_hovered = true;
+                }
+                if auto_up_resp.clicked() {
+                    actions.scroll_auto_up_toggle = true;
+                }
+
+                let auto_down = auto_dir == AutoScrollDirection::Down;
+                let auto_down_tip = if auto_down {
                     t!("action-scroll-auto-stop")
                 } else {
                     t!("action-scroll-auto-down")
                 };
-                let auto_btn = ui
-                    .button(&auto_tip)
-                    .icon(&icon_scroll_auto)
+                let auto_down_btn = ui
+                    .button(&auto_down_tip)
+                    .icon(&icon_scroll_auto_down)
                     .icon_only()
-                    .tooltip(&auto_tip);
-                let auto_resp = if auto_down {
-                    auto_btn.primary()
+                    .tooltip(&auto_down_tip);
+                let auto_down_resp = if auto_down {
+                    auto_down_btn.primary()
                 } else {
-                    auto_btn.ghost()
+                    auto_down_btn.ghost()
                 }
                 .response();
-                if auto_resp.hovered() {
+                if auto_down_resp.hovered() {
                     scroll_btn_hovered = true;
                 }
-                if auto_resp.clicked() {
-                    actions.scroll_auto_toggle = true;
+                if auto_down_resp.clicked() {
+                    actions.scroll_auto_down_toggle = true;
                 }
 
                 let prev_tip = t!("action-scroll-preview");
@@ -2483,8 +2520,11 @@ fn render_toolbar_impl(
         }
         app.begin_scroll_capture();
     }
-    if actions.scroll_auto_toggle {
-        app.toggle_scroll_auto_down();
+    if actions.scroll_auto_up_toggle {
+        app.toggle_scroll_auto(AutoScrollDirection::Up);
+    }
+    if actions.scroll_auto_down_toggle {
+        app.toggle_scroll_auto(AutoScrollDirection::Down);
     }
     if actions.scroll_preview_toggle {
         app.toggle_scroll_preview();
@@ -2622,14 +2662,27 @@ mod tests {
     }
 
     #[test]
-    fn toolbar_window_metrics_include_tooltip_padding() {
+    fn toolbar_window_metrics_hug_pill_without_blocking_selection_handles() {
         let (pill_w, pill_h, win_w, win_h) = toolbar_window_metrics(
             &ToolbarConfig::default(),
             32.0,
             false,
         );
-        assert_eq!(win_w, pill_w + TOOLTIP_PAD_X * 2.0);
-        assert_eq!(win_h, pill_h + TOOLTIP_PAD_TOP + TOOLTIP_PAD_BOTTOM);
+        assert_eq!(TOOLTIP_PAD_TOP, 0.0);
+        assert_eq!(TOOLTIP_PAD_BOTTOM, 0.0);
+        assert_eq!(TOOLTIP_PAD_X, 0.0);
+        assert_eq!(win_w, pill_w);
+        assert_eq!(win_h, pill_h);
+
+        // Toolbar placed below or above selection leaves >= 10px clearance (> 7px handle hit radius).
+        let canvas = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        let mid_sel = Rect::new(400.0, 300.0, 500.0, 300.0);
+        let (_, below_y) = compute_embedded_toolbar_origin(canvas, mid_sel, pill_w, pill_h);
+        assert!(below_y >= mid_sel.y + mid_sel.h + 10.0);
+
+        let low_sel = Rect::new(400.0, 760.0, 500.0, 300.0);
+        let (_, above_y) = compute_embedded_toolbar_origin(canvas, low_sel, pill_w, pill_h);
+        assert!(above_y + pill_h <= low_sel.y - 10.0);
     }
 
     #[test]

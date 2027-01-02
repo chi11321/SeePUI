@@ -33,7 +33,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CHILDID_SELF, EVENT_OBJECT_SHOW, EnumWindows, GA_ROOT, GW_HWNDNEXT, GWL_EXSTYLE,
+    CHILDID_SELF, EVENT_OBJECT_SHOW, EnumWindows, GA_ROOT, GW_HWNDNEXT, GW_OWNER, GWL_EXSTYLE,
     GWLP_HWNDPARENT, GetAncestor, GetClientRect, GetCursorPos, GetSystemMetrics, GetTopWindow,
     GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HICON,
     HWND_TOPMOST, ICON_BIG, IMAGE_ICON, IsWindowVisible, LR_DEFAULTCOLOR, LR_SHARED, LWA_ALPHA,
@@ -192,6 +192,18 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
     }
     let title = String::from_utf16_lossy(&buf[..len as usize]);
     if title == search.target_title {
+        // CPUI `Options::popups_outside(true)` creates owned popup windows (menus, tooltips,
+        // selects) with the exact same title as their host window. Skip them so callers always
+        // resolve the real host window.
+        if let Ok(owner) = unsafe { GetWindow(hwnd, GW_OWNER) }
+            && !owner.0.is_null()
+        {
+            let mut obuf = [0u16; 256];
+            let olen = unsafe { GetWindowTextW(owner, &mut obuf) };
+            if olen > 0 && String::from_utf16_lossy(&obuf[..olen as usize]) == search.target_title {
+                return BOOL(1);
+            }
+        }
         search.found = Some(hwnd);
         return BOOL(0);
     }

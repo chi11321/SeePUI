@@ -15,6 +15,7 @@ use crate::windows::capture_overlay::CAPTURE_CANVAS_TAG_BASE;
 pub const HANDLE_SIZE: f32 = 8.0;
 pub const ANNOTATION_HANDLE_SIZE: f32 = 8.0;
 const TEXT_LINE_HEIGHT_FACTOR: f32 = 1.32;
+const STITCHED_VIEW_PAD: f32 = 28.0;
 
 pub fn to_cpui_color(c: RgbaColor) -> Color {
     Color {
@@ -25,24 +26,102 @@ pub fn to_cpui_color(c: RgbaColor) -> Color {
     }
 }
 
-/// Computes the logical rectangle where the active image is displayed inside `canvas`.
-/// Normal display captures fill the canvas 1:1; stitched tall scrolling captures are centered with aspect fit.
-pub fn image_display_rect(canvas: Rect, img_w: f32, img_h: f32, is_stitched: bool) -> Rect {
+/// Computes `(fit_scale, fit_w, fit_h)` for a stitched long image aspect-fitted inside `canvas`.
+pub fn stitched_fit_metrics(canvas: Rect, img_w: f32, img_h: f32) -> (f32, f32, f32) {
+    let avail_w = (canvas.w - STITCHED_VIEW_PAD * 2.0).max(64.0);
+    let avail_h = (canvas.h - STITCHED_VIEW_PAD * 2.0).max(64.0);
+    let scale = (avail_w / img_w.max(1.0))
+        .min(avail_h / img_h.max(1.0))
+        .min(1.0);
+    (scale, img_w * scale, img_h * scale)
+}
+
+/// Returns the maximum zoom multiplier (`1.0` = fit-to-canvas) for a stitched image so even very
+/// tall scroll captures can zoom smoothly past 100% physical pixels (up to 400% logical-per-pixel).
+pub fn stitched_max_zoom(canvas: Rect, img_w: f32, img_h: f32) -> f32 {
+    let (fit_scale, _, _) = stitched_fit_metrics(canvas, img_w, img_h);
+    (4.0 / fit_scale.max(0.001)).clamp(8.0, 128.0)
+}
+
+/// Clamps a stitched image's pan offset `(dx, dy)` so the image remains comfortably within `canvas`.
+pub fn clamp_stitched_pan(
+    canvas: Rect,
+    img_w: f32,
+    img_h: f32,
+    zoom: f32,
+    pan: (f32, f32),
+) -> (f32, f32) {
+    if zoom <= 1.0001 || canvas.w <= 1.0 || canvas.h <= 1.0 || img_w <= 1.0 || img_h <= 1.0 {
+        return (0.0, 0.0);
+    }
+    let (_, fit_w, fit_h) = stitched_fit_metrics(canvas, img_w, img_h);
+    let z = zoom.clamp(1.0, stitched_max_zoom(canvas, img_w, img_h));
+    let draw_w = fit_w * z;
+    let draw_h = fit_h * z;
+    let avail_w = (canvas.w - STITCHED_VIEW_PAD * 2.0).max(64.0);
+    let avail_h = (canvas.h - STITCHED_VIEW_PAD * 2.0).max(64.0);
+    let max_px = ((draw_w - avail_w) * 0.5).max(0.0);
+    let max_py = ((draw_h - avail_h) * 0.5).max(0.0);
+    (pan.0.clamp(-max_px, max_px), pan.1.clamp(-max_py, max_py))
+}
+
+/// Computes the logical rectangle where the active image is displayed inside `canvas`, applying
+/// optional stitched zoom and pan. Normal display captures fill `canvas` 1:1.
+pub fn image_display_rect_with_view(
+    canvas: Rect,
+    img_w: f32,
+    img_h: f32,
+    is_stitched: bool,
+    zoom: f32,
+    pan: (f32, f32),
+) -> Rect {
     if !is_stitched || canvas.w <= 1.0 || canvas.h <= 1.0 || img_w <= 1.0 || img_h <= 1.0 {
         return canvas;
     }
-    let pad = 28.0;
-    let avail_w = (canvas.w - pad * 2.0).max(64.0);
-    let avail_h = (canvas.h - pad * 2.0).max(64.0);
-    let scale = (avail_w / img_w).min(avail_h / img_h).min(1.0);
-    let draw_w = img_w * scale;
-    let draw_h = img_h * scale;
+    let (_, fit_w, fit_h) = stitched_fit_metrics(canvas, img_w, img_h);
+    let z = zoom.clamp(1.0, stitched_max_zoom(canvas, img_w, img_h));
+    let (px, py) = clamp_stitched_pan(canvas, img_w, img_h, z, pan);
+    let draw_w = fit_w * z;
+    let draw_h = fit_h * z;
     Rect::new(
-        canvas.x + (canvas.w - draw_w) * 0.5,
-        canvas.y + (canvas.h - draw_h) * 0.5,
+        canvas.x + (canvas.w - draw_w) * 0.5 + px,
+        canvas.y + (canvas.h - draw_h) * 0.5 + py,
         draw_w,
         draw_h,
     )
+}
+
+/// Zooms a stitched image by `factor` while keeping the image point beneath `anchor` stationary.
+pub fn zoom_stitched_at(
+    canvas: Rect,
+    img_w: f32,
+    img_h: f32,
+    cur_zoom: f32,
+    cur_pan: (f32, f32),
+    factor: f32,
+    anchor: (f32, f32),
+) -> (f32, (f32, f32)) {
+    if canvas.w <= 1.0 || canvas.h <= 1.0 || img_w <= 1.0 || img_h <= 1.0 {
+        return (1.0, (0.0, 0.0));
+    }
+    let max_z = stitched_max_zoom(canvas, img_w, img_h);
+    let old_z = cur_zoom.clamp(1.0, max_z);
+    let new_z = (old_z * factor).clamp(1.0, max_z);
+    if new_z <= 1.0001 {
+        return (1.0, (0.0, 0.0));
+    }
+    let old_rect = image_display_rect_with_view(canvas, img_w, img_h, true, old_z, cur_pan);
+    let (_, fit_w, fit_h) = stitched_fit_metrics(canvas, img_w, img_h);
+    let new_w = fit_w * new_z;
+    let new_h = fit_h * new_z;
+    let u = ((anchor.0 - old_rect.x) / old_rect.w.max(1.0)).clamp(0.0, 1.0);
+    let v = ((anchor.1 - old_rect.y) / old_rect.h.max(1.0)).clamp(0.0, 1.0);
+    let target_x = anchor.0 - u * new_w;
+    let target_y = anchor.1 - v * new_h;
+    let base_x = canvas.x + (canvas.w - new_w) * 0.5;
+    let base_y = canvas.y + (canvas.h - new_h) * 0.5;
+    let raw_pan = (target_x - base_x, target_y - base_y);
+    (new_z, clamp_stitched_pan(canvas, img_w, img_h, new_z, raw_pan))
 }
 
 /// Returns the 8 resize handles and their center positions in canvas logical coordinates.
@@ -117,7 +196,7 @@ pub fn text_draft_caret_rect(
     scale_y: f32,
 ) -> Rect {
     let avg_scale = (scale_x + scale_y) * 0.5;
-    let px_size = (draft.font_size * avg_scale).max(8.0);
+    let px_size = (draft.font_size * avg_scale).max(3.0);
     let line_h = px_size * TEXT_LINE_HEIGHT_FACTOR;
     let byte_idx = draft.cursor_byte_index();
     let before = &draft.content[..byte_idx];
@@ -164,7 +243,14 @@ pub fn paint_custom(app: &mut SeePuiApp, tag: u32, frame: &mut Frame<'_>, rect: 
 
     let img_w = img.width().max(1) as f32;
     let img_h = img.height().max(1) as f32;
-    let img_rect = image_display_rect(rect, img_w, img_h, is_stitched);
+    let img_rect = image_display_rect_with_view(
+        rect,
+        img_w,
+        img_h,
+        is_stitched,
+        session.stitched_zoom,
+        session.stitched_pan,
+    );
     let scale_x = img_rect.w / img_w;
     let scale_y = img_rect.h / img_h;
 
@@ -216,46 +302,53 @@ pub fn paint_custom(app: &mut SeePuiApp, tag: u32, frame: &mut Frame<'_>, rect: 
         0
     };
 
-    // 2. Committed vector & text annotations rendered live with anti-aliased strokes.
-    for (idx, ann) in session.document.annotations().iter().enumerate() {
-        if editing_text_id == Some(ann.id) {
-            continue;
-        }
-        let is_dragging_this = dragging_ann_id == Some(ann.id);
-        if idx < baked_through_count && !is_dragging_this {
-            continue;
-        }
-        paint_annotation(
-            frame,
-            ann,
-            is_dragging_this,
-            img_rect,
-            scale_x,
-            scale_y,
-            sel_clip,
-        );
-    }
-
-    // 3. Live annotation preview while dragging a new shape.
-    if let CanvasInteraction::Drawing(draft) = &session.interaction {
-        paint_drawing_draft(frame, draft, img_rect, scale_x, scale_y, sel_clip);
-    }
-
-    // 4. Direct on-image text editing (zero popup box — rendered straight on the screenshot with live IME & caret).
-    if let Some(draft) = &session.text_draft {
-        paint_text_draft(frame, draft, img_rect, scale_x, scale_y, sel_clip);
-    }
-
-    // 5. Secondary-editing selection outline & draggable handles for the selected annotation.
-    if session.text_draft.is_none() && !session.is_scroll_active() && !session.ocr_mode
-        && let Some(sel_id) = session.selected_annotation
-            && let Some(ann) = session.document.annotation(sel_id) {
-                paint_selected_annotation_chrome(frame, ann, img_rect, scale_x, scale_y, sel_clip);
+    // 2-5. Committed vector & text annotations, live drafts, and selection handles strictly
+    // clipped to `sel_clip` (which is already intersected with `rect`), so zoomed stitched
+    // annotations stay crisp and never spill outside the selection or viewport bounds.
+    frame.within(sel_clip, |frame| {
+        for (idx, ann) in session.document.annotations().iter().enumerate() {
+            if editing_text_id == Some(ann.id) {
+                continue;
             }
+            let is_dragging_this = dragging_ann_id == Some(ann.id);
+            if idx < baked_through_count && !is_dragging_this {
+                continue;
+            }
+            paint_annotation(
+                frame,
+                ann,
+                is_dragging_this,
+                img_rect,
+                scale_x,
+                scale_y,
+                sel_clip,
+            );
+        }
+
+        // 3. Live annotation preview while dragging a new shape.
+        if let CanvasInteraction::Drawing(draft) = &session.interaction {
+            paint_drawing_draft(frame, draft, img_rect, scale_x, scale_y, sel_clip);
+        }
+
+        // 4. Direct on-image text editing (zero popup box — rendered straight on the screenshot with live IME & caret).
+        if let Some(draft) = &session.text_draft {
+            paint_text_draft(frame, draft, img_rect, scale_x, scale_y, sel_clip);
+        }
+
+        // 5. Secondary-editing selection outline & draggable handles for the selected annotation.
+        if session.text_draft.is_none() && !session.is_scroll_active() && !session.ocr_mode
+            && let Some(sel_id) = session.selected_annotation
+            && let Some(ann) = session.document.annotation(sel_id)
+        {
+            paint_selected_annotation_chrome(frame, ann, img_rect, scale_x, scale_y, sel_clip);
+        }
+    });
 
     // 6. On-image OCR bounding boxes (neutral monochrome contrast outline matching Settings theme) & active selection highlights.
     if session.ocr_mode
-        && let Some(ocr) = session.ocr_result.as_ref() {
+        && let Some(ocr) = session.ocr_result.as_ref()
+    {
+        frame.within(rect, |frame| {
             let box_tint = Color::hex(0xffffff).alpha(0.12);
             let box_outer = Color::hex(0x18181b).alpha(0.62);
             let box_inner = Color::hex(0xf4f4f5).alpha(0.82);
@@ -273,7 +366,8 @@ pub fn paint_custom(app: &mut SeePuiApp, tag: u32, frame: &mut Frame<'_>, rect: 
                 frame.rounded(r, 2.0, sel_tint);
                 frame.stroke_rounded(r, 2.0, StrokeStyle::new(1.2), sel_border, rect);
             }
-        }
+        });
+    }
 }
 
 /// Blits `img` into `img_rect`, clipped to `clip`: a 1:1 physical copy when the sizes match the
@@ -495,7 +589,7 @@ fn paint_annotation(
             }
             let x = img_rect.x + origin.x * scale_x;
             let y = img_rect.y + origin.y * scale_y;
-            let px_size = (*font_size * avg_scale).max(8.0);
+            let px_size = (*font_size * avg_scale).max(3.0);
             let line_h = px_size * TEXT_LINE_HEIGHT_FACTOR;
             let font = Font::ui(px_size);
             let lines: Vec<&str> = content.split('\n').collect();
@@ -530,7 +624,7 @@ fn paint_text_draft(
     clip: Rect,
 ) {
     let avg_scale = (scale_x + scale_y) * 0.5;
-    let px_size = (draft.font_size * avg_scale).max(8.0);
+    let px_size = (draft.font_size * avg_scale).max(3.0);
     let line_h = px_size * TEXT_LINE_HEIGHT_FACTOR;
     let font = Font::ui(px_size);
     let color = to_cpui_color(draft.color);

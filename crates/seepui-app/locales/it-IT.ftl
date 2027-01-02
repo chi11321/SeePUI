@@ -33,6 +33,7 @@ action-ocr-exit = Esci da OCR
 action-scroll = Cattura a scorrimento
 action-scroll-next = Cattura schermata successiva
 action-scroll-finish = Completa unione
+action-scroll-auto-up = Scorrimento automatico verso l'alto
 action-scroll-auto-down = Scorrimento automatico
 action-scroll-auto-stop = Ferma scorrimento automatico
 action-scroll-preview = Anteprima dal vivo
@@ -275,3 +276,5 @@ settings-tray-section = Area di notifica
 settings-tray-left-click = Clic sinistro sull'icona
 settings-tray-right-click = Clic destro sull'icona
 settings-tray-action-menu = Apri menu
+
+settings-hotkey-capture-fullscreen = Cattura immediata a schermo intero

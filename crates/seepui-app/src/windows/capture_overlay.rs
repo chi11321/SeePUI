@@ -22,8 +22,9 @@ use crate::state::{
 
 pub use self::paint::paint_custom;
 use self::paint::{
-    ANNOTATION_HANDLE_SIZE, HANDLE_SIZE, annotation_handle_centers, handle_centers,
-    image_display_rect, map_rect, text_draft_caret_rect, to_cpui_color,
+    ANNOTATION_HANDLE_SIZE, HANDLE_SIZE, annotation_handle_centers, clamp_stitched_pan,
+    handle_centers, image_display_rect_with_view, map_rect, text_draft_caret_rect, to_cpui_color,
+    zoom_stitched_at,
 };
 pub use self::toolbar::{
     EMBEDDED_TOOLBAR_IN_OVERLAY, EmbeddedToolbarContext, TOOLBAR_SECONDARY_HEIGHT, TOOLTIP_PAD_TOP,
@@ -114,6 +115,7 @@ pub(crate) fn handle_capture_shortcuts(app: &mut SeePuiApp, ui: &mut Ui<'_>) -> 
     let mut shortcut_start_scroll = false;
     let mut shortcut_pin = false;
     let mut shortcut_save = false;
+    let mut shortcut_stitched_zoom: Option<f32> = None;
 
     {
         let (
@@ -213,6 +215,13 @@ pub(crate) fn handle_capture_shortcuts(app: &mut SeePuiApp, ui: &mut Ui<'_>) -> 
                         }
                     } else if is_cmd && matches!(sc.key, KeyCode::Char('y' | 'Y')) {
                         shortcut_redo = true;
+                    } else if is_cmd && is_stitched {
+                        match sc.key {
+                            KeyCode::Char('=' | '+') => shortcut_stitched_zoom = Some(1.25),
+                            KeyCode::Char('-') => shortcut_stitched_zoom = Some(1.0 / 1.25),
+                            KeyCode::Char('0') => shortcut_stitched_zoom = Some(0.0),
+                            _ => {}
+                        }
                     }
                 }
 
@@ -291,6 +300,14 @@ pub(crate) fn handle_capture_shortcuts(app: &mut SeePuiApp, ui: &mut Ui<'_>) -> 
     }
     if shortcut_redo {
         apply_redo(app);
+    }
+    if let Some(zoom_cmd) = shortcut_stitched_zoom {
+        if let Some(session) = app.state.active_capture.as_mut()
+            && session.is_stitched_image
+        {
+            session.pending_stitched_zoom = Some(zoom_cmd);
+        }
+        return false;
     }
     if let Some(tool) = shortcut_select_tool {
         if let Some(session) = app.state.active_capture.as_mut() {
@@ -744,7 +761,14 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
     let canvas_drag_active = app.state.active_capture.as_ref().is_some_and(|s| {
         s.stage == CaptureStage::Editing
             && s.active_monitor_id == monitor_id
-            && !matches!(s.interaction, CanvasInteraction::Idle)
+            && !matches!(
+                s.interaction,
+                CanvasInteraction::Idle
+                    | CanvasInteraction::PanningStitched {
+                        via_middle: true,
+                        ..
+                    }
+            )
     });
     let global_primary_down = canvas_drag_active
         .then(seepui_platform::primary_mouse_button_state)
@@ -755,6 +779,9 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
         None => (ui.input().down, ui.input().released),
     };
     let pointer_secondary = ui.input().secondary;
+    let middle_pressed = ui.input().middle_pressed;
+    let middle_down = ui.input().middle_down;
+    let middle_released = ui.input().middle_released;
     let shift_held = ui.input().shift;
 
     if let Some(session) = app.state.active_capture.as_mut()
@@ -781,7 +808,16 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
         );
     }
 
-    let (stage, is_active_monitor, canvas_revision, img_w, img_h, is_stitched) = {
+    let (
+        stage,
+        is_active_monitor,
+        canvas_revision,
+        img_w,
+        img_h,
+        is_stitched,
+        stitched_zoom,
+        stitched_pan,
+    ) = {
         let Some(s) = app.state.active_capture.as_ref() else {
             ui.close_window();
             return;
@@ -807,6 +843,8 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
             w,
             h,
             is_active_editing && s.is_stitched_image,
+            s.stitched_zoom,
+            s.stitched_pan,
         )
     };
 
@@ -850,7 +888,14 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
     }
     let canvas_resp = canvas_el.response();
     let canvas_rect = canvas_resp.rect();
-    let img_rect = image_display_rect(canvas_rect, img_w, img_h, is_stitched);
+    let mut img_rect = image_display_rect_with_view(
+        canvas_rect,
+        img_w,
+        img_h,
+        is_stitched,
+        stitched_zoom,
+        stitched_pan,
+    );
 
     // During scrim fade-out, render ONLY the frozen screenshot + fading scrim with zero interaction.
     if is_closing {
@@ -1003,6 +1048,139 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
                         }))
         });
 
+    // 2b. Mouse-wheel / trackpad-pinch / keyboard zoom & Shift-wheel pan on stitched scroll captures.
+    if stage == CaptureStage::Editing
+        && is_active_monitor
+        && is_stitched
+        && canvas_rect.w > 1.0
+        && canvas_rect.h > 1.0
+    {
+        let canvas_center = (
+            canvas_rect.x + canvas_rect.w * 0.5,
+            canvas_rect.y + canvas_rect.h * 0.5,
+        );
+        let zoom_anchor = pointer.unwrap_or(canvas_center);
+        let allow_wheel = !pointer_in_ocr_panel && !pointer_blocked_by_embedded_toolbar;
+        let scroll_y = if allow_wheel { ui.input().scroll } else { 0.0 };
+        let scroll_x = if allow_wheel { ui.input().scroll_x } else { 0.0 };
+        let scroll_notches = ui.input().scroll_notches;
+        let pinch = if allow_wheel { ui.input().pinch } else { None };
+
+        if let Some(session) = app.state.active_capture.as_mut() {
+            let mut view_changed = false;
+
+            if let Some(zoom_cmd) = session.pending_stitched_zoom.take() {
+                let (next_z, next_p) = if zoom_cmd <= 0.0 {
+                    (1.0, (0.0, 0.0))
+                } else {
+                    zoom_stitched_at(
+                        canvas_rect,
+                        img_w,
+                        img_h,
+                        session.stitched_zoom,
+                        session.stitched_pan,
+                        zoom_cmd,
+                        zoom_anchor,
+                    )
+                };
+                if (next_z - session.stitched_zoom).abs() > 0.0005
+                    || (next_p.0 - session.stitched_pan.0).abs() > 0.25
+                    || (next_p.1 - session.stitched_pan.1).abs() > 0.25
+                {
+                    session.stitched_zoom = next_z;
+                    session.stitched_pan = next_p;
+                    view_changed = true;
+                }
+            }
+
+            if let Some(pinch) = pinch
+                && pinch.factor.is_finite()
+                && (pinch.factor - 1.0).abs() > 0.0005
+            {
+                let (next_z, next_p) = zoom_stitched_at(
+                    canvas_rect,
+                    img_w,
+                    img_h,
+                    session.stitched_zoom,
+                    session.stitched_pan,
+                    pinch.factor,
+                    pinch.center,
+                );
+                if (next_z - session.stitched_zoom).abs() > 0.0005
+                    || (next_p.0 - session.stitched_pan.0).abs() > 0.25
+                    || (next_p.1 - session.stitched_pan.1).abs() > 0.25
+                {
+                    session.stitched_zoom = next_z;
+                    session.stitched_pan = next_p;
+                    view_changed = true;
+                }
+            }
+
+            if shift_held || scroll_x.abs() > 0.01 {
+                if session.stitched_zoom > 1.0001 && (scroll_x.abs() > 0.01 || scroll_y.abs() > 0.01)
+                {
+                    let next_p = clamp_stitched_pan(
+                        canvas_rect,
+                        img_w,
+                        img_h,
+                        session.stitched_zoom,
+                        (
+                            session.stitched_pan.0 - scroll_x,
+                            session.stitched_pan.1 - scroll_y,
+                        ),
+                    );
+                    if (next_p.0 - session.stitched_pan.0).abs() > 0.25
+                        || (next_p.1 - session.stitched_pan.1).abs() > 0.25
+                    {
+                        session.stitched_pan = next_p;
+                        view_changed = true;
+                    }
+                }
+            } else if scroll_y.abs() > 0.01 {
+                let factor = if scroll_notches {
+                    let raw_notches = (-scroll_y / 36.0).clamp(-3.0, 3.0);
+                    let step = if raw_notches.abs() < 0.35 {
+                        raw_notches.signum()
+                    } else {
+                        raw_notches
+                    };
+                    1.18_f32.powf(step)
+                } else {
+                    (1.0 + (-scroll_y * 0.006)).clamp(0.75, 1.35)
+                };
+                let (next_z, next_p) = zoom_stitched_at(
+                    canvas_rect,
+                    img_w,
+                    img_h,
+                    session.stitched_zoom,
+                    session.stitched_pan,
+                    factor,
+                    zoom_anchor,
+                );
+                if (next_z - session.stitched_zoom).abs() > 0.0005
+                    || (next_p.0 - session.stitched_pan.0).abs() > 0.25
+                    || (next_p.1 - session.stitched_pan.1).abs() > 0.25
+                {
+                    session.stitched_zoom = next_z;
+                    session.stitched_pan = next_p;
+                    view_changed = true;
+                }
+            }
+
+            if view_changed {
+                session.bump_revision();
+                img_rect = image_display_rect_with_view(
+                    canvas_rect,
+                    img_w,
+                    img_h,
+                    true,
+                    session.stitched_zoom,
+                    session.stitched_pan,
+                );
+            }
+        }
+    }
+
     // 3. Canvas pointer interaction (smart selection, drag rect, resize/move handles, secondary editing, drawing tools).
     if !entered_editing && img_rect.w > 1.0 && img_rect.h > 1.0 {
         let can_interact = is_active_monitor || pointer_secondary;
@@ -1015,6 +1193,7 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
                 app,
                 ui,
                 monitor_id,
+                canvas_rect,
                 img_rect,
                 img_w,
                 img_h,
@@ -1023,8 +1202,23 @@ pub fn render(app: &mut SeePuiApp, ui: &mut Ui<'_>, monitor_id: u32) {
                 pointer_down,
                 pointer_released,
                 pointer_secondary,
+                middle_pressed,
+                middle_down,
+                middle_released,
                 shift_held,
             );
+            if is_stitched
+                && let Some(session) = app.state.active_capture.as_ref()
+            {
+                img_rect = image_display_rect_with_view(
+                    canvas_rect,
+                    img_w,
+                    img_h,
+                    true,
+                    session.stitched_zoom,
+                    session.stitched_pan,
+                );
+            }
             let next_stage = app.state.active_capture.as_ref().map(|s| s.stage);
             if prev_stage == Some(CaptureStage::Selecting)
                 && next_stage == Some(CaptureStage::Editing)
@@ -1244,6 +1438,9 @@ fn render_selection_overlays(
         && !session.is_scroll_active()
         && !session.ocr_mode;
 
+    let local_raw_sel = Rect::new(raw_sel.x - cx0, raw_sel.y - cy0, raw_sel.w, raw_sel.h);
+    let avg_scale = ((scale_x + scale_y) * 0.5).max(0.01);
+
     let eraser_ring = if !is_closing
         && session.stage == CaptureStage::Editing
         && session.active_monitor_id == monitor_id
@@ -1254,7 +1451,9 @@ fn render_selection_overlays(
         session.eraser_cursor_img.map(|pt_img| {
             let ex = (img_rect.x + pt_img.x * scale_x - cx0).clamp(0.0, cw);
             let ey = (img_rect.y + pt_img.y * scale_y - cy0).clamp(0.0, ch);
-            let radius = (session.document.style.stroke_width * 0.5).max(3.0);
+            let radius =
+                (session.document.style.stroke_width * session.display_scale_factor() * avg_scale * 0.5)
+                    .max(3.0);
             (ex, ey, radius)
         })
     } else {
@@ -1306,7 +1505,19 @@ fn render_selection_overlays(
                     let half = HANDLE_SIZE * 0.5;
                     let inner = (HANDLE_SIZE - 3.0).max(1.0);
                     let white = Color::hex(0xffffff);
-                    for (_, (hx_c, hy_c)) in handle_centers(local_sel) {
+                    let handle_rect = if session.is_stitched_image {
+                        local_raw_sel
+                    } else {
+                        local_sel
+                    };
+                    for (_, (hx_c, hy_c)) in handle_centers(handle_rect) {
+                        if hx_c < -HANDLE_SIZE
+                            || hx_c > cw + HANDLE_SIZE
+                            || hy_c < -HANDLE_SIZE
+                            || hy_c > ch + HANDLE_SIZE
+                        {
+                            continue;
+                        }
                         let hx = (hx_c - half)
                             .round()
                             .clamp(0.0, (cw - HANDLE_SIZE).max(0.0));
@@ -1360,6 +1571,14 @@ fn render_selection_overlays(
         } else {
             dims
         }
+    } else if session.stage == CaptureStage::Editing
+        && session.active_monitor_id == monitor_id
+        && session.is_stitched_image
+    {
+        let zoom_pct = (scale_x * session.display_scale_factor() * 100.0)
+            .round()
+            .max(1.0) as u32;
+        format!("{dims} · {zoom_pct}%")
     } else {
         dims
     };
@@ -2034,6 +2253,7 @@ fn handle_canvas_pointer(
     app: &mut SeePuiApp,
     ui: &mut Ui<'_>,
     monitor_id: u32,
+    canvas_rect: Rect,
     img_rect: Rect,
     img_w: f32,
     img_h: f32,
@@ -2042,6 +2262,9 @@ fn handle_canvas_pointer(
     pointer_down: bool,
     pointer_released: bool,
     pointer_secondary: bool,
+    middle_pressed: bool,
+    middle_down: bool,
+    middle_released: bool,
     shift_held: bool,
 ) -> CanvasAction {
     let silent_ocr_enabled = app.state.config.ocr.silent_ocr && seepui_ocr::OCR_AVAILABLE;
@@ -2052,11 +2275,12 @@ fn handle_canvas_pointer(
     let scale_x = img_rect.w / img_w;
     let scale_y = img_rect.h / img_h;
     let avg_scale = ((scale_x + scale_y) * 0.5).max(0.01);
+    let raw_to_img = |(px, py): (f32, f32)| -> Point {
+        Point::new((px - img_rect.x) / scale_x, (py - img_rect.y) / scale_y)
+    };
     let to_img = |(px, py): (f32, f32)| -> Point {
-        Point::new(
-            ((px - img_rect.x) / scale_x).clamp(0.0, img_w),
-            ((py - img_rect.y) / scale_y).clamp(0.0, img_h),
-        )
+        let p = raw_to_img((px, py));
+        Point::new(p.x.clamp(0.0, img_w), p.y.clamp(0.0, img_h))
     };
 
     // Right click cancels text draft / selection / overlay quickly.
@@ -2234,14 +2458,14 @@ fn handle_canvas_pointer(
             // Track live eraser cursor preview position inside the selection.
             if active_tool == ToolKind::Eraser && !session.ocr_mode {
                 session.eraser_cursor_img = pointer.and_then(|ptr| {
-                    let pt_img = to_img(ptr);
-                    if inside_selection(pt_img)
+                    let raw_img = raw_to_img(ptr);
+                    if inside_selection(raw_img)
                         || matches!(
                             &session.interaction,
                             CanvasInteraction::Drawing(d) if d.tool == ToolKind::Eraser
                         )
                     {
-                        Some(clamp_to_selection(pt_img))
+                        Some(clamp_to_selection(to_img(ptr)))
                     } else {
                         None
                     }
@@ -2253,8 +2477,9 @@ fn handle_canvas_pointer(
             // Update hover cursor when idle.
             if matches!(session.interaction, CanvasInteraction::Idle)
                 && let Some((px, py)) = pointer {
+                    let raw_img = raw_to_img((px, py));
                     let pt_img = to_img((px, py));
-                    let hover_inside = inside_selection(pt_img);
+                    let hover_inside = inside_selection(raw_img);
                     if session.ocr_mode {
                         ui.set_cursor(CursorIcon::Text);
                     } else if active_tool != ToolKind::Select && !hover_inside {
@@ -2283,8 +2508,18 @@ fn handle_canvas_pointer(
                     } else if active_tool == ToolKind::Select {
                         if let Some(sel_img) = session.selection_rect {
                             let sel_log = map_rect(sel_img, img_rect, scale_x, scale_y);
+                            let full_stitched_zoomed = session.is_stitched_image
+                                && session.stitched_zoom > 1.0001
+                                && sel_img.width >= img_w - 1.0
+                                && sel_img.height >= img_h - 1.0;
                             if let Some(handle) = hit_test_handle(sel_log, px, py) {
                                 ui.set_cursor(cursor_for_handle(handle));
+                            } else if full_stitched_zoomed
+                                || (session.is_stitched_image
+                                    && session.stitched_zoom > 1.0001
+                                    && !rect_contains(sel_log, px, py))
+                            {
+                                ui.set_cursor(CursorIcon::Grab);
                             } else if rect_contains(sel_log, px, py) {
                                 ui.set_cursor(CursorIcon::Move);
                             } else {
@@ -2317,6 +2552,21 @@ fn handle_canvas_pointer(
             } else {
                 None
             };
+
+            // Middle-button drag pans a zoomed stitched scroll image regardless of active tool.
+            if matches!(session.interaction, CanvasInteraction::Idle)
+                && middle_pressed
+                && session.is_stitched_image
+                && session.stitched_zoom > 1.0001
+            {
+                session.interaction = CanvasInteraction::PanningStitched {
+                    start_ptr: ptr,
+                    orig_pan: session.stitched_pan,
+                    via_middle: true,
+                };
+                ui.set_cursor(CursorIcon::Grabbing);
+                return CanvasAction::None;
+            }
 
             if matches!(session.interaction, CanvasInteraction::Idle) && pointer_pressed {
                 session.color_picker_open = false;
@@ -2352,7 +2602,7 @@ fn handle_canvas_pointer(
                     return CanvasAction::None;
                 }
 
-                let pressed_inside = inside_selection(pt_img);
+                let pressed_inside = inside_selection(raw_to_img(ptr));
 
                 // Eraser bypasses annotation selection/dragging and restores swept pixels from the base image.
                 if active_tool == ToolKind::Eraser {
@@ -2462,12 +2712,31 @@ fn handle_canvas_pointer(
 
                 if active_tool == ToolKind::Select {
                     if let Some(sel_img) = session.selection_rect {
+                        let full_stitched_zoomed = session.is_stitched_image
+                            && session.stitched_zoom > 1.0001
+                            && sel_img.width >= img_w - 1.0
+                            && sel_img.height >= img_h - 1.0;
                         if let Some(handle) = crop_handle_hit {
                             session.interaction = CanvasInteraction::ResizingSelection {
                                 handle,
                                 start_img: pt_img,
                                 orig_rect: sel_img,
                             };
+                        } else if !rect_contains(img_rect, ptr.0, ptr.1)
+                            && session.is_stitched_image
+                        {
+                            if is_double_click && session.stitched_zoom > 1.0001 {
+                                session.stitched_zoom = 1.0;
+                                session.stitched_pan = (0.0, 0.0);
+                                session.bump_revision();
+                            } else if session.stitched_zoom > 1.0001 {
+                                session.interaction = CanvasInteraction::PanningStitched {
+                                    start_ptr: ptr,
+                                    orig_pan: session.stitched_pan,
+                                    via_middle: false,
+                                };
+                                ui.set_cursor(CursorIcon::Grabbing);
+                            }
                         } else if sel_img.contains(pt_img) {
                             if is_double_click {
                                 if session.ocr_result_rect == session.selection_rect
@@ -2509,10 +2778,19 @@ fn handle_canvas_pointer(
                                 }
                                 return CanvasAction::CopyAndClose;
                             }
-                            session.interaction = CanvasInteraction::MovingSelection {
-                                start_img: pt_img,
-                                orig_rect: sel_img,
-                            };
+                            if full_stitched_zoomed {
+                                session.interaction = CanvasInteraction::PanningStitched {
+                                    start_ptr: ptr,
+                                    orig_pan: session.stitched_pan,
+                                    via_middle: false,
+                                };
+                                ui.set_cursor(CursorIcon::Grabbing);
+                            } else {
+                                session.interaction = CanvasInteraction::MovingSelection {
+                                    start_img: pt_img,
+                                    orig_rect: sel_img,
+                                };
+                            }
                         }
                     }
                 } else if active_tool == ToolKind::Text {
@@ -2765,6 +3043,39 @@ fn handle_canvas_pointer(
                     }
                     if pointer_released || !pointer_down {
                         commit_draft = Some(draft.clone());
+                        finish_interaction = true;
+                    }
+                }
+                CanvasInteraction::PanningStitched {
+                    start_ptr,
+                    orig_pan,
+                    via_middle,
+                } => {
+                    ui.set_cursor(CursorIcon::Grabbing);
+                    let still_down = if *via_middle {
+                        middle_down && !middle_released
+                    } else {
+                        pointer_down && !pointer_released
+                    };
+                    if still_down {
+                        let raw_pan = (
+                            orig_pan.0 + (ptr.0 - start_ptr.0),
+                            orig_pan.1 + (ptr.1 - start_ptr.1),
+                        );
+                        let clamped = clamp_stitched_pan(
+                            canvas_rect,
+                            img_w,
+                            img_h,
+                            session.stitched_zoom,
+                            raw_pan,
+                        );
+                        if (clamped.0 - session.stitched_pan.0).abs() > 0.25
+                            || (clamped.1 - session.stitched_pan.1).abs() > 0.25
+                        {
+                            session.stitched_pan = clamped;
+                            dirty_canvas = true;
+                        }
+                    } else {
                         finish_interaction = true;
                     }
                 }
@@ -3181,8 +3492,13 @@ fn snap_point(tool: ToolKind, start: Point, current: Point, shift: bool) -> Poin
 
 #[cfg(test)]
 mod tests {
-    use cpui::{App, Color, Context, Offscreen, Theme, Ui};
+    use cpui::{App, Color, Context, Offscreen, Rect, Theme, Ui};
 
+    use crate::state::AutoScrollDirection;
+
+    use super::paint::{
+        clamp_stitched_pan, image_display_rect_with_view, stitched_max_zoom, zoom_stitched_at,
+    };
     use super::selection_badge;
 
     struct BadgeApp;
@@ -3222,5 +3538,70 @@ mod tests {
             whitest > 200,
             "expected near-white badge text, whitest pixel's darkest channel was {whitest}"
         );
+    }
+
+    #[test]
+    fn auto_scroll_direction_toggles_and_roundtrips_atomic() {
+        assert_eq!(
+            AutoScrollDirection::Off.toggled(AutoScrollDirection::Up),
+            AutoScrollDirection::Up
+        );
+        assert_eq!(
+            AutoScrollDirection::Up.toggled(AutoScrollDirection::Up),
+            AutoScrollDirection::Off
+        );
+        assert_eq!(
+            AutoScrollDirection::Up.toggled(AutoScrollDirection::Down),
+            AutoScrollDirection::Down
+        );
+        assert_eq!(
+            AutoScrollDirection::Down.toggled(AutoScrollDirection::Up),
+            AutoScrollDirection::Up
+        );
+        for dir in [
+            AutoScrollDirection::Off,
+            AutoScrollDirection::Down,
+            AutoScrollDirection::Up,
+        ] {
+            assert_eq!(AutoScrollDirection::from_atomic(dir.to_atomic()), dir);
+        }
+    }
+
+    #[test]
+    fn stitched_zoom_anchors_cursor_and_resets_cleanly_at_fit() {
+        let canvas = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        let img_w = 800.0;
+        let img_h = 8000.0;
+
+        // Tall stitched screenshots must be able to zoom well past 100% pixel scale.
+        let max_z = stitched_max_zoom(canvas, img_w, img_h);
+        assert!(max_z >= 25.0, "expected high max zoom for 8000px image, got {max_z}");
+
+        let fit_rect = image_display_rect_with_view(canvas, img_w, img_h, true, 1.0, (0.0, 0.0));
+        // Anchor at a point 70% down the image.
+        let anchor = (fit_rect.x + fit_rect.w * 0.5, fit_rect.y + fit_rect.h * 0.7);
+        let before_v = (anchor.1 - fit_rect.y) / fit_rect.h;
+
+        let (z1, pan1) = zoom_stitched_at(canvas, img_w, img_h, 1.0, (0.0, 0.0), 4.0, anchor);
+        assert!((z1 - 4.0).abs() < 1e-3);
+        let zoomed_rect = image_display_rect_with_view(canvas, img_w, img_h, true, z1, pan1);
+        let after_v = (anchor.1 - zoomed_rect.y) / zoomed_rect.h;
+        assert!(
+            (after_v - before_v).abs() < 0.002,
+            "vertical anchor drifted: before={before_v}, after={after_v}"
+        );
+        // Narrow width stays centered horizontally until wider than canvas.
+        assert_eq!(pan1.0, 0.0);
+
+        // Pan clamping keeps the image inside comfortable bounds.
+        let extreme = clamp_stitched_pan(canvas, img_w, img_h, z1, (99999.0, 99999.0));
+        let top_rect = image_display_rect_with_view(canvas, img_w, img_h, true, z1, extreme);
+        assert!(top_rect.y <= 29.0);
+
+        // Zooming back to fit resets pan to (0, 0).
+        let (z_reset, pan_reset) =
+            zoom_stitched_at(canvas, img_w, img_h, z1, pan1, 0.1, anchor);
+        assert_eq!(z_reset, 1.0);
+        assert_eq!(pan_reset, (0.0, 0.0));
     }
 }

@@ -276,7 +276,7 @@ pub(crate) struct MacHotkeyBackend {
     global_monitor: Option<Retained<AnyObject>>,
     local_monitor: Option<Retained<AnyObject>>,
     registered_actions: HashSet<HotkeyAction>,
-    active_specs: Option<(String, String, String)>,
+    active_specs: Option<(String, String, String, String)>,
 }
 
 impl MacHotkeyBackend {
@@ -373,11 +373,13 @@ impl MacHotkeyBackend {
     pub(crate) fn sync_bindings(
         &mut self,
         capture_spec: &str,
+        capture_fullscreen_spec: &str,
         pin_spec: &str,
         code_image_spec: &str,
     ) -> Result<(), String> {
         let desired = (
             capture_spec.to_owned(),
+            capture_fullscreen_spec.to_owned(),
             pin_spec.to_owned(),
             code_image_spec.to_owned(),
         );
@@ -393,6 +395,7 @@ impl MacHotkeyBackend {
             (1_u32, HotkeyAction::Capture, capture_spec),
             (2_u32, HotkeyAction::PinClipboard, pin_spec),
             (3_u32, HotkeyAction::CodeImage, code_image_spec),
+            (4_u32, HotkeyAction::CaptureFullscreen, capture_fullscreen_spec),
         ];
 
         for (id, action, raw_spec) in pairs {
